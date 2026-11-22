@@ -63,4 +63,63 @@ describe("Register", () => {
     await registerAs("?returnUrl=" + encodeURIComponent("//evil.example/x"));
     await waitFor(() => expect(screen.getByTestId("landed").textContent).toBe("/register/bind"));
   });
+
+  it("register_shows_setup_code_on_fresh_server: the form with the code field, also when closed", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: true,
+      oidc_providers: [{ slug: "sso", display_name: "SSO", icon_hint: null }],
+      auth_methods: { local: true },
+      registration_policy: "closed",
+      setup_code_required: true,
+    });
+    mocks.register.mockResolvedValue({ user_id: "u1", username: "erster", ticket_expires_at: "t" });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+        <Route path="*" component={Landing} />
+      </Router>
+    ));
+    const code = await screen.findByTestId("register-setup-code");
+    expect(screen.getByText("Setup code")).toBeTruthy();
+    expect(screen.getByText(/kaiku-admin setup-code/)).toBeTruthy();
+    expect(screen.queryByText("Registration is closed")).toBeNull();
+    // The first account never comes from SSO.
+    expect(screen.queryByText("Sign up with SSO")).toBeNull();
+    fireEvent.input(code, { target: { value: " abcd-efgh-ijkl-mnop-qrst " } });
+    fireEvent.input(screen.getByTestId("register-username"), { target: { value: "erster" } });
+    fireEvent.input(screen.getByTestId("register-password"), { target: { value: "longenough1" } });
+    fireEvent.input(screen.getByTestId("register-password-confirm"), {
+      target: { value: "longenough1" },
+    });
+    fireEvent.click(screen.getByTestId("register-submit"));
+    await waitFor(() => expect(mocks.register).toHaveBeenCalled());
+    expect(mocks.register.mock.calls[0][5]).toBe("abcd-efgh-ijkl-mnop-qrst");
+  });
+
+  it("a closed server with accounts shows the closed notice and no form, as before", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: false,
+      oidc_providers: [],
+      auth_methods: { local: true },
+      registration_policy: "closed",
+      setup_code_required: false,
+    });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    expect(await screen.findByText("Registration is closed")).toBeTruthy();
+    expect(screen.queryByTestId("register-username")).toBeNull();
+    expect(screen.queryByTestId("register-setup-code")).toBeNull();
+  });
+
+  it("an open server with accounts (or an older server) asks for no setup code", async () => {
+    await registerAs("");
+    await waitFor(() => expect(mocks.register).toHaveBeenCalled());
+    expect(screen.queryByTestId("register-setup-code")).toBeNull();
+    expect(mocks.register.mock.calls[0][5]).toBeUndefined();
+  });
 });

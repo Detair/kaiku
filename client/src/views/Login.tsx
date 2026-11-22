@@ -501,7 +501,7 @@ const Login: Component = () => {
     return s?.oidc_enabled && s.oidc_providers.length > 0;
   };
 
-  // Offer registration only when the server says it is open.
+  // Offer registration only when the server says it is open (or needs its first account).
   // Invite-only servers need an invite, so offer it only when we came from one.
   const inviteReturnUrl = () => {
     const url = safeReturnUrl(searchParams.returnUrl);
@@ -510,6 +510,8 @@ const Login: Component = () => {
   const cameWithInvite = () => inviteReturnUrl() !== null;
   const showRegisterLink = () => {
     const policy = settings()?.registration_policy;
+    // A server without accounts: its first account is made with the setup code.
+    if (settings()?.setup_code_required === true) return true;
     return policy === "open" || (policy === "invite_only" && cameWithInvite());
   };
 

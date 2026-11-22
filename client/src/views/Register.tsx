@@ -63,6 +63,7 @@ const Register: Component = () => {
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [confirmPassword, setConfirmPassword] = createSignal("");
+  const [setupCode, setSetupCode] = createSignal("");
   const [localError, setLocalError] = createSignal("");
   const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
@@ -122,6 +123,7 @@ const Register: Component = () => {
         password(),
         email() || undefined,
         displayName() || undefined,
+        needsSetupCode() ? setupCode().trim() : undefined,
       );
       // The ticket waits in Rust or memory (30 min); a later sign-up replaces it.
       if (stale()) return;
@@ -242,14 +244,21 @@ const Register: Component = () => {
     }
   };
 
+  /** The server has no account yet: the first one needs the setup code,
+   *  whatever the policy (and never comes from SSO). */
+  const needsSetupCode = () => settings()?.setup_code_required === true;
+
   const isClosed = () => {
     const s = settings();
-    return s?.registration_policy === "closed";
+    return s?.registration_policy === "closed" && !needsSetupCode();
   };
 
   const showLocalRegister = () => {
     const s = settings();
-    return !s || (s.auth_methods.local && s.registration_policy !== "closed");
+    return (
+      !s ||
+      (s.auth_methods.local && (s.registration_policy !== "closed" || needsSetupCode()))
+    );
   };
 
   const showOidc = () => {
@@ -257,7 +266,8 @@ const Register: Component = () => {
     return (
       s?.oidc_enabled &&
       s.oidc_providers.length > 0 &&
-      s.registration_policy !== "closed"
+      s.registration_policy !== "closed" &&
+      !needsSetupCode()
     );
   };
 
@@ -352,6 +362,29 @@ const Register: Component = () => {
         {/* Local Registration Form */}
         <Show when={showLocalRegister()}>
           <form onSubmit={handleRegister} method="post" noValidate class="space-y-4">
+            <Show when={needsSetupCode()}>
+              <div>
+                <label for="register-setup-code" class="block text-sm font-medium text-text-secondary mb-1">
+                  {t("auth.register.setupCode")} <span class="text-error-text">*</span>
+                </label>
+                <input
+                  id="register-setup-code"
+                  type="text"
+                  class="input-field font-mono"
+                  name="setup-code"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck={false}
+                  data-testid="register-setup-code"
+                  value={setupCode()}
+                  onInput={(e) => setSetupCode(e.currentTarget.value)}
+                  disabled={authState.isLoading}
+                  required
+                />
+                <p class="text-xs text-text-muted mt-1">{t("auth.register.setupCodeHint")}</p>
+              </div>
+            </Show>
+
             <div>
               <label for="register-username" class="block text-sm font-medium text-text-secondary mb-1">
                 {t("common.username")} <span class="text-error-text">*</span>

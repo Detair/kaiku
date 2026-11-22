@@ -365,6 +365,7 @@ impl SessionManager {
                 "email": req.email,
                 "password": req.password,
                 "display_name": req.display_name,
+                "setup_code": req.setup_code,
             }))
             .send()
             .await
@@ -750,6 +751,7 @@ mod tests {
                 email: None,
                 password: "pw-123456".into(),
                 display_name: None,
+                setup_code: None,
             })
             .await
             .unwrap();
@@ -900,6 +902,7 @@ mod tests {
             email: None,
             password: "pw-123456".into(),
             display_name: None,
+            setup_code: None,
         })
         .await
         .unwrap();
@@ -1013,6 +1016,7 @@ mod tests {
                 email: Some("a@example.com".into()),
                 password: "pw-123456".into(),
                 display_name: None,
+                setup_code: None,
             })
             .await
             .unwrap_err();
@@ -1041,6 +1045,7 @@ mod tests {
                 email: None,
                 password: "pw-123456".into(),
                 display_name: None,
+                setup_code: None,
             })
             .await
             .unwrap_err();
@@ -1123,6 +1128,7 @@ mod tests {
                 email: None,
                 password: "pw-123456".into(),
                 display_name: None,
+                setup_code: None,
             })
             .await
             .unwrap_err();
