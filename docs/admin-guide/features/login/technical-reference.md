@@ -841,10 +841,11 @@ of the same install) adds to its event's `details`, each field only when it is n
 - `recovery_contact_set_through: {user_id, username}`: the current recovery contact, when the
   `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
   `recovery_contact_named_at`) was produced by the removed one;
-- `identities_linked_through: [{id, provider}]`: still-linked OIDC identities whose newest
-  `identity.link` step-up for that provider before the link, within the 10-minute flow lifetime,
-  was produced by the removed one (the link itself records no event, so this match goes by provider
-  and time; with two overlapping link flows for one provider the later-started one is named).
+- `maybe_identities_linked_through: [{id, provider}]`: still-linked OIDC identities that may have
+  been linked through it: every one linked within the 10-minute flow lifetime after an
+  `identity.link` step-up the removed one produced. The link itself records neither the step-up nor
+  an event, so which identity a step-up linked is not known; every candidate is named, never one
+  picked out of several.
 
 Nothing named is revoked, ended or changed (decided: naming only). Example:
 
@@ -991,7 +992,8 @@ Residual risks (spec B.6, as implemented):
    set up with the old one survives the old one's retirement. For authenticators from before the
    parent was recorded the notice can only say "may have been added through it". A thief who added
    his own phone and then removed the stolen one himself keeps his phone; the owner gets both
-   notices.
+   notices. When the operator changes the passkey domain (RP ID), every passkey is revoked without a
+   notice, so nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
 10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same

@@ -369,7 +369,9 @@ removed, the notice in the server's record of it also lists:
 - the phones and passkeys that were added through it and are still active, also those added
   through those in turn;
 - your recovery contact, if it was set through it and is still your contact;
-- sign-in providers (single sign-on) linked through it that are still linked.
+- sign-in providers (single sign-on) that may have been linked through it and are still linked
+  (Kaiku cannot tell exactly which link a confirmation was used for, so it lists every one linked
+  shortly afterwards).
 
 Kaiku removes **none** of these on its own: a new phone you set up with your old one should stay
 when you retire the old one. Look at each one. If you do not know it, remove it (**Settings →
