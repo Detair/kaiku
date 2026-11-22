@@ -3022,3 +3022,68 @@ async fn replaced_keys_are_listed_oldest_first(pool: PgPool) {
         .collect();
     assert_eq!(ids, vec![json!(a.row_id), json!(a1.row_id)], "{d}");
 }
+
+// ============================================================================
+// `by` comes from the step-up the match rests on
+// ============================================================================
+
+/// The contact set through A; later the same contact is "set" again from C
+/// (added through A): nothing changes, but C's step-up is recorded. The
+/// removal of A names the contact with `by` = A (the step-up that set it);
+/// the removal of C does not name it.
+#[sqlx::test]
+async fn contact_by_is_the_step_up_that_set_it(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let c = add_phone(&app, &a, "Phone C").await;
+    let (contact, _) = create_test_user(&pool).await;
+    name_contact(&app, &a, contact).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // The same contact again from C: its step-up is recorded, nothing changes.
+    name_contact(&app, &c, contact).await;
+    let steps: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'
+            AND details->>'action' = 'recovery_contact.set'",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(steps, 2, "both step-ups are recorded");
+    remove_device(&app, &o, c.row_id).await;
+    let d = removal_details(&pool, c.row_id).await;
+    assert!(d.get("recovery_contact_set_through").is_none(), "{d}");
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["recovery_contact_set_through"]["by"],
+        by_device(a.row_id, "Phone A"),
+        "{d}"
+    );
+}
+
+/// Two link step-ups of the tree for the same provider (A's, then C's, C
+/// added through A) before the link: `by` names the later one.
+#[sqlx::test]
+async fn identity_by_is_the_newest_link_step_up_of_the_tree(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let c = add_phone(&app, &a, "Phone C").await;
+    link_step_up(&pool, user, &a, "github").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    link_step_up(&pool, user, &c, "github").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let github = linked(&pool, user, "github", "0 seconds").await;
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["maybe_identities_linked_through"],
+        json!([{"id": github, "provider": "github", "by": by_device(c.row_id, "Phone C")}]),
+        "{d}"
+    );
+}
