@@ -1497,9 +1497,10 @@ pub async fn finish_done_tx(
     sqlx::query(
         "INSERT INTO approval_devices (id, user_id, device_id, public_key, public_key_hash,
              attestation_chain, attestation_properties, uv_class, api_level, label, state,
-             enrolled_via, enrollment_id, activated_at, added_by_type, added_by_id)
+             enrolled_via, enrollment_id, activated_at, added_by_type, added_by_id,
+             replaces_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 CASE WHEN $11 = 'active' THEN NOW() END, $14, $15)",
+                 CASE WHEN $11 = 'active' THEN NOW() END, $14, $15, $16)",
     )
     .bind(device_row_id)
     .bind(row.subject_id)
@@ -1528,6 +1529,8 @@ pub async fn finish_done_tx(
     .bind(row.id)
     .bind(added_by.columns().0)
     .bind(added_by.columns().1)
+    // The key this set-up replaces (revoked above): the phone's earlier key.
+    .bind(replaced)
     .execute(&mut *conn)
     .await?;
     if let Some(old) = replaced {

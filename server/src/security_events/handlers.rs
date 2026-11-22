@@ -206,12 +206,12 @@ async fn render(
         let label = super::notices::authenticator_label(&mut conn, row).await?;
         // The owner's own log and the admin log show IP and place.
         let mut ev = row.to_wire(true, label);
-        // The admin log of another member: what an admin could not see before
-        // is left out (`added_by::strip_for_copy`).
+        // The (elevated) admin log of another member: what an admin could not
+        // see before is left out (`added_by::strip_for_copy`).
         if ev.subject_id != reader.id {
             crate::auth::added_by::strip_for_copy(
                 &mut ev.details,
-                crate::auth::added_by::CopyReader::Admin,
+                crate::auth::added_by::CopyReader::ElevatedAdmin,
             );
         }
         ev.actions = actions_for(&mut conn, reader, reader_is_admin, &ev).await?;

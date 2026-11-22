@@ -434,8 +434,84 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
         .await
         .unwrap();
     let foreign = device("foreign", "own", Some(e_foreign)).await;
+    // Replacements: an old key revoked in the transaction that created the
+    // new key of the same install (equal times, reason of a replacement) is
+    // recorded; an old key revoked at another time, or another install, is
+    // not.
+    let raw_key = |install: Uuid,
+                   state: &'static str,
+                   via: &'static str,
+                   at: &'static str,
+                   reason: Option<&'static str>| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO approval_devices
+                    (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
+                     enrolled_via, created_at, activated_at, revoked_at, revoke_reason)
+                 VALUES ($1, $2, $3, '\\x00', $4, 'per_use', 'k', $5, $6,
+                         $7::timestamptz - INTERVAL '1 day', $7::timestamptz - INTERVAL '1 day',
+                         CASE WHEN $5 = 'revoked' THEN $7::timestamptz END, $8)",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(install)
+            .bind(vec![0u8; 32])
+            .bind(state)
+            .bind(via)
+            .bind(at)
+            .bind(reason)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let install = Uuid::new_v4();
+    let replaced = raw_key(
+        install,
+        "revoked",
+        "own",
+        "2026-10-01T10:00:00Z",
+        Some("owner"),
+    )
+    .await;
+    let replacing = raw_key(install, "active", "own", "2026-10-02T10:00:00Z", None).await;
+    sqlx::query("UPDATE approval_devices SET created_at = '2026-10-01T10:00:00Z' WHERE id = $1")
+        .bind(replacing)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other_install = Uuid::new_v4();
+    let retired = raw_key(
+        other_install,
+        "revoked",
+        "own",
+        "2026-10-01T09:00:00Z",
+        Some("owner"),
+    )
+    .await;
+    let later = raw_key(other_install, "active", "own", "2026-10-03T10:00:00Z", None).await;
 
     apply_from(&pool, ADDED_BY_MIGRATION).await;
+
+    let replaces = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT replaces_id FROM approval_devices WHERE id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(replaces(replacing).await, Some(replaced));
+    assert_eq!(replaces(later).await, None, "revoked at another time");
+    assert_eq!(replaces(retired).await, None);
+    assert_eq!(replaces(replaced).await, None);
 
     let d = "approval_devices";
     assert_eq!(
@@ -473,7 +549,9 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    let mut want = vec![gone_dev, foreign, gone_pk, pc_key];
+    let mut want = vec![
+        gone_dev, foreign, gone_pk, pc_key, replaced, replacing, retired, later,
+    ];
     want.sort();
     assert_eq!(unknown, want);
     assert_eq!(parent(&pool, "passkeys", gone_pk).await, (None, None));
@@ -1875,9 +1953,47 @@ async fn command_line_shows_origin_and_what_a_removal_names(pool: PgPool) {
     assert!(text.contains(&format!("passkey 'Laptop'  {pk}")), "{text}");
     assert!(text.contains("May have been added through it"), "{text}");
     assert!(text.contains(&unknown.row_id.to_string()), "{text}");
+    assert!(
+        text.contains("It was itself added through key phone 'Pixel 8'"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Passkeys are removed in the admin panel"),
+        "{text}"
+    );
+    assert!(!text.contains("Nothing"), "{text}");
     // Named only.
     assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
     assert_eq!(state(&pool, "passkeys", pk).await, "active");
+    // B came from A (removed now).
+    let removed = run(vec![
+        "devices".into(),
+        "remove".into(),
+        name.clone(),
+        b.row_id.to_string(),
+    ])
+    .await;
+    let text = removed.join("\n");
+    assert!(
+        text.contains("It was itself added through key phone 'Phone A'")
+            && text.contains("(removed)"),
+        "{text}"
+    );
+    // A removal with nothing recorded says what the tool cannot know.
+    let removed = run(vec![
+        "devices".into(),
+        "remove".into(),
+        name.clone(),
+        unknown.row_id.to_string(),
+    ])
+    .await;
+    let text = removed.join("\n");
+    assert!(
+        text.contains("Nothing is recorded as added or set through it"),
+        "{text}"
+    );
+    assert!(text.contains("have no such record"), "{text}");
+    assert!(text.contains("renew the password"), "{text}");
 }
 
 // ============================================================================
@@ -2025,30 +2141,32 @@ async fn copies_show_nothing_new_to_their_readers(pool: PgPool) {
         own.get("maybe_identities_linked_through").is_some(),
         "{own}"
     );
+    assert!(own.get("removed_was_added_through").is_some(), "{own}");
     let for_contact = copy_of(contact).await;
     for key in [
         "added_through",
         "maybe_added_through",
+        "removed_was_added_through",
         "recovery_contact_set_through",
         "maybe_identities_linked_through",
     ] {
         assert!(for_contact.get(key).is_none(), "{key} in {for_contact}");
     }
     assert_eq!(for_contact["by"], "self", "the existing fields stay");
+    // An administrator reads the notice copy without elevation: none of the
+    // named details (without elevation an admin sees a member's devices and
+    // contact, not where they came from or what set what).
     let for_admin = copy_of(admin).await;
-    assert_eq!(
-        for_admin["added_through"][0]["id"],
-        json!(b.row_id),
-        "{for_admin}"
-    );
-    assert!(
-        for_admin.get("recovery_contact_set_through").is_some(),
-        "{for_admin}"
-    );
-    assert!(
-        for_admin.get("maybe_identities_linked_through").is_none(),
-        "{for_admin}"
-    );
+    for key in [
+        "added_through",
+        "maybe_added_through",
+        "removed_was_added_through",
+        "recovery_contact_set_through",
+        "maybe_identities_linked_through",
+    ] {
+        assert!(for_admin.get(key).is_none(), "{key} in {for_admin}");
+    }
+    assert_eq!(for_admin["by"], "self", "the existing fields stay");
     // The admin log of that member.
     let token = super::helpers::create_elevated_session(&pool, &app.config, admin).await;
     let (s, list) = call(
@@ -2205,4 +2323,159 @@ async fn another_accounts_devices_are_never_named(pool: PgPool) {
     assert!(d.get("added_through").is_none(), "{d}");
     assert!(d.get("maybe_added_through").is_none(), "{d}");
     assert_eq!(state(&pool, "approval_devices", x.row_id).await, "active");
+}
+
+// ============================================================================
+// Earlier keys are what the server replaced; where the removed one came from
+// ============================================================================
+
+/// A device claimed with the install id of an old, removed phone inherits
+/// nothing from it: removing it names only what was really added through it
+/// (the install id is client-sent and readable; it is not a link).
+#[sqlx::test]
+async fn a_reused_install_id_inherits_nothing(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let r = first_phone(&app, user).await;
+    let o = add_phone(&app, &r, "Owner phone").await;
+    let laptop = add_passkey(&app, o.session_id.unwrap(), &o.access_token, "Owner laptop").await;
+    let tablet = add_phone(&app, &o, "Owner tablet").await;
+    // R retired by the owner from O.
+    remove_device(&app, &o, r.row_id).await;
+    // From O, a device is set up with R's install id (nothing is replaced).
+    grant_step_up(&pool, o.session_id.unwrap(), "enrollment.issue", "").await;
+    let (_, issued) = call(
+        &app,
+        Method::POST,
+        "/auth/enrollments",
+        &o.access_token,
+        json!({}),
+    )
+    .await;
+    let reused = Phone {
+        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        device_id: r.device_id,
+    };
+    let b = claim_and_answer_phone(&app, &o, &issued, reused, "Owner phone").await;
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT replaces_id FROM approval_devices WHERE id = $1"
+        )
+        .bind(b.row_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        None
+    );
+    remove_device(&app, &o, b.row_id).await;
+    let d = removal_details(&pool, b.row_id).await;
+    assert!(d.get("added_through").is_none(), "{d}");
+    // The owner's devices stay and are not named.
+    assert_eq!(state(&pool, "passkeys", laptop).await, "active");
+    assert_eq!(
+        state(&pool, "approval_devices", tablet.row_id).await,
+        "active"
+    );
+}
+
+async fn claim_and_answer_phone(
+    app: &TestApp,
+    issuer: &KeyDeviceFixture,
+    issued: &Value,
+    phone: Phone,
+    label: &str,
+) -> KeyDeviceFixture {
+    let (s, claimed) = claim_with(
+        app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        label,
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(app, issuer, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    fixture_of(app, issuer.user_id, phone).await
+}
+
+/// The removal names what the removed one itself was added through: after
+/// its old key was reported invalid (nothing replaced), the phone set up
+/// again from B names B; an honest new phone names the old one; unknown or
+/// no origin → absent.
+#[sqlx::test]
+async fn removal_names_where_the_removed_one_came_from(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Owner phone").await;
+    let b = add_phone(&app, &a, "Thief phone").await;
+    // A's key reported invalid: revoked, nothing replaced later.
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        &format!("/api/approval-devices/{}/invalidated", a.row_id),
+        &a.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    let a2 = reenrol_from(&app, &b, &a, "Owner phone").await;
+    assert_eq!(
+        sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT replaces_id FROM approval_devices WHERE id = $1"
+        )
+        .bind(a2.row_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        None,
+        "the old key was already revoked: nothing replaced"
+    );
+    remove_device(&app, &o, a2.row_id).await;
+    let d = removal_details(&pool, a2.row_id).await;
+    let p = &d["removed_was_added_through"];
+    assert_eq!(
+        (
+            p["type"].as_str(),
+            p["id"].as_str(),
+            p["label"].as_str(),
+            p["active"].as_bool()
+        ),
+        (
+            Some("key_device"),
+            Some(b.row_id.to_string().as_str()),
+            Some("Thief phone"),
+            Some(true)
+        ),
+        "{d}"
+    );
+    assert!(p["created_at"].is_string(), "{d}");
+    // Named only.
+    assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
+
+    // Honest: a new phone set up with the old one names the old one.
+    let n = add_phone(&app, &o, "New phone").await;
+    remove_device(&app, &n, o.row_id).await;
+    let d = removal_details(&pool, o.row_id).await;
+    assert!(
+        d.get("removed_was_added_through").is_none(),
+        "o has no parent: {d}"
+    );
+    remove_device(&app, &b, n.row_id).await;
+    let d = removal_details(&pool, n.row_id).await;
+    assert_eq!(d["removed_was_added_through"]["id"], json!(o.row_id), "{d}");
+    assert_eq!(
+        d["removed_was_added_through"]["active"],
+        json!(false),
+        "{d}"
+    );
+
+    // Unknown origin: absent.
+    let unknown = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    remove_device(&app, &b, unknown.row_id).await;
+    let d = removal_details(&pool, unknown.row_id).await;
+    assert!(d.get("removed_was_added_through").is_none(), "{d}");
 }

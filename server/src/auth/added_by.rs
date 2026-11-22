@@ -17,8 +17,9 @@
 //! secret and the recovery codes set through them while they are still in
 //! force, and the still-linked sign-in identities that may have been linked
 //! through them (`details.maybe_identities_linked_through`). For a key
-//! device the tree starts at every key of the same install (its earlier
-//! lives).
+//! device the tree starts at the removed key and the keys it replaced
+//! (`replaces_id`, its earlier lives). The notice also names what the
+//! removed one itself was added through (`details.removed_was_added_through`).
 //! Nothing is revoked because of this link.
 
 use chrono::{DateTime, Utc};
@@ -103,6 +104,18 @@ pub struct SetBy {
     pub id: Uuid,
 }
 
+/// The authenticator the removed one was added through:
+/// `{type, id, label, created_at, active}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+pub struct NamedParent {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: Uuid,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub active: bool,
+}
+
 /// The recovery contact set through the removed authenticator's step-up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 pub struct NamedContact {
@@ -128,6 +141,9 @@ pub struct Named {
     /// Still-active authenticators whose origin is not known and that were
     /// created after the removed one: they may have been added through it.
     pub maybe_added_through: Vec<NamedAuthenticator>,
+    /// The authenticator the removed one itself was added through (when
+    /// recorded), still active or not.
+    pub removed_was_added_through: Option<NamedParent>,
     /// The current recovery contact, when a step-up of the tree set it.
     pub recovery_contact_set_through: Option<NamedContact>,
     /// The current password, when a step-up of the tree set it.
@@ -158,6 +174,9 @@ impl Named {
                 json(&self.maybe_added_through),
             );
         }
+        if let Some(p) = &self.removed_was_added_through {
+            map.insert("removed_was_added_through".into(), json(p));
+        }
         if let Some(c) = &self.recovery_contact_set_through {
             map.insert("recovery_contact_set_through".into(), json(c));
         }
@@ -182,22 +201,27 @@ impl Named {
     }
 }
 
-/// Who reads a copy of another member's removal event.
+/// Who reads another member's removal event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CopyReader {
-    /// A system administrator: sees the member's authenticators (with
-    /// labels and creation times), recovery contact and security log
-    /// (factor changes with the authenticator of their step-up) through the
-    /// admin routes, but not the member's linked sign-in identities.
-    Admin,
-    /// Anyone else (the recovery contact): none of these details.
-    Other,
+    /// A system administrator in the elevated admin log: sees the member's
+    /// authenticators, recovery contact and security log (factor changes
+    /// with the authenticator of their step-up) there, but no route shows
+    /// the member's linked sign-in identities.
+    ElevatedAdmin,
+    /// A copy of the notice (the recovery contact, and administrators, who
+    /// read it without elevation): none of these details. Without elevation
+    /// an administrator sees a member's active authenticators and contact,
+    /// but not where they came from, which step-up set a factor or the
+    /// contact, or when.
+    Copy,
 }
 
 /// The detail fields a removal adds (`Named::add_to`).
-const NAMED_KEYS: [&str; 7] = [
+const NAMED_KEYS: [&str; 8] = [
     "added_through",
     "maybe_added_through",
+    "removed_was_added_through",
     "recovery_contact_set_through",
     "password_set_through",
     "totp_set_through",
@@ -205,18 +229,17 @@ const NAMED_KEYS: [&str; 7] = [
     "maybe_identities_linked_through",
 ];
 
-/// Strip from a copy what its reader could not see before: an
-/// administrator's copy loses the linked identities, any other reader's copy
-/// every named detail.
+/// Strip what its reader could not see before: the elevated admin log loses
+/// the linked identities, a notice copy every named detail.
 pub fn strip_for_copy(details: &mut Value, reader: CopyReader) {
     let Some(map) = details.as_object_mut() else {
         return;
     };
     match reader {
-        CopyReader::Admin => {
+        CopyReader::ElevatedAdmin => {
             map.remove("maybe_identities_linked_through");
         }
-        CopyReader::Other => {
+        CopyReader::Copy => {
             for key in NAMED_KEYS {
                 map.remove(key);
             }
@@ -247,10 +270,13 @@ struct Node {
 /// What the removal of `a` (an authenticator of `user_id`) names. Reads
 /// only; the caller holds the account lock.
 ///
-/// The walk starts at `a` and, for a key device, at every row of the same
-/// install of the account (its earlier keys, also revoked ones): a phone set
-/// up again through one of the devices it had added would otherwise sit below
-/// that device. Every detail uses this starting set and the tree below it.
+/// The walk starts at `a` and, for a key device, at the keys it replaced
+/// (`replaces_id`, followed back transitively: the same phone set up again,
+/// recorded by the server when it revoked the old key in that set-up's
+/// transaction). A phone set up again through one of the devices it had
+/// added would otherwise sit below that device. The client-sent install id
+/// is never a link. Every detail uses this starting set and the tree below
+/// it.
 #[tracing::instrument(skip(conn))]
 pub async fn named_by_removal(
     conn: &mut PgConnection,
@@ -270,11 +296,11 @@ pub async fn named_by_removal(
          ), start(kind, id) AS (
              SELECT $2::text, $3::uuid
              UNION
-             SELECT 'key_device'::text, d.id
-               FROM approval_devices d
-              WHERE $2::text = 'key_device' AND d.user_id = $1
-                AND d.device_id = (SELECT x.device_id FROM approval_devices x
-                                    WHERE x.id = $3 AND x.user_id = $1)
+             SELECT 'key_device'::text, r.id
+               FROM start s
+               JOIN approval_devices d ON s.kind = 'key_device' AND d.id = s.id
+                                      AND d.user_id = $1
+               JOIN approval_devices r ON r.id = d.replaces_id AND r.user_id = $1
          ), tree(kind, id) AS (
              SELECT kind, id FROM start
              UNION
@@ -450,9 +476,32 @@ pub async fn named_by_removal(
         .bind(LINK_WINDOW_SECS as f64)
         .fetch_all(&mut *conn)
         .await?;
+    // Where the removed one itself came from (a set-up of the same install
+    // after its old key was already revoked replaces nothing; this names what
+    // issued it).
+    let removed_was_added_through: Option<NamedParent> = sqlx::query_as(
+        "WITH authenticators AS (
+             SELECT 'key_device'::text AS kind, id, label, state, created_at,
+                    added_by_type, added_by_id
+               FROM approval_devices WHERE user_id = $1
+             UNION ALL
+             SELECT 'passkey'::text, id, label, state, created_at, added_by_type, added_by_id
+               FROM passkeys WHERE user_id = $1
+         )
+         SELECT p.kind, p.id, p.label, p.created_at, p.state = 'active' AS active
+           FROM authenticators x
+           JOIN authenticators p ON p.kind = x.added_by_type AND p.id = x.added_by_id
+          WHERE x.kind = $2 AND x.id = $3",
+    )
+    .bind(user_id)
+    .bind(a.as_str())
+    .bind(a.id)
+    .fetch_optional(&mut *conn)
+    .await?;
     Ok(Named {
         added_through,
         maybe_added_through,
+        removed_was_added_through,
         recovery_contact_set_through,
         password_set_through,
         totp_set_through,

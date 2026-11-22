@@ -15,6 +15,11 @@
 -- No foreign key: the parent may be either table. Nothing is revoked or
 -- changed because of this link; a removal only names the still-active
 -- authenticators added through the removed one.
+--
+-- `approval_devices.replaces_id`: the key device a set-up replaced (the same
+-- install set up again; the server revoked the old row in the set-up's own
+-- transaction). A removal follows this chain back to the phone's earlier
+-- keys. The install id itself is client-sent and is never used as a link.
 
 ALTER TABLE approval_devices
     ADD COLUMN added_by_type TEXT
@@ -93,6 +98,26 @@ UPDATE approval_devices
    SET added_by_type = 'none', added_by_id = NULL
  WHERE added_by_type IS NULL
    AND enrolled_via <> 'own';
+
+-- The key a set-up replaced. Exact for existing rows: the old row was revoked
+-- in the transaction that created the new one (equal transaction time), same
+-- account and install, with the revoke reason a replacement by that set-up's
+-- variant records (`own`/`registration` -> `owner`, else the variant).
+ALTER TABLE approval_devices ADD COLUMN replaces_id UUID;
+
+UPDATE approval_devices n
+   SET replaces_id = o.id
+  FROM approval_devices o
+ WHERE o.user_id = n.user_id
+   AND o.device_id = n.device_id
+   AND o.id <> n.id
+   AND o.state = 'revoked'
+   AND o.revoked_at = n.created_at
+   AND o.revoke_reason = CASE n.enrolled_via
+                             WHEN 'own' THEN 'owner'
+                             WHEN 'registration' THEN 'owner'
+                             ELSE n.enrolled_via
+                         END;
 
 -- Children of an authenticator, for the removal notice.
 CREATE INDEX idx_approval_devices_added_by ON approval_devices (user_id, added_by_id)

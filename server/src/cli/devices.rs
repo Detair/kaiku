@@ -135,13 +135,22 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
         ));
     }
     for (key, what) in [
-        ("password_set_through", "The current password"),
-        ("totp_set_through", "The current authenticator app"),
-        ("recovery_codes_set_through", "The current recovery codes"),
+        (
+            "password_set_through",
+            "The current password was set through it ({}): set a new one.",
+        ),
+        (
+            "totp_set_through",
+            "The current authenticator app was set up through it ({}): set it up again.",
+        ),
+        (
+            "recovery_codes_set_through",
+            "The current recovery codes were created through it ({}): create new ones.",
+        ),
     ] {
         if let Some(f) = details[key].as_object() {
-            out.push(format!(
-                "{what} was set through it ({}): set a new one.",
+            out.push(what.replace(
+                "{}",
                 f.get("set_at").and_then(|v| v.as_str()).unwrap_or("?"),
             ));
         }
@@ -159,9 +168,35 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
             ));
         }
     }
-    if out.is_empty() {
-        out.push("Nothing else was added or set through it.".to_string());
+    let nothing_named = out.is_empty();
+    if let Some(p) = details["removed_was_added_through"].as_object() {
+        out.push(format!(
+            "It was itself added through {} '{}'  {}  added {}{}.",
+            kind_name(p.get("type").and_then(|v| v.as_str()).unwrap_or("")),
+            p.get("label").and_then(|v| v.as_str()).unwrap_or("?"),
+            p.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
+            p.get("created_at").and_then(|v| v.as_str()).unwrap_or("?"),
+            if p.get("active").and_then(serde_json::Value::as_bool) == Some(true) {
+                " (still active: check it)"
+            } else {
+                " (removed)"
+            },
+        ));
     }
+    if nothing_named {
+        out.push(
+            "Nothing is recorded as added or set through it. Phones and passkeys set up before \
+             this version have no such record, and account requests and sessions on other \
+             devices are not covered."
+                .to_string(),
+        );
+    }
+    out.push(
+        "After a theft: renew the password, authenticator app and recovery codes, and cancel \
+         open requests the person did not start. Passkeys are removed in the admin panel or \
+         the account's settings, not with this tool."
+            .to_string(),
+    );
     out
 }
 
