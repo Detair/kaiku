@@ -893,7 +893,7 @@ pub async fn oidc_callback(
 
             // The first account of a server is made by a local registration
             // with the setup code, never by a sign-in through single sign-on.
-            if queries::count_users(&mut tx).await? == 0 {
+            if crate::setup::code::no_accounts(&mut tx).await? {
                 return Err(AuthError::RegistrationDisabled);
             }
 

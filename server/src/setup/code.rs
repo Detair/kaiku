@@ -97,9 +97,12 @@ struct Stored {
     expires_at: DateTime<Utc>,
 }
 
-/// Whether the server has no account of a person: the system account and
-/// bot accounts do not count (an unfinished registration does, while its row
-/// exists).
+/// Whether the server has no account of a person.
+///
+/// The system account and bot accounts do not count; an unfinished
+/// registration does, while its row exists. This is the one definition of
+/// "no account": the registration, single sign-on, the start, the renewal,
+/// the settings answer and the CLI all use it.
 pub async fn no_accounts(conn: &mut PgConnection) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system AND NOT is_bot)")
         .fetch_one(conn)
@@ -200,8 +203,13 @@ pub async fn issue_at_start(
     key: &[u8; 32],
     out: &mut impl Write,
 ) -> sqlx::Result<bool> {
-    let mut conn = db.acquire().await?;
-    if !no_accounts(&mut conn).await? {
+    let mut tx = db.begin().await?;
+    // The same row lock as a first registration and the renewal.
+    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    if !no_accounts(&mut tx).await? {
+        drop(tx);
         let open = crate::db::get_config_value(db, "registration_policy")
             .await
             .is_ok_and(|v| v.as_str() == Some("open"));
@@ -213,7 +221,9 @@ pub async fn issue_at_start(
         }
         return Ok(false);
     }
-    let (code, expires_at) = issue(&mut conn, key).await?;
+    let (code, expires_at) = issue(&mut tx, key).await?;
+    tx.commit().await?;
+    // Only after the commit: a printed code is always the stored one.
     write_line(out, &code, expires_at);
     Ok(true)
 }

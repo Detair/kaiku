@@ -174,16 +174,16 @@ pub async fn register(
         e
     })?;
 
-    // Now safely count users (serialized by the lock above)
-    let user_count = queries::count_users(&mut tx).await.map_err(|e| {
+    // Now safely decide "no account" (serialized by the lock above), by the
+    // one definition in `setup::code::no_accounts`.
+    let is_first_user = setup_code::no_accounts(&mut tx).await.map_err(|e| {
         tracing::error!(
-            error = ?e,
+            error = %e,
             username = %body.username,
-            "Failed to count users during registration"
+            "Failed to count accounts during registration"
         );
         e
     })?;
-    let is_first_user = user_count == 0;
     if is_first_user {
         // Checked again under the lock and cleared in this transaction: one
         // first account per code, and a registration that fails later keeps it.

@@ -343,6 +343,39 @@ async fn a_failed_registration_does_not_use_the_code_up(pool: PgPool) {
     assert!(is_admin(&pool, "erster").await);
 }
 
+/// A registration without a code passed the pre-check while an account
+/// existed, then waits at the lock while the last account is deleted: under
+/// the lock it is the first account, so it needs the code (the one refusal),
+/// and never becomes the admin.
+#[sqlx::test]
+async fn the_last_account_deleted_while_a_registration_waits_needs_the_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    set_policy(&pool, "open").await;
+    create_test_user(&pool).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let reg = register(&app, json!({"username": "spaet"}));
+    let del = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query("DELETE FROM users WHERE NOT is_system")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        holder.commit().await.unwrap();
+    };
+    let ((s, body), ()) = tokio::join!(reg, del);
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("SETUP_CODE_REQUIRED")),
+        "{body}"
+    );
+    assert!(!is_admin(&pool, "spaet").await);
+    assert_eq!(accounts(&pool).await, 0);
+}
+
 // ---------------------------------------------------------------------------
 // Server start
 // ---------------------------------------------------------------------------
@@ -412,7 +445,8 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SeenEvents {
 
 /// The start line is on standard output with the default log filter of a
 /// default installation, with a filter that lets nothing through, and it
-/// never reaches the stored log or anything else that sees log events.
+/// never reaches the stored log or anything else that sees log events (the
+/// `trace` filter lets every event through, whatever its target).
 #[sqlx::test]
 async fn the_code_line_shows_under_the_default_log_filter(pool: PgPool) {
     use tracing_subscriber::layer::SubscriberExt as _;
@@ -424,7 +458,7 @@ async fn the_code_line_shows_under_the_default_log_filter(pool: PgPool) {
         default_filter, "vc_server=info",
         "the default of a default installation"
     );
-    for filter in [default_filter.as_str(), "off"] {
+    for filter in [default_filter.as_str(), "off", "trace"] {
         let seen = SeenEvents::default();
         let (tx, mut stored) = tokio::sync::mpsc::channel(64);
         let subscriber = tracing_subscriber::registry()
