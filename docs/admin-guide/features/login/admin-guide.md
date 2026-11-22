@@ -378,8 +378,8 @@ of the ways above, the notice names every phone and passkey that is still active
 through it, also those added through those in turn (`details.added_through`, label and kind). It
 also names the recovery contact set through its confirmation while it is still the contact, and
 the sign-in identities (OIDC) that may have been linked through it
-(`maybe_identities_linked_through`: every one linked shortly after a link confirmed with it; the
-server cannot tell which one exactly). None of them is removed or changed: check each one and
+(`maybe_identities_linked_through`: the identity of a provider linked shortly after a link to that
+provider was confirmed with it; the server infers this from the time). None of them is removed or changed: check each one and
 remove what the person does not know. For phones and passkeys set up before this version the server often
 does not know where they came from; those that came after the removed one are named apart as "may
 have been added through it" (`details.maybe_added_through`), so the notice never claims that

@@ -1234,10 +1234,10 @@ async fn linked(pool: &PgPool, user: Uuid, provider: &str, offset: &str) -> Uuid
     .unwrap()
 }
 
-/// Which identity a link step-up linked is not recorded, so every
-/// still-linked identity linked within the flow lifetime after a step-up of
-/// the removed one is named as "may have been linked through it", never one
-/// picked out of several.
+/// Which identity a link step-up linked is inferred from its provider and
+/// the time, so the identity of that provider linked within the flow
+/// lifetime after a step-up of the removed one is named as "may have been
+/// linked through it"; every such step-up counts, never only the newest.
 #[sqlx::test]
 async fn identity_links_in_the_window_are_all_named_as_maybe(pool: PgPool) {
     let app = TestApp::with_passkeys(pool.clone()).await;
@@ -1248,12 +1248,14 @@ async fn identity_links_in_the_window_are_all_named_as_maybe(pool: PgPool) {
     // Linked a day before any step-up: never named.
     linked(&pool, user, "old", "-1 day").await;
     // Two step-ups for one provider (a first, then y), then that provider is
-    // linked: both may have done it.
+    // linked: both may have done it. Only y made a step-up for gitlab.
     link_step_up(&pool, user, &a, "github").await;
     link_step_up(&pool, user, &y, "github").await;
+    link_step_up(&pool, user, &y, "gitlab").await;
     tokio::time::sleep(Duration::from_millis(5)).await;
     let github = linked(&pool, user, "github", "0 seconds").await;
-    // A second link in the same window: named too.
+    // Another provider linked in the same window: only for the step-up made
+    // for it.
     let gitlab = linked(&pool, user, "gitlab", "1 second").await;
     // A link after the window: not named.
     linked(&pool, user, "codeberg", "11 minutes").await;
@@ -1264,11 +1266,12 @@ async fn identity_links_in_the_window_are_all_named_as_maybe(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let expected = json!([
+    let for_a = json!([{"id": github, "provider": "github"}]);
+    let for_y = json!([
         {"id": github, "provider": "github"},
         {"id": gitlab, "provider": "gitlab"},
     ]);
-    for phone in [&a, &y] {
+    for (phone, expected) in [(&a, for_a), (&y, for_y)] {
         remove_device(&app, &o, phone.row_id).await;
         let d = removal_details(&pool, phone.row_id).await;
         assert_eq!(d["maybe_identities_linked_through"], expected, "{d}");

@@ -109,7 +109,8 @@ pub struct Named {
     pub recovery_contact_set_through: Option<NamedContact>,
     /// Still-linked sign-in identities that may have been linked through the
     /// removed one: linked within the flow's lifetime after an
-    /// `identity.link` step-up it produced (the link records no more).
+    /// `identity.link` step-up for their provider that it produced (the link
+    /// records no more).
     pub maybe_identities_linked_through: Vec<NamedIdentity>,
 }
 
@@ -226,10 +227,12 @@ pub async fn named_by_removal(
     .await?;
     // An identity link is a step-up (recorded with its provider) and, later,
     // the provider's callback, which records neither the step-up nor an
-    // event. Which identity a step-up linked is therefore not known: every
-    // still-linked identity whose link falls into the flow's lifetime after
-    // an `identity.link` step-up produced by `a` may have been linked through
-    // it, and all of them are named (never one picked out of several).
+    // event. The step-up names the provider, and an account has at most one
+    // identity per provider; that the link came from this step-up is only
+    // inferred from the time. So the still-linked identity of a provider
+    // linked within the flow's lifetime after an `identity.link` step-up for
+    // that provider produced by `a` may have been linked through it. Every
+    // such step-up counts (never the newest one picked out of several).
     let maybe_identities_linked_through: Vec<NamedIdentity> = sqlx::query_as(
         "SELECT i.id, i.provider_slug AS provider
            FROM user_identities i
@@ -238,6 +241,7 @@ pub async fn named_by_removal(
                          WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
                            AND e.details->>'action' = 'identity.link'
                            AND e.authenticator_type = $2 AND e.authenticator_id = $3
+                           AND e.details->>'target_label' = i.provider_slug
                            AND e.created_at <= i.created_at
                            AND i.created_at < e.created_at + make_interval(secs => $4))
           ORDER BY i.created_at, i.id",

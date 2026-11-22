@@ -949,6 +949,6 @@ new code):**
   authenticators added through the removed one, transitively), `maybe_added_through: [{type, id,
   label}]` (still-active authenticators of unknown origin created at or after it),
   `recovery_contact_set_through: {user_id, username}` and `maybe_identities_linked_through: [{id,
-  provider}]` (still-linked identities linked within the OIDC flow lifetime after an
-  `identity.link` step-up it produced; all candidates). Nothing named is revoked. No event type, response shape or push payload changes;
+  provider}]` (the still-linked identity of a provider linked within the OIDC flow lifetime after
+  an `identity.link` step-up for that provider it produced; every such step-up counts). Nothing named is revoked. No event type, response shape or push payload changes;
   clients ignore unknown fields.

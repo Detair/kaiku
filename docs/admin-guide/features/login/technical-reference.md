@@ -842,10 +842,11 @@ of the same install) adds to its event's `details`, each field only when it is n
   `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
   `recovery_contact_named_at`) was produced by the removed one;
 - `maybe_identities_linked_through: [{id, provider}]`: still-linked OIDC identities that may have
-  been linked through it: every one linked within the 10-minute flow lifetime after an
-  `identity.link` step-up the removed one produced. The link itself records neither the step-up nor
-  an event, so which identity a step-up linked is not known; every candidate is named, never one
-  picked out of several.
+  been linked through it: the identity of a provider linked within the 10-minute flow lifetime
+  after an `identity.link` step-up for that provider the removed one produced. The step-up records
+  the provider (an account has at most one identity per provider), but the link records neither the
+  step-up nor an event, so the connection is inferred from the time; every such step-up counts, so
+  two authenticators that both made a step-up for that provider before the link both name it.
 
 Nothing named is revoked, ended or changed (decided: naming only). Example:
 
