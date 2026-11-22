@@ -12,8 +12,10 @@
 //! When an authenticator is removed or revoked, its notice names the
 //! still-active authenticators added through it, the whole tree below it
 //! (`details.added_through`), those whose origin is unknown and that came
-//! later (`details.maybe_added_through`), and the recovery contact or
-//! sign-in identities set through its step-up while they are still current.
+//! later (`details.maybe_added_through`), the recovery contact set through
+//! its step-up while it is still the contact, and the still-linked sign-in
+//! identities that may have been linked through it
+//! (`details.maybe_identities_linked_through`).
 //! Nothing is revoked because of this link.
 
 use serde::Serialize;
@@ -85,7 +87,8 @@ pub struct NamedContact {
     pub username: String,
 }
 
-/// A sign-in identity linked through the removed authenticator's step-up.
+/// A sign-in identity that may have been linked through the removed
+/// authenticator's step-up.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
 pub struct NamedIdentity {
     pub id: Uuid,
@@ -104,9 +107,10 @@ pub struct Named {
     pub maybe_added_through: Vec<NamedAuthenticator>,
     /// The current recovery contact, when the removed one's step-up set it.
     pub recovery_contact_set_through: Option<NamedContact>,
-    /// Still-linked sign-in identities whose link the removed one's step-up
-    /// started.
-    pub identities_linked_through: Vec<NamedIdentity>,
+    /// Still-linked sign-in identities that may have been linked through the
+    /// removed one: linked within the flow's lifetime after an
+    /// `identity.link` step-up it produced (the link records no more).
+    pub maybe_identities_linked_through: Vec<NamedIdentity>,
 }
 
 impl Named {
@@ -127,10 +131,10 @@ impl Named {
         if let Some(c) = &self.recovery_contact_set_through {
             map.insert("recovery_contact_set_through".into(), json(c));
         }
-        if !self.identities_linked_through.is_empty() {
+        if !self.maybe_identities_linked_through.is_empty() {
             map.insert(
-                "identities_linked_through".into(),
-                json(&self.identities_linked_through),
+                "maybe_identities_linked_through".into(),
+                json(&self.maybe_identities_linked_through),
             );
         }
     }
@@ -221,22 +225,21 @@ pub async fn named_by_removal(
     .fetch_optional(&mut *conn)
     .await?;
     // An identity link is a step-up (recorded with its provider) and, later,
-    // the provider's callback. The identity counts as linked through `a` when
-    // the newest link step-up for its provider before it was linked, within
-    // the flow's lifetime, was produced by `a`.
-    let identities_linked_through: Vec<NamedIdentity> = sqlx::query_as(
+    // the provider's callback, which records neither the step-up nor an
+    // event. Which identity a step-up linked is therefore not known: every
+    // still-linked identity whose link falls into the flow's lifetime after
+    // an `identity.link` step-up produced by `a` may have been linked through
+    // it, and all of them are named (never one picked out of several).
+    let maybe_identities_linked_through: Vec<NamedIdentity> = sqlx::query_as(
         "SELECT i.id, i.provider_slug AS provider
            FROM user_identities i
           WHERE i.user_id = $1
-            AND (SELECT e.authenticator_type = $2 AND e.authenticator_id = $3
-                   FROM security_events e
-                  WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
-                    AND e.details->>'action' = 'identity.link'
-                    AND e.details->>'target_label' = i.provider_slug
-                    AND e.created_at <= i.created_at
-                    AND e.created_at > i.created_at - make_interval(secs => $4)
-                  ORDER BY e.created_at DESC, e.id DESC
-                  LIMIT 1) IS TRUE
+            AND EXISTS (SELECT 1 FROM security_events e
+                         WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
+                           AND e.details->>'action' = 'identity.link'
+                           AND e.authenticator_type = $2 AND e.authenticator_id = $3
+                           AND e.created_at <= i.created_at
+                           AND i.created_at < e.created_at + make_interval(secs => $4))
           ORDER BY i.created_at, i.id",
     )
     .bind(user_id)
@@ -249,6 +252,6 @@ pub async fn named_by_removal(
         added_through,
         maybe_added_through,
         recovery_contact_set_through,
-        identities_linked_through,
+        maybe_identities_linked_through,
     })
 }

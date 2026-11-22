@@ -37,7 +37,8 @@ ALTER TABLE passkeys
 -- Back-fill from the set-up rows that still exist (ended set-ups are deleted
 -- after 30 days). An `own` set-up names its issuer: the issuing key device,
 -- or the passkey whose step-up let a PC session issue it. Every other variant
--- has no parent. Everything else stays unknown (NULL).
+-- has no parent. Then key devices whose own row shows a set-up other than
+-- `own` (below). Everything else stays unknown (NULL).
 WITH origin AS (
     SELECT e.id, e.subject_id,
            CASE WHEN e.variant <> 'own' THEN 'none'
@@ -83,6 +84,15 @@ UPDATE passkeys p
    AND o.subject_id = p.user_id
    AND o.kind IS NOT NULL
    AND p.added_by_type IS NULL;
+
+-- A key device records how it was enrolled (`enrolled_via`, written from the
+-- set-up's variant). Only an `own` set-up has a parent, so every other key
+-- device has none, also when its set-up row is gone. A passkey row records
+-- only its set-up row (above); without it, its origin stays unknown.
+UPDATE approval_devices
+   SET added_by_type = 'none', added_by_id = NULL
+ WHERE added_by_type IS NULL
+   AND enrolled_via <> 'own';
 
 -- Children of an authenticator, for the removal notice.
 CREATE INDEX idx_approval_devices_added_by ON approval_devices (user_id, added_by_id)

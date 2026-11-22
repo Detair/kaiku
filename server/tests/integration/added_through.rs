@@ -363,6 +363,11 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     };
 
     let first = device("first", "admin", None).await;
+    // Set-up rows gone, but the device's own row records a set-up that has
+    // no parent: none.
+    let by_registration = device("registration", "registration", None).await;
+    let by_request = device("request", "request", Some(Uuid::new_v4())).await;
+    let by_cli = device("cli gone", "cli", None).await;
     let pc_key = passkey("pc", None).await;
     // An own set-up issued by a phone, still stored.
     let e_dev = enrolment("own", "key_device", Some(first), None).await;
@@ -419,7 +424,26 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     );
     assert_eq!(parent(&pool, d, cli_dev).await, (Some("none".into()), None));
     assert_eq!(parent(&pool, d, gone_dev).await, (None, None));
-    assert_eq!(parent(&pool, d, first).await, (None, None));
+    assert_eq!(parent(&pool, d, first).await, (Some("none".into()), None));
+    for id in [by_registration, by_request, by_cli] {
+        assert_eq!(parent(&pool, d, id).await, (Some("none".into()), None));
+    }
+    // What stays unknown: the own set-up whose row is gone, the device whose
+    // set-up row belongs to another account, and passkeys without a set-up
+    // row (their row does not record how they came in).
+    let unknown: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM approval_devices WHERE user_id = $1 AND added_by_type IS NULL
+         UNION ALL
+         SELECT id FROM passkeys WHERE user_id = $1 AND added_by_type IS NULL
+         ORDER BY 1",
+    )
+    .bind(user)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut want = vec![gone_dev, foreign, gone_pk, pc_key];
+    want.sort();
+    assert_eq!(unknown, want);
     assert_eq!(parent(&pool, "passkeys", gone_pk).await, (None, None));
     assert_eq!(parent(&pool, "passkeys", pc_key).await, (None, None));
     assert_eq!(parent(&pool, d, foreign).await, (None, None));
@@ -1146,48 +1170,15 @@ async fn unknown_origin_is_named_as_maybe(pool: PgPool) {
 }
 
 /// The recovery contact set through the removed phone's step-up is named
-/// while it is still the contact; so is a sign-in identity whose link the
-/// phone's step-up started.
+/// while it is still the contact (exact: the same transaction).
 #[sqlx::test]
-async fn removal_names_contact_and_identity_set_through_it(pool: PgPool) {
+async fn removal_names_the_contact_set_through_it(pool: PgPool) {
     let app = TestApp::with_passkeys(pool.clone()).await;
     let (user, _) = create_test_user(&pool).await;
     let o = first_phone(&app, user).await;
     let a = add_phone(&app, &o, "Phone A").await;
     let (contact, contact_name) = create_test_user(&pool).await;
     name_contact(&app, &a, contact).await;
-    // An identity link started with `a`'s step-up (the event the authorize
-    // route records), completed by the provider's callback.
-    {
-        let mut conn = pool.acquire().await.unwrap();
-        let mut ev = NewSecurityEvent::new(
-            user,
-            EventType::StepUpAction,
-            Actor::User(user),
-            json!({"action": "identity.link", "target_label": "github"}),
-        );
-        ev.session_id = a.session_id;
-        ev.authenticator = Some(AuthenticatorRef::key_device(a.row_id));
-        record(&mut conn, ev).await.unwrap();
-    }
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let identity: Uuid = sqlx::query_scalar(
-        "INSERT INTO user_identities (user_id, provider_slug, subject) VALUES ($1, 'github', 's1')
-         RETURNING id",
-    )
-    .bind(user)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    // An identity linked long before any step-up of `a`: not named.
-    sqlx::query(
-        "INSERT INTO user_identities (user_id, provider_slug, subject, created_at)
-         VALUES ($1, 'gitlab', 's2', NOW() - INTERVAL '1 day')",
-    )
-    .bind(user)
-    .execute(&pool)
-    .await
-    .unwrap();
     remove_device(&app, &o, a.row_id).await;
     let d = removal_details(&pool, a.row_id).await;
     assert_eq!(
@@ -1195,12 +1186,7 @@ async fn removal_names_contact_and_identity_set_through_it(pool: PgPool) {
         json!({"user_id": contact, "username": contact_name}),
         "{d}"
     );
-    assert_eq!(
-        d["identities_linked_through"],
-        json!([{"id": identity, "provider": "github"}]),
-        "{d}"
-    );
-    // Nothing changed: the contact and the identity stay.
+    // Nothing changed: the contact stays.
     let still: Option<Uuid> =
         sqlx::query_scalar("SELECT recovery_contact_id FROM users WHERE id = $1")
             .bind(user)
@@ -1216,7 +1202,90 @@ async fn removal_names_contact_and_identity_set_through_it(pool: PgPool) {
     remove_device(&app, &o, b.row_id).await;
     let d = removal_details(&pool, b.row_id).await;
     assert!(d.get("recovery_contact_set_through").is_none(), "{d}");
-    assert!(d.get("identities_linked_through").is_none(), "{d}");
+}
+
+/// An `identity.link` step-up (what the authorize route records; the
+/// provider's callback records nothing).
+async fn link_step_up(pool: &PgPool, user: Uuid, by: &KeyDeviceFixture, provider: &str) {
+    let mut conn = pool.acquire().await.unwrap();
+    let mut ev = NewSecurityEvent::new(
+        user,
+        EventType::StepUpAction,
+        Actor::User(user),
+        json!({"action": "identity.link", "target_label": provider}),
+    );
+    ev.session_id = by.session_id;
+    ev.authenticator = Some(AuthenticatorRef::key_device(by.row_id));
+    record(&mut conn, ev).await.unwrap();
+}
+
+/// A linked identity, `created_at` = now + `offset` (an SQL interval).
+async fn linked(pool: &PgPool, user: Uuid, provider: &str, offset: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO user_identities (user_id, provider_slug, subject, created_at)
+         VALUES ($1, $2, $3, NOW() + $4::interval) RETURNING id",
+    )
+    .bind(user)
+    .bind(provider)
+    .bind(format!("{provider}-{}", Uuid::new_v4()))
+    .bind(offset)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Which identity a link step-up linked is not recorded, so every
+/// still-linked identity linked within the flow lifetime after a step-up of
+/// the removed one is named as "may have been linked through it", never one
+/// picked out of several.
+#[sqlx::test]
+async fn identity_links_in_the_window_are_all_named_as_maybe(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let y = add_phone(&app, &o, "Phone Y").await;
+    // Linked a day before any step-up: never named.
+    linked(&pool, user, "old", "-1 day").await;
+    // Two step-ups for one provider (a first, then y), then that provider is
+    // linked: both may have done it.
+    link_step_up(&pool, user, &a, "github").await;
+    link_step_up(&pool, user, &y, "github").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let github = linked(&pool, user, "github", "0 seconds").await;
+    // A second link in the same window: named too.
+    let gitlab = linked(&pool, user, "gitlab", "1 second").await;
+    // A link after the window: not named.
+    linked(&pool, user, "codeberg", "11 minutes").await;
+    // Linked in the window and unlinked since: not named.
+    let gone = linked(&pool, user, "forgejo", "2 seconds").await;
+    sqlx::query("DELETE FROM user_identities WHERE id = $1")
+        .bind(gone)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let expected = json!([
+        {"id": github, "provider": "github"},
+        {"id": gitlab, "provider": "gitlab"},
+    ]);
+    for phone in [&a, &y] {
+        remove_device(&app, &o, phone.row_id).await;
+        let d = removal_details(&pool, phone.row_id).await;
+        assert_eq!(d["maybe_identities_linked_through"], expected, "{d}");
+        assert!(d.get("identities_linked_through").is_none(), "{d}");
+    }
+    // A phone without a link step-up names none.
+    let b = add_phone(&app, &o, "Phone B").await;
+    remove_device(&app, &o, b.row_id).await;
+    let d = removal_details(&pool, b.row_id).await;
+    assert!(d.get("maybe_identities_linked_through").is_none(), "{d}");
+    // Nothing changed: both identities stay linked.
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_identities WHERE id = ANY($1)")
+        .bind(vec![github, gitlab])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
 }
 
 /// Name `contact` from `dev`'s session (grant + PUT).
@@ -1289,4 +1358,89 @@ async fn event_list_keeps_its_fields(pool: PgPool) {
         ev["details"]["added_through"],
         names(&[("key_device", b.row_id, "Phone B")])
     );
+}
+
+/// A completed account request revokes the devices it named lost; the
+/// removal of each names what was added through it, which stays.
+#[sqlx::test]
+async fn request_completion_names_what_the_lost_phone_added(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    // Two admins: one sets up, the other is an independent canceller.
+    let (admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, admin).await;
+    let adev = first_phone(&app, admin).await;
+    let (other_admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, other_admin).await;
+    first_phone(&app, other_admin).await;
+    let (user, _) = create_test_user(&pool).await;
+    sqlx::query("UPDATE users SET first_activity_at = NOW() - INTERVAL '1 day' WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let lost = first_phone(&app, user).await;
+    let child = add_phone(&app, &lost, "Added by the lost phone").await;
+    // The admin's recovery set-up names the lost phone.
+    grant_step_up(
+        &pool,
+        adev.session_id.unwrap(),
+        "admin.enrollment.issue",
+        &user.to_string(),
+    )
+    .await;
+    let (s, issued) = call(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{user}/enrollments"),
+        &adev.access_token,
+        json!({"mode": "recovery",
+               "claimant_check": {"method": "called_back", "note": "called back"},
+               "lost_device_ids": [lost.row_id]}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let phone = Phone::new();
+    let (s, claimed) = claim_with(
+        &app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        "New phone",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(&app, &adev, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(
+        state(&pool, "approval_devices", lost.row_id).await,
+        "active"
+    );
+    // The request's delay has passed; the minute sweep completes it.
+    sqlx::query(
+        "UPDATE account_requests SET ready_at = NOW() - INTERVAL '1 second' WHERE user_id = $1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    assert_eq!(
+        state(&pool, "approval_devices", lost.row_id).await,
+        "revoked"
+    );
+    let d = removal_details(&pool, lost.row_id).await;
+    assert_eq!(d["by"], "request", "{d}");
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", child.row_id, "Added by the lost phone")]),
+        "{d}"
+    );
+    // Named only: the child stays active and signed in.
+    assert_eq!(
+        state(&pool, "approval_devices", child.row_id).await,
+        "active"
+    );
+    assert!(session_live(&pool, child.session_id.unwrap()).await);
 }
