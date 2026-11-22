@@ -945,10 +945,12 @@ new code):**
   passkey added in a full session); every other way in records none. Older rows are back-filled
   from enrolment rows that still exist, else not known. Not on the wire.
 - C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
-  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at}]`
-  (still-active authenticators added through the removed one, transitively; the keys a key device
-  replaced (`replaces_id`, recorded by the server at the replacing set-up, never the client-sent
-  install id) count as the removed one), `removed_was_added_through: {type, id, label, created_at,
+  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at,
+  through?}]` (still-active authenticators added through the removed one, transitively; the keys a
+  key device replaced (`replaces_id`, recorded by the server at the replacing set-up, never the
+  client-sent install id) count as the removed one; `through: {type, id, label}` = the entry's
+  direct parent when that is not the removed one itself), `replaced_keys: [{id, label, created_at,
+  revoked_at}]` (those earlier keys), `removed_was_added_through: {type, id, label, created_at,
   active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
   created_at}]` (still-active authenticators of unknown origin created at or after it),
   `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`

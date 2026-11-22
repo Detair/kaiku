@@ -378,12 +378,16 @@ of the ways above, its removal names:
 
 - every phone and passkey that is still active and was added through it, also those added through
   those in turn, each with its kind, label and when it was added (`details.added_through`). For a
-  phone this also covers its earlier keys that a later set-up of the same phone replaced: a phone
-  that was set up again (re-enrolled) keeps naming what it had added before. (The phone's install
-  id alone is not trusted for this: it is sent by the app.);
+  phone this also covers its earlier keys that a later set-up replaced (`replaced_keys`): when a
+  set-up replaced an earlier key, what was added or set through the earlier key is named too, and
+  each such entry says which key it came in through (`through`; also the phone or passkey in
+  between for one added further down). (The phone's install id alone is not trusted for this: it
+  is sent by the app.);
 - where the removed phone or passkey itself came from, when recorded
   (`removed_was_added_through`, with "still active" or not): a phone set up again after its old
-  key was already gone is named with the device that set it up;
+  key was already gone is named with the device that set it up. This is the phone or passkey that
+  issued or confirmed its set-up; usually the person's own, it matters when they do not know it or
+  did not confirm anything on it;
 - the recovery contact, the password, the authenticator app and the recovery codes, when they were
   set with the confirmation of that phone or passkey or of one added through it, and are still the
   ones in force (`recovery_contact_set_through`, `password_set_through`, `totp_set_through`,

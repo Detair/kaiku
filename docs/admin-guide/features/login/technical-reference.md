@@ -843,9 +843,14 @@ parents down through every state; "the tree" below means all of these rows.
   install after the old key was already revoked (for example reported invalid) replaces nothing;
   this names what issued it.
 
-- `added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the tree
-  except the starting rows, each once, oldest first; labels at the time of the removal (chosen by
-  whoever set the device up, so `created_at` tells equal labels apart);
+- `replaced_keys: [{id, label, created_at, revoked_at}]`: the earlier keys the walk started from
+  besides the removed one (the `replaces_id` chain), oldest first. When a set-up replaced an earlier
+  key, what was added or set through the earlier key is named too;
+- `added_through: [{type, id, label, created_at, through?}]`: every still-`active` authenticator of
+  the tree except the starting rows, each once, oldest first; labels at the time of the removal
+  (chosen by whoever set the device up, so `created_at` tells equal labels apart). `through:
+  {type, id, label}` is the entry's direct parent when that is not the removed authenticator
+  itself: an earlier key it replaced, or an authenticator in between;
 - `maybe_added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the
   account outside the tree whose parent is not known (NULL) and that was created at or after the
   earliest starting row. So a notice never claims "nothing was added through it" when that cannot

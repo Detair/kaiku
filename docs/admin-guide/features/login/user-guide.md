@@ -369,7 +369,10 @@ removed, Kaiku's record of the removal also lists:
 
 - the phones and passkeys that were added through it and are still active, also those added
   through those in turn, each with its name and when it was added (two phones can have the same
-  name; the time tells them apart);
+  name; the time tells them apart). If the phone was set up again and that replaced an earlier key,
+  what was added through the earlier key is listed too, and each entry says which key it came in
+  through;
+- the phone or passkey this one was itself added through;
 - your recovery contact, password, authenticator app and recovery codes, if they were set with
   this phone or passkey (or one added through it) and are still the ones in use;
 - sign-in providers (single sign-on) that may have been linked through them and are still linked
