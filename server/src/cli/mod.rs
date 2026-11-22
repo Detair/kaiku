@@ -12,12 +12,14 @@
 //! routes, else by the server's minute sweep. Session ends go through
 //! `NOTIFY` (DC5), so the running server closes the sockets.
 //!
-//! The CLI prints no token other than the setup link it issues.
+//! The CLI prints no token other than the setup link and the first-account
+//! setup code it issues.
 
 pub mod devices;
 pub mod enroll;
 pub mod recovery;
 pub mod sessions;
+pub mod setup_code;
 
 use std::future::Future;
 
@@ -41,7 +43,8 @@ pub const USAGE: &str = "Usage:
   kaiku-admin may-approve <username> (on | off)
   kaiku-admin recovery-contact <username> (<contact-username> | --none)
   kaiku-admin admin demote <username>
-  kaiku-admin request cancel <request-id>";
+  kaiku-admin request cancel <request-id>
+  kaiku-admin setup-code";
 
 /// A CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,9 @@ pub enum Command {
     RequestCancel {
         request: Uuid,
     },
+    /// A new one-time code for the first account (only while the server
+    /// has no account).
+    SetupCode,
 }
 
 /// Bad command line (exit code 2).
@@ -156,6 +162,7 @@ impl Command {
             ["request", "cancel", r] => Ok(Self::RequestCancel {
                 request: uuid_arg(r, "request-id")?,
             }),
+            ["setup-code"] => Ok(Self::SetupCode),
             [] => Err(UsageError("No command given.".into())),
             _ => Err(UsageError("Unknown command or wrong arguments.".into())),
         }
@@ -299,6 +306,7 @@ pub async fn run(ctx: &CliCtx, cmd: Command, io: &mut impl CliIo) -> anyhow::Res
         }
         Command::AdminDemote { username } => recovery::admin_demote(ctx, &username, io).await,
         Command::RequestCancel { request } => recovery::request_cancel(ctx, request, io).await,
+        Command::SetupCode => setup_code::run(ctx, io).await,
     }
 }
 
