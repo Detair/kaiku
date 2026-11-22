@@ -381,8 +381,9 @@ of the ways above, its removal names:
   phone this also covers its earlier keys that a later set-up replaced (`replaced_keys`): when a
   set-up replaced an earlier key, what was added or set through the earlier key is named too, and
   each such entry says which key it came in through (`through`; also the phone or passkey in
-  between for one added further down). (The phone's install id alone is not trusted for this: it
-  is sent by the app.);
+  between for one added further down). The app itself says which install it is, so the notice
+  lists the replaced keys and says for each entry which key it came in through; an old phone that
+  was already removed passes nothing on;
 - where the removed phone or passkey itself came from, when recorded
   (`removed_was_added_through`, with "still active" or not): a phone set up again after its old
   key was already gone is named with the device that set it up. This is the phone or passkey that
@@ -391,7 +392,8 @@ of the ways above, its removal names:
 - the recovery contact, the password, the authenticator app and the recovery codes, when they were
   set with the confirmation of that phone or passkey or of one added through it, and are still the
   ones in force (`recovery_contact_set_through`, `password_set_through`, `totp_set_through`,
-  `recovery_codes_set_through`);
+  `recovery_codes_set_through`), each with the phone or passkey whose confirmation was used (`by`;
+  the command line adds "(through …)" when that was not the removed one itself);
 - sign-in identities (OIDC) that may have been linked through them
   (`maybe_identities_linked_through`: the identity of a provider linked shortly after a link to
   that provider was confirmed with one of them; the server infers this from the time);

@@ -834,8 +834,10 @@ of the same install) adds to its event's `details`, each field only when it is n
 starts at the removed authenticator and, for a key device, at the keys it replaced: when a set-up
 replaces a live key of the same install, the server revokes the old row in that transaction and the
 new row records it (`approval_devices.replaces_id`); the walk follows that chain back
-transitively. The install id is sent by the client and is never used as a link (a device claimed
-with an old, removed phone's install id inherits nothing). From there it follows the recorded
+transitively. Which live key a set-up replaces follows the install id the claiming phone sends; the
+server records the result (`replaces_id`), and the removal lists it under `replaced_keys`. An
+install id alone links nothing: a device claimed with an old, removed phone's install id inherits
+nothing. From there it follows the recorded
 parents down through every state; "the tree" below means all of these rows.
 
 - `removed_was_added_through: {type, id, label, created_at, active}`: the authenticator the removed
@@ -855,22 +857,28 @@ parents down through every state; "the tree" below means all of these rows.
   account outside the tree whose parent is not known (NULL) and that was created at or after the
   earliest starting row. So a notice never claims "nothing was added through it" when that cannot
   be known;
-- `recovery_contact_set_through: {user_id, username}`: the current recovery contact, when the
+- `recovery_contact_set_through: {user_id, username, by}`: the current recovery contact, when the
   `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
   `recovery_contact_named_at`) was produced by an authenticator of the tree;
-- `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`:
+- `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by}`:
   the factor in force was set with the step-up of an authenticator of the tree. Exact: the
   `password_set`/`password_changed` and `authenticator_added {type: totp}` events record the grant's
   producer and the `generation` they made (named while it equals the account's current generation
   and the factor exists); `recovery_codes_created` records the producer in the transaction that
   wrote the codes (named while codes of the current generation carry that creation time);
-- `maybe_identities_linked_through: [{id, provider}]`: still-linked OIDC identities that may have
+- `maybe_identities_linked_through: [{id, provider, by}]`: still-linked OIDC identities that may have
   been linked through the tree: the identity of a provider linked within 20 minutes (twice the
   10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
   provider exchange) after an `identity.link` step-up for that provider produced by an
   authenticator of the tree. The step-up records the provider (an account has at most one identity per provider), but
   the link records neither the step-up nor an event, so the connection is inferred from the time;
-  every such step-up counts.
+  every such step-up counts (`by` names the newest of them).
+
+`by: {type, id, label}` on the contact, the factors and each identity is the authenticator of the
+tree whose step-up set it: the removed one itself, an earlier key it replaced, or one added
+through them. `kaiku-admin devices remove` prints "(through <kind> '<label>' <id>)" behind such a
+line when `by` is not the removed authenticator, and behind an `added_through` entry with
+`through`.
 
 When one action revokes several key devices (a completed request naming several lost phones),
 all of them are marked revoked before any notice is computed: no notice names another device the

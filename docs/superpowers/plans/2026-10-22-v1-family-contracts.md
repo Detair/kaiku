@@ -953,10 +953,11 @@ new code):**
   revoked_at}]` (those earlier keys), `removed_was_added_through: {type, id, label, created_at,
   active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
   created_at}]` (still-active authenticators of unknown origin created at or after it),
-  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`
+  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id,
+  label}}`
   (the factor in force was set with the step-up of the removed one or of one added through it),
-  `recovery_contact_set_through: {user_id, username}` (likewise) and
-  `maybe_identities_linked_through: [{id, provider}]` (the still-linked identity of a provider
+  `recovery_contact_set_through: {user_id, username, by}` (likewise) and
+  `maybe_identities_linked_through: [{id, provider, by}]` (the still-linked identity of a provider
   linked within twice the OIDC flow lifetime after an `identity.link` step-up for that provider by
   one of them; every such step-up counts). The copies of the event in the recovery contact's and the
   admins' notices carry none of these fields; the (elevated) admin log of another member carries
