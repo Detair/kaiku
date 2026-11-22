@@ -120,12 +120,14 @@ pub struct NamedFactor {
     pub by: SetBy,
 }
 
-/// The authenticator whose step-up set a factor.
+/// The authenticator whose step-up set a factor, the contact, or linked an
+/// identity: `{type, id, label}`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SetBy {
     #[serde(rename = "type")]
     pub kind: String,
     pub id: Uuid,
+    pub label: String,
 }
 
 /// The authenticator the removed one was added through:
@@ -141,18 +143,23 @@ pub struct NamedParent {
 }
 
 /// The recovery contact set through the removed authenticator's step-up.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NamedContact {
     pub user_id: Uuid,
     pub username: String,
+    /// The authenticator whose step-up set it.
+    pub by: SetBy,
 }
 
 /// A sign-in identity that may have been linked through the removed
 /// authenticator's step-up.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, sqlx::FromRow)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NamedIdentity {
     pub id: Uuid,
     pub provider: String,
+    /// The authenticator whose link step-up the match rests on (the newest
+    /// one when several of the tree match).
+    pub by: SetBy,
 }
 
 /// What a removal names. Every field is left out of the event's details
@@ -309,9 +316,11 @@ struct Node {
 /// (`replaces_id`, followed back transitively: the same phone set up again,
 /// recorded by the server when it revoked the old key in that set-up's
 /// transaction). A phone set up again through one of the devices it had
-/// added would otherwise sit below that device. The client-sent install id
-/// is never a link. Every detail uses this starting set and the tree below
-/// it.
+/// added would otherwise sit below that device. Which live key a set-up
+/// replaces follows the install id the claiming phone sends; the server
+/// records the result, and the removal lists it (`replaced_keys`, and
+/// `through` on each entry). An install id alone (its key already removed)
+/// links nothing. Every detail uses this starting set and the tree below it.
 #[tracing::instrument(skip(conn))]
 pub async fn named_by_removal(
     conn: &mut PgConnection,
@@ -435,23 +444,39 @@ pub async fn named_by_removal(
                           OR (e.authenticator_type = 'passkey' AND e.authenticator_id = ANY($3)))";
     // The step-up that set the current contact is recorded in the same
     // transaction as the contact, so its event time equals `named_at`.
+    // The label of an authenticator of the tree (every step-up matched below
+    // was produced by one of them).
+    let set_by = |kind: String, id: Uuid| -> SetBy {
+        let label = nodes
+            .iter()
+            .find(|n| n.kind == kind && n.id == id)
+            .map_or_else(String::new, |n| n.label.clone());
+        SetBy { kind, id, label }
+    };
     let recovery_contact_set_through: Option<NamedContact> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT c.id AS user_id, c.username
-               FROM users u
-               JOIN users c ON c.id = u.recovery_contact_id
-              WHERE u.id = $1
-                AND EXISTS (SELECT 1 FROM security_events e
-                             WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
-                               AND e.details->>'action' = 'recovery_contact.set'
-                               AND {BY_TREE}
-                               AND e.created_at = u.recovery_contact_named_at)"
+        sqlx::query_as::<_, (Uuid, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
+            "SELECT c.id, c.username, e.authenticator_type, e.authenticator_id
+           FROM users u
+           JOIN users c ON c.id = u.recovery_contact_id
+           JOIN LATERAL (SELECT e.authenticator_type, e.authenticator_id
+                           FROM security_events e
+                          WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
+                            AND e.details->>'action' = 'recovery_contact.set'
+                            AND {BY_TREE}
+                            AND e.created_at = u.recovery_contact_named_at
+                          ORDER BY e.id DESC LIMIT 1) e ON TRUE
+          WHERE u.id = $1"
         )))
         .bind(user_id)
         .bind(&devices)
         .bind(&passkeys)
         .fetch_optional(&mut *conn)
-        .await?;
+        .await?
+        .map(|(user_id, username, kind, id)| NamedContact {
+            user_id,
+            username,
+            by: set_by(kind, id),
+        });
     // The factors: each change records its own event with the authenticator
     // whose step-up authorised it (same transaction). Named while that is
     // still the factor in force: the password or TOTP generation the event
@@ -472,6 +497,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
+        &set_by,
     )
     .await?;
     let totp_set_through = named_factor(
@@ -490,6 +516,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
+        &set_by,
     )
     .await?;
     let recovery_codes_set_through = named_factor(
@@ -507,6 +534,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
+        &set_by,
     )
     .await?;
     // An identity link is a step-up (recorded with its provider) and, later,
@@ -519,25 +547,34 @@ pub async fn named_by_removal(
     // linked through it. Every such step-up counts (never the newest one
     // picked out of several).
     let maybe_identities_linked_through: Vec<NamedIdentity> =
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT i.id, i.provider_slug AS provider
-               FROM user_identities i
-              WHERE i.user_id = $1
-                AND EXISTS (SELECT 1 FROM security_events e
-                             WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
-                               AND e.details->>'action' = 'identity.link'
-                               AND {BY_TREE}
-                               AND e.details->>'target_label' = i.provider_slug
-                               AND e.created_at <= i.created_at
-                               AND i.created_at < e.created_at + make_interval(secs => $4))
-              ORDER BY i.created_at, i.id"
+        sqlx::query_as::<_, (Uuid, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
+            "SELECT i.id, i.provider_slug, e.authenticator_type, e.authenticator_id
+           FROM user_identities i
+           JOIN LATERAL (SELECT e.authenticator_type, e.authenticator_id
+                           FROM security_events e
+                          WHERE e.subject_id = $1 AND e.event_type = 'step_up_action'
+                            AND e.details->>'action' = 'identity.link'
+                            AND {BY_TREE}
+                            AND e.details->>'target_label' = i.provider_slug
+                            AND e.created_at <= i.created_at
+                            AND i.created_at < e.created_at + make_interval(secs => $4)
+                          ORDER BY e.created_at DESC, e.id DESC LIMIT 1) e ON TRUE
+          WHERE i.user_id = $1
+          ORDER BY i.created_at, i.id"
         )))
         .bind(user_id)
         .bind(&devices)
         .bind(&passkeys)
         .bind(LINK_WINDOW_SECS as f64)
         .fetch_all(&mut *conn)
-        .await?;
+        .await?
+        .into_iter()
+        .map(|(id, provider, kind, by)| NamedIdentity {
+            id,
+            provider,
+            by: set_by(kind, by),
+        })
+        .collect();
     // Where the removed one itself came from (a set-up of the same install
     // after its old key was already revoked replaces nothing; this names what
     // issued it).
@@ -581,6 +618,7 @@ async fn named_factor(
     user_id: Uuid,
     devices: &[Uuid],
     passkeys: &[Uuid],
+    set_by: &impl Fn(String, Uuid) -> SetBy,
 ) -> sqlx::Result<Option<NamedFactor>> {
     let row: Option<(DateTime<Utc>, String, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
@@ -590,7 +628,7 @@ async fn named_factor(
         .await?;
     Ok(row.map(|(set_at, kind, id)| NamedFactor {
         set_at,
-        by: SetBy { kind, id },
+        by: set_by(kind, id),
     }))
 }
 
@@ -613,12 +651,14 @@ mod tests {
                 label: "Old".into(),
             }),
         };
+        let by = SetBy {
+            kind: "key_device".into(),
+            id: Uuid::new_v4(),
+            label: "Old".into(),
+        };
         let factor = NamedFactor {
             set_at: at,
-            by: SetBy {
-                kind: "key_device".into(),
-                id: Uuid::new_v4(),
-            },
+            by: by.clone(),
         };
         Named {
             added_through: vec![entry.clone()],
@@ -639,6 +679,7 @@ mod tests {
             recovery_contact_set_through: Some(NamedContact {
                 user_id: Uuid::new_v4(),
                 username: "anna".into(),
+                by: by.clone(),
             }),
             password_set_through: Some(factor.clone()),
             totp_set_through: Some(factor.clone()),
@@ -646,6 +687,7 @@ mod tests {
             maybe_identities_linked_through: vec![NamedIdentity {
                 id: Uuid::new_v4(),
                 provider: "github".into(),
+                by,
             }],
         }
     }

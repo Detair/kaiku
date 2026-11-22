@@ -19,7 +19,9 @@
 -- `approval_devices.replaces_id`: the key device a set-up replaced (the same
 -- install set up again; the server revoked the old row in the set-up's own
 -- transaction). A removal follows this chain back to the phone's earlier
--- keys. The install id itself is client-sent and is never used as a link.
+-- keys. Which live key a set-up replaces follows the install id the claiming
+-- phone sends; the server records the result here. An install id alone (its
+-- key already removed) links nothing.
 
 ALTER TABLE approval_devices
     ADD COLUMN added_by_type TEXT

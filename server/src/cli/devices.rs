@@ -99,9 +99,30 @@ pub async fn list(ctx: &CliCtx, username: &str, io: &mut impl CliIo) -> anyhow::
     Ok(())
 }
 
-/// The readable lines of what a removal's notice names (its `details`).
+/// "(through <kind> '<label>' <id>)" for a `{type, id, label}` object.
+fn through_text(t: &serde_json::Value) -> String {
+    format!(
+        "(through {} '{}' {})",
+        kind_name(t["type"].as_str().unwrap_or("")),
+        t["label"].as_str().unwrap_or("?"),
+        t["id"].as_str().unwrap_or("?"),
+    )
+}
+
+/// " (through …)" behind a line whose `by` is not the removed one itself.
+fn by_suffix(item: &serde_json::Value, removed: Uuid) -> String {
+    match item.get("by") {
+        Some(by) if by["id"].as_str() != Some(removed.to_string().as_str()) && by.is_object() => {
+            format!(" {}", through_text(by))
+        }
+        _ => String::new(),
+    }
+}
+
+/// The readable lines of what the removal of `removed` names (its event's
+/// `details`).
 #[must_use]
-pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
+pub fn describe_named(details: &serde_json::Value, removed: Uuid) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(keys) = details["replaced_keys"].as_array() {
         for k in keys {
@@ -120,11 +141,7 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
             out.push(heading.to_string());
             for i in items {
                 let through = match i.get("through") {
-                    Some(t) if t.is_object() => format!(
-                        "  (through {} '{}')",
-                        kind_name(t["type"].as_str().unwrap_or("")),
-                        t["label"].as_str().unwrap_or("?"),
-                    ),
+                    Some(t) if t.is_object() => format!("  {}", through_text(t)),
                     _ => String::new(),
                 };
                 out.push(format!(
@@ -149,9 +166,10 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
     );
     if let Some(c) = details["recovery_contact_set_through"].as_object() {
         out.push(format!(
-            "The recovery contact was set through it: {} ({}).",
+            "The recovery contact was set through it: {} ({}).{}",
             c.get("username").and_then(|v| v.as_str()).unwrap_or("?"),
             c.get("user_id").and_then(|v| v.as_str()).unwrap_or("?"),
+            by_suffix(&details["recovery_contact_set_through"], removed),
         ));
     }
     for (key, what) in [
@@ -169,9 +187,13 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
         ),
     ] {
         if let Some(f) = details[key].as_object() {
-            out.push(what.replace(
-                "{}",
-                f.get("set_at").and_then(|v| v.as_str()).unwrap_or("?"),
+            out.push(format!(
+                "{}{}",
+                what.replace(
+                    "{}",
+                    f.get("set_at").and_then(|v| v.as_str()).unwrap_or("?"),
+                ),
+                by_suffix(&details[key], removed),
             ));
         }
     }
@@ -182,9 +204,10 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
         out.push("Sign-in providers that may have been linked through it:".to_string());
         for i in items {
             out.push(format!(
-                "  {}  {}",
+                "  {}  {}{}",
                 i["provider"].as_str().unwrap_or("?"),
                 i["id"].as_str().unwrap_or("?"),
+                by_suffix(i, removed),
             ));
         }
     }
@@ -279,7 +302,7 @@ pub async fn remove(
         revoked.label
     ));
     if let Some(details) = details {
-        for line in describe_named(&details) {
+        for line in describe_named(&details, row.id) {
             io.print(&line);
         }
     }
