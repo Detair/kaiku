@@ -294,8 +294,9 @@ pub async fn revoke_tx(
     finish_revoke_tx(conn, ctx, row, reason, actor).await
 }
 
-/// Several devices of one action (a completed request's lost devices):
-/// every one is marked revoked first, then each gets its cascade and notice,
+/// Revoke several devices of one action (a completed request's lost devices).
+///
+/// Every one is marked revoked first, then each gets its cascade and notice,
 /// so no notice names another device removed by the same action. Devices
 /// already revoked are skipped. Returns the revoked rows' ids and the event
 /// ids.
