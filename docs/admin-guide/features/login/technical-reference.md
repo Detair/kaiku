@@ -852,16 +852,31 @@ through every state; "the tree" below means all of these rows.
   and the factor exists); `recovery_codes_created` records the producer in the transaction that
   wrote the codes (named while codes of the current generation carry that creation time);
 - `maybe_identities_linked_through: [{id, provider}]`: still-linked OIDC identities that may have
-  been linked through the tree: the identity of a provider linked within the 10-minute flow
-  lifetime after an `identity.link` step-up for that provider produced by an authenticator of the
-  tree. The step-up records the provider (an account has at most one identity per provider), but
+  been linked through the tree: the identity of a provider linked within 20 minutes (twice the
+  10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
+  provider exchange) after an `identity.link` step-up for that provider produced by an
+  authenticator of the tree. The step-up records the provider (an account has at most one identity per provider), but
   the link records neither the step-up nor an event, so the connection is inferred from the time;
   every such step-up counts.
+
+When one action revokes several key devices (a completed request naming several lost phones),
+all of them are marked revoked before any notice is computed: no notice names another device the
+same action removes, and a remaining authenticator is named once in each notice whose tree it
+belongs to.
 
 Where it can be read: the event's `details` in `GET /api/me/security-events` and
 `GET /api/admin/security-events`, and the output of `kaiku-admin devices remove` (which prints the
 lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "nothing" or
 "unknown"). The released apps do not show them.
+
+Copies show nobody more than they could see before. The removal is `high`, so the confirmed
+recovery contact and every admin get a copy. The contact's copy carries none of these fields (only
+`type`, `by`, `ended_sessions`). An admin's copy, and the admin log
+(`GET /api/admin/security-events`) for another member, keep the authenticators, the recovery contact
+and the factor fields — an admin already sees a member's authenticators with labels and creation
+times and their recovery contact (`GET /api/admin/users/{id}/details`) and the factor changes with
+the authenticator of their step-up (the admin log) — but not `maybe_identities_linked_through`,
+since no admin route shows a member's linked identities. The owner's own copy and log keep all.
 
 Nothing named is revoked, ended or changed (decided: naming only). Example:
 
