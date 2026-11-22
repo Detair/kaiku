@@ -81,8 +81,9 @@ describe("Register", () => {
       </Router>
     ));
     const code = await screen.findByTestId("register-setup-code");
-    expect(screen.getByText("Setup code")).toBeTruthy();
-    expect(screen.getByText(/kaiku-admin setup-code/)).toBeTruthy();
+    expect(screen.getByText("Server setup code")).toBeTruthy();
+    // The command is plain text, without Markdown backticks.
+    expect(screen.getByText(/kaiku-admin setup-code/).textContent).not.toContain("`");
     expect(screen.queryByText("Registration is closed")).toBeNull();
     // The first account never comes from SSO.
     expect(screen.queryByText("Sign up with SSO")).toBeNull();
@@ -121,5 +122,23 @@ describe("Register", () => {
     await waitFor(() => expect(mocks.register).toHaveBeenCalled());
     expect(screen.queryByTestId("register-setup-code")).toBeNull();
     expect(mocks.register.mock.calls[0][5]).toBeUndefined();
+  });
+
+  it("a fresh server with local accounts switched off still shows the form with the code field", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: false,
+      oidc_providers: [],
+      auth_methods: { local: false },
+      registration_policy: "closed",
+      setup_code_required: true,
+    });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    expect(await screen.findByTestId("register-setup-code")).toBeTruthy();
+    expect(screen.getByTestId("register-username")).toBeTruthy();
   });
 });

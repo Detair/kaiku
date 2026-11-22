@@ -244,8 +244,9 @@ const Register: Component = () => {
     }
   };
 
-  /** The server has no account yet: the first one needs the setup code,
-   *  whatever the policy (and never comes from SSO). */
+  /** The server has no account yet: the first one needs the server setup
+   *  code, whatever the policy and the local-accounts switch (and never comes
+   *  from SSO). */
   const needsSetupCode = () => settings()?.setup_code_required === true;
 
   const isClosed = () => {
@@ -256,8 +257,7 @@ const Register: Component = () => {
   const showLocalRegister = () => {
     const s = settings();
     return (
-      !s ||
-      (s.auth_methods.local && (s.registration_policy !== "closed" || needsSetupCode()))
+      !s || needsSetupCode() || (s.auth_methods.local && s.registration_policy !== "closed")
     );
   };
 
