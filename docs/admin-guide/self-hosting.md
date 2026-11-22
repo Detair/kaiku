@@ -36,29 +36,47 @@ Unlike platforms like Discord or TeamSpeak, a self-hosted Kaiku node grants you 
 ## <span style="color: #88C0D0;">First run: the first account</span>
 
 A new server starts with registration **closed**, and its first account needs a one-time
-**setup code**. Whoever creates the first account becomes the server's admin, so the code makes sure
-that this is you.
+**server setup code**. Whoever creates the first account becomes the server's admin, so the code
+makes sure that this is you. (It is not the setup code that sets up a phone.)
 
-1. Start the server. While it has no account, it writes one line to its log (level WARN):
+> [!WARNING]
+> Anyone who can read the server's output during the first run can create the admin account with
+> the code: typically everyone in the container runtime's group (`docker`), a log collector that
+> ships container output, or a hosting panel that shows it. Create the first account right after
+> the first start.
+
+1. Start the server. While it has no account, it writes one line to its standard output (a JSON
+   line at level WARN, whatever `RUST_LOG` says):
 
    ```text
-   First account: enter setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
+   First account: enter the server setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
    ```
 
-   Read it with `docker compose logs server | grep "setup code"`.
-2. Open `PUBLIC_URL` in a browser and choose **Register**. The page shows a **Setup code** field.
-   Enter the code (case, spaces and dashes do not matter), a user name and a password.
-3. Within 30 minutes, add a passkey or a key phone to the new account (the page leads you).
+   Read it with `docker compose logs server | grep "server setup code"`, or run
+   `docker compose exec server kaiku-admin setup-code` for a new one.
+2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
+   shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
+   user name and a password. The desktop app and the Android app cannot create the first account.
+3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
+   If you do not, the account is removed again (like every new account that binds nothing in
+   30 minutes); the server then has no account, and within a minute it writes a new
+   `First account:` line with a new code (or run `kaiku-admin setup-code`). Start again at step 2.
+   A passkey only works at the address in `PUBLIC_URL` (https, or `http://localhost` on the server
+   itself); a browser refuses it at another address such as `http://192.168.1.20:8080`. Open
+   `PUBLIC_URL` instead, or choose **Use the Kaiku app on your phone** to make your phone the key.
 4. Sign in. The set-up wizard asks for the server name and the registration policy; **Closed** is
    the default and recommended: you add family members yourself
    ([creating accounts](ops/creating-accounts.md)).
 
-The code is valid for 24 hours and works once. Every start of the server replaces it, and
+The code is valid for 24 hours and works once. Every start of the server replaces it, the server
+makes a new one whenever it has no account and no valid code, and
 `docker compose exec server kaiku-admin setup-code` prints a new one at any time (the running server
-accepts it at once). Once the server has an account, no code is made and none is needed. A first
-sign-in through single sign-on never creates the first account and never makes anyone an admin.
-See the [admin guide](features/login/admin-guide.md#a-new-server-the-first-account) for details
-and troubleshooting.
+accepts it at once). Once the server has an account of a person (bots do not count), no code is
+made and none is needed. The code also works when local accounts are switched off in the server
+settings; after the first admin exists, set the server up as you want. A first sign-in through
+single sign-on never creates the first account and never makes anyone an admin. See the
+[admin guide](features/login/admin-guide.md#a-new-server-the-first-account) for details and
+troubleshooting.
 
 ## <span style="color: #88C0D0;">Infrastructure Overview</span>
 A standard Kaiku deployment consists of three primary services:

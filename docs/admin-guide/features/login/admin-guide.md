@@ -98,27 +98,29 @@ new server. Read this section **before** you deploy.
 | Temporary passwords (`must_change_password`) | Cleared. `POST /api/admin/users` no longer accepts `temporary_password`. |
 | A user named `kaiku` | Renamed to `kaiku_` plus hex digits of its id (the name is reserved for the system account); the audit log records `system.username_reserved`. Tell the owner. |
 | Every account | `first_activity_at` is set, so every pre-existing account counts as *existing* (not new) for admin setups. |
-| Registration policy | Unchanged on a server that has an account or has completed set-up. Only a server with no account that was never set up starts `closed`. With `open`, the server logs one INFO line at start as a reminder. |
+| Registration policy | Unchanged on a server that has an account or has completed set-up. Only a server with no account that was never set up starts `closed`. With `open`, the server logs one INFO line at start as a reminder; change it in the admin panel's server settings (registration policy). |
 | Refresh tokens | Rotate into the new format at their first refresh. A token copied before the upgrade is only recognised as reused from the second refresh after the upgrade on. |
 
 ### A new server: the first account
 
 A new server (no account, set-up not completed) starts with registration `closed`. While a server
-has **no account** (also an old server whose accounts were all deleted), creating the first one
-needs a one-time setup code:
+has **no account of a person** (also an old server whose accounts were all deleted), creating the
+first one needs a one-time **server setup code** (not the setup code that sets up a phone):
 
 | Rule | Detail |
 |---|---|
-| Where the code comes from | At every start without an account the server makes a new code and writes it once to its log at WARN level: `First account: enter setup code XXXX-XXXX-XXXX-XXXX-XXXX (valid until …)`. `kaiku-admin setup-code` makes a new one and prints it (section 10). |
-| What is stored | Only a keyed hash (`AUTH_HMAC_KEY`) and the expiry, in `server_config.setup_code`. The code is not kept in the log storage of the admin area and not sent to an OTLP collector; it appears only on the console (stdout). |
-| Validity | 24 hours, one use. A new code (restart or CLI) replaces the old one at once. |
-| What it allows | One registration, whatever the policy. That account becomes the system admin; the code is cleared in the same transaction. A registration that fails (validation, database) does not use the code up. Two registrations with the right code at the same moment: one becomes the admin, the other is decided by the policy. |
-| Wrong, expired or missing code | `403 SETUP_CODE_REQUIRED`, the same answer for all three. The registration limit per address (3 per hour) applies. |
-| After the first account | No code is made or needed; the policy decides and nobody becomes admin by registering. |
-| Single sign-on | A first sign-in through single sign-on never becomes admin. With no account on the server it is refused (`REGISTRATION_DISABLED`), whatever the policy. |
+| Who counts as an account | Every account of a person, also one whose registration is not finished yet. The system account and bot accounts do not count. |
+| Where the code comes from | At every start without an account the server makes a new code and writes one line to standard output (a JSON line at level WARN): `First account: enter the server setup code XXXX-XXXX-XXXX-XXXX-XXXX (valid until …)`. The line does not go through the log filter, so `RUST_LOG` cannot hide it. While the server runs, it makes a new code and writes a new line within a minute whenever it has no account and no valid code (the first account was removed because it bound nothing in 30 minutes, every account was deleted, or the code expired). `kaiku-admin setup-code` makes a new one and prints it (section 10). |
+| Who can see it | Whoever reads the server's output: the container runtime's group, log collectors, hosting panels. Create the first account right after the first start. |
+| What is stored | Only a keyed hash (`AUTH_HMAC_KEY`) and the expiry, in `server_config.setup_code`. The code is not in the log storage of the admin area and not sent to an OTLP collector. |
+| Validity | 24 hours, one use. A new code (restart, the minute check or the CLI) replaces the old one at once. |
+| What it allows | One registration, whatever the policy and also when local accounts are switched off. That account becomes the system admin; the code is cleared in the same transaction. A registration that fails (validation, database) does not use the code up. Two registrations with the right code at the same moment: one becomes the admin, the other is decided by the policy. |
+| Wrong, expired or missing code | `403 SETUP_CODE_REQUIRED`, the same answer for all three, also when local accounts are switched off. The registration limit per address applies (`RATE_LIMIT_AUTH_REGISTER`, default 5 per 60 seconds). |
+| After the first account | No code is made or needed; the local-accounts switch and the policy decide, and nobody becomes admin by registering. |
+| Single sign-on | A first sign-in through single sign-on never becomes admin. With no account on the server it is refused (`REGISTRATION_DISABLED`), whatever the policy. An installation that uses only single sign-on creates its first account locally with the code and links single sign-on to it afterwards. |
 
 If several server instances start at the same time on one database, or the server restarts in a
-loop, each start replaces the stored code: only the code from the **last** start line works. Use
+loop, each start replaces the stored code: only the code from the **last** line works. Use
 `kaiku-admin setup-code` when in doubt.
 
 ### The one rule that decides day 1
@@ -491,7 +493,7 @@ Exit codes: `0` done, `2` wrong command line (the usage is printed, nothing touc
 | `recovery-contact <username> --none` | Removes the contact. | `recovery_contact_changed` |
 | `admin demote <username>` | Removes the admin role, ends their elevations and voids the admin requests they started. | `admin_role_removed` (high) |
 | `request cancel <request-id>` | Cancels an open account request, with the normal cancel effects. | `request_cancelled` (high) |
-| `setup-code` | Only while the server has no account: prints a new one-time code for the first account (valid 24 h, replaces any earlier code, the running server accepts it at once). With accounts it fails and makes nothing. | audit only (`cli.setup_code`, without the code) |
+| `setup-code` | Only while the server has no account of a person: prints a new one-time server setup code for the first account (valid 24 h, replaces any earlier code, the running server accepts it at once). With accounts it fails and makes nothing. | audit only (`cli.setup_code`, without the code) |
 
 Every command also writes its own audit row (`cli.enroll`, `cli.devices.list`,
 `cli.devices.remove`, `cli.sessions.list`, `cli.sessions.end`, `cli.throttle.reset`,
@@ -516,7 +518,7 @@ docker compose exec server kaiku-admin throttle reset papa
 docker compose exec server kaiku-admin request cancel 5b1f…-…
 ```
 
-The CLI prints no secret other than the setup link and the first-account setup code. Do not paste
+The CLI prints no secret other than the setup link and the server setup code. Do not paste
 the link anywhere but the phone, nor the code anywhere but the registration page.
 On a single-admin server the CLI is a same-day bypass of every wait; that is by design, and every
 use is notified to the account, its recovery contact and all admins.
@@ -615,23 +617,25 @@ real client address behind your proxy.
 | `APPROVAL_NOT_ALLOWED` (403) | `may_approve` is off for the account (or the issuing admin was demoted) | Turn it on, or use another path. |
 | `LAST_STRONG_AUTHENTICATOR` (409) | Owner removing their last phone or passkey | Add another first; an admin can still "Remove device now". |
 
-### I lost the setup code
+### I lost the server setup code
 
-The server has no account yet and you do not have its setup code (log rotated, expired after 24
-hours, or several starts replaced it):
+The server has no account yet and you do not have its server setup code (the log rotated, the code
+expired after 24 hours, several starts replaced it, or your first account was removed because it
+bound no passkey or phone within 30 minutes):
 
 1. Run `docker compose exec server kaiku-admin setup-code`. It prints a new code; the old one stops
    working.
 2. Reload the registration page and enter the new code.
 
-Restarting the server also makes a new code (read the newest `First account:` line in the log). The
-registration answers `SETUP_CODE_REQUIRED` (403) for a wrong, expired or missing code; it does not
-say which.
+The server also writes a new `First account:` line by itself within a minute when it has no account
+and no valid code, and at every start; use the newest line. The registration answers
+`SETUP_CODE_REQUIRED` (403) for a wrong, expired or missing code; it does not say which.
 
-| Error code | Meaning | What to do |
+| Error code or symptom | Meaning | What to do |
 |---|---|---|
-| `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
-| `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the setup code | Register locally with the setup code first; link single sign-on afterwards. |
+| `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid server setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
+| `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the server setup code | Register locally with the code first; link single sign-on afterwards. |
+| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache). |
 
 ### Sign-in errors members report
 
