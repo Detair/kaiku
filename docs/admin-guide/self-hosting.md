@@ -52,11 +52,16 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    First account: enter the server setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
    ```
 
-   Read it with `docker compose logs server | grep "server setup code"`, or run
-   `docker compose exec server kaiku-admin setup-code` for a new one.
+   Read the newest one with `docker compose logs server | grep "server setup code" | tail -n 1`,
+   or run `docker compose exec server kaiku-admin setup-code` for a new one. Only the **newest**
+   code is valid, whether it came from the server's output or from `kaiku-admin`. A code made with
+   `kaiku-admin` never appears in the server's output, so after running it the last line in the
+   output is no longer valid. A server without account writes one line at each start and one per
+   day (when the previous code expires).
 2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
    shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
-   user name and a password. The desktop app and the Android app cannot create the first account.
+   user name and a password. The current desktop app shows the same field and can create the first
+   account too; older desktop versions and the Android app cannot.
 3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
    If you do not, the account is removed again (like every new account that binds nothing in
    30 minutes); the server then has no account, and within a minute it writes a new

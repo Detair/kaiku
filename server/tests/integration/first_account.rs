@@ -646,6 +646,131 @@ async fn local_accounts_off_with_accounts_refuse_as_before(pool: PgPool) {
     );
 }
 
+/// A writer that, at the moment of the write, asks a second connection
+/// whether the stored code has already changed from `before`: a printed code
+/// must already be committed.
+struct CommittedCheck {
+    ask: std::sync::mpsc::Sender<std::sync::mpsc::Sender<Value>>,
+    before: Value,
+    out: Vec<u8>,
+    committed_at_write: Option<bool>,
+}
+
+impl std::io::Write for CommittedCheck {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.committed_at_write.is_none() {
+            let (reply, answer) = std::sync::mpsc::channel();
+            self.ask.send(reply).unwrap();
+            let seen = answer.recv().unwrap();
+            self.committed_at_write = Some(seen.is_object() && seen != self.before);
+        }
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A second connection on its own thread and runtime that answers with the
+/// stored code value.
+fn second_connection(pool: &PgPool) -> std::sync::mpsc::Sender<std::sync::mpsc::Sender<Value>> {
+    let options = (*pool.connect_options()).clone();
+    let (ask, asked) = std::sync::mpsc::channel::<std::sync::mpsc::Sender<Value>>();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            let other = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with(options)
+                .await
+                .unwrap();
+            while let Ok(reply) = asked.recv() {
+                let v: Value =
+                    sqlx::query_scalar("SELECT value FROM server_config WHERE key = 'setup_code'")
+                        .fetch_one(&other)
+                        .await
+                        .unwrap();
+                let _ = reply.send(v);
+            }
+        });
+    });
+    ask
+}
+
+/// The line is written only after the code is committed, at start and in
+/// the renewal.
+#[sqlx::test]
+async fn the_code_line_is_written_after_the_commit(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let key = app.config.auth_hmac_key.as_bytes();
+    let ask = second_connection(&pool);
+
+    let mut start = CommittedCheck {
+        ask: ask.clone(),
+        before: stored_code(&pool).await,
+        out: Vec::new(),
+        committed_at_write: None,
+    };
+    assert!(setup_code::issue_at_start(&pool, key, &mut start)
+        .await
+        .unwrap());
+    assert_eq!(
+        start.committed_at_write,
+        Some(true),
+        "start: written before the commit"
+    );
+    code_in(&start.out);
+
+    setup_code::clear(&mut pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let mut renewal = CommittedCheck {
+        ask,
+        before: Value::Null,
+        out: Vec::new(),
+        committed_at_write: None,
+    };
+    assert!(setup_code::ensure_code(&pool, key, &mut renewal)
+        .await
+        .unwrap());
+    assert_eq!(
+        renewal.committed_at_write,
+        Some(true),
+        "renewal: written before the commit"
+    );
+    code_in(&renewal.out);
+}
+
+/// Only a bot account (besides the system account) exists: a sign-in
+/// through single sign-on is refused as on a server without accounts.
+#[sqlx::test]
+async fn oidc_with_only_a_bot_left_is_refused(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    set_policy(&pool, "open").await;
+    sqlx::query(
+        "INSERT INTO users (username, display_name, is_bot, bot_owner_id)
+         VALUES ('robo', 'Robo', true, $1)",
+    )
+    .bind(vc_server::system_account::SYSTEM_USER_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = sso_sign_in(&ctx, "sub-after-bot").await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("REGISTRATION_DISABLED"), "{body}");
+    let persons: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system AND NOT is_bot")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(persons, 0, "no account was created");
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------

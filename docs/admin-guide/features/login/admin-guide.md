@@ -98,7 +98,7 @@ new server. Read this section **before** you deploy.
 | Temporary passwords (`must_change_password`) | Cleared. `POST /api/admin/users` no longer accepts `temporary_password`. |
 | A user named `kaiku` | Renamed to `kaiku_` plus hex digits of its id (the name is reserved for the system account); the audit log records `system.username_reserved`. Tell the owner. |
 | Every account | `first_activity_at` is set, so every pre-existing account counts as *existing* (not new) for admin setups. |
-| Registration policy | Unchanged on a server that has an account or has completed set-up. Only a server with no account that was never set up starts `closed`. With `open`, the server logs one INFO line at start as a reminder; change it in the admin panel's server settings (registration policy). |
+| Registration policy | Unchanged on a server that has an account or has completed set-up. Only a server with no account that was never set up starts `closed`. With `open`, the server logs one INFO line at start as a reminder; change it in the admin panel's server settings (registration policy). A running server that has no account any more (all accounts deleted, or the first account removed by the clean-up) writes a new server setup code line within about a minute. |
 | Refresh tokens | Rotate into the new format at their first refresh. A token copied before the upgrade is only recognised as reused from the second refresh after the upgrade on. |
 
 ### A new server: the first account
@@ -627,15 +627,18 @@ bound no passkey or phone within 30 minutes):
    working.
 2. Reload the registration page and enter the new code.
 
-The server also writes a new `First account:` line by itself within a minute when it has no account
-and no valid code, and at every start; use the newest line. The registration answers
+Only the **newest** code is valid, from the server's output or from `kaiku-admin`. A code made with
+`kaiku-admin` never appears in the server's output, so after running it the last line in the output
+is no longer valid. The server writes a new `First account:` line by itself at every start, within
+about a minute when it has no account and no valid code, and so once a day while it has no account;
+`docker compose logs server | grep "server setup code" | tail -n 1` shows the newest line. The registration answers
 `SETUP_CODE_REQUIRED` (403) for a wrong, expired or missing code; it does not say which.
 
 | Error code or symptom | Meaning | What to do |
 |---|---|---|
 | `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid server setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
 | `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the server setup code | Register locally with the code first; link single sign-on afterwards. |
-| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache). |
+| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache), or with the current desktop app. |
 
 ### Sign-in errors members report
 
