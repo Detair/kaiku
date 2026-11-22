@@ -33,6 +33,33 @@ Unlike platforms like Discord or TeamSpeak, a self-hosted Kaiku node grants you 
 - **Features:** [Channel permissions](features/channel-permissions.md),
   [Incoming webhooks](features/incoming-webhooks.md).
 
+## <span style="color: #88C0D0;">First run: the first account</span>
+
+A new server starts with registration **closed**, and its first account needs a one-time
+**setup code**. Whoever creates the first account becomes the server's admin, so the code makes sure
+that this is you.
+
+1. Start the server. While it has no account, it writes one line to its log (level WARN):
+
+   ```text
+   First account: enter setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
+   ```
+
+   Read it with `docker compose logs server | grep "setup code"`.
+2. Open `PUBLIC_URL` in a browser and choose **Register**. The page shows a **Setup code** field.
+   Enter the code (case, spaces and dashes do not matter), a user name and a password.
+3. Within 30 minutes, add a passkey or a key phone to the new account (the page leads you).
+4. Sign in. The set-up wizard asks for the server name and the registration policy; **Closed** is
+   the default and recommended: you add family members yourself
+   ([creating accounts](ops/creating-accounts.md)).
+
+The code is valid for 24 hours and works once. Every start of the server replaces it, and
+`docker compose exec server kaiku-admin setup-code` prints a new one at any time (the running server
+accepts it at once). Once the server has an account, no code is made and none is needed. A first
+sign-in through single sign-on never creates the first account and never makes anyone an admin.
+See the [admin guide](features/login/admin-guide.md#a-new-server-the-first-account) for details
+and troubleshooting.
+
 ## <span style="color: #88C0D0;">Infrastructure Overview</span>
 A standard Kaiku deployment consists of three primary services:
 

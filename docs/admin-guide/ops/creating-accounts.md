@@ -10,7 +10,10 @@ passkey), and the member signs in with it.
 Leave the registration policy at `closed` or `invite_only` (server settings /
 setup), so strangers and bots cannot create accounts on their own.
 Admin-created accounts work with every policy; `POST /auth/register` stays
-rejected unless the policy is `open`.
+rejected unless the policy is `open`. The one exception is the first account of
+a server, which needs the one-time setup code (see
+[self-hosting](../self-hosting.md#first-run-the-first-account)). New servers
+start `closed`.
 
 ## 2. Create the account in the app
 

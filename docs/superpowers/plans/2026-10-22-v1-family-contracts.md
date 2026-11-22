@@ -640,7 +640,12 @@ ticket_expires_at, registration_ticket?}` (native; web: cookie), never a session
 the Android app's own key by a claim with `X-Kaiku-Ticket`); C29 `/auth/registration/passkey/*`;
 `POST /auth/registration/totp` → `{secret, otpauth_uri}` and `POST …/totp/verify {code}` →
 `{recovery_codes}` (the account then signs in by F4 and has `bootstrap_open`). Nothing bound after
-30 min → the account is deleted.
+30 min → the account is deleted. First account: while the server has no account (the system
+account aside), the request needs `setup_code` (additive optional field; one-time, 24 h, keyed hash
+only) and the policy does not apply; missing, wrong or expired → 403 `SETUP_CODE_REQUIRED` (one code
+for all three). `GET /api/settings` gains `setup_code_required: bool` (absent on older servers =
+false). An OIDC first sign-in never grants admin and is refused (403 `REGISTRATION_DISABLED`) while
+the server has no account.
 
 **Security overview and migration prompts (F8).** `GET /api/me/security` (any session) →
 `{session: {assurance, auth_methods}, password: {state: "active"|"throttled"|"compromised"}|null,
