@@ -936,3 +936,18 @@ behaviour and additive fields, no new code):**
   `authenticator_removed` for a key device (its own sessions and those it confirmed) and for TOTP,
   `key_invalidated`, `authenticator_added {type: totp}`, `password_set`, `password_changed`,
   `password_removed`, `password_compromised`, `totp_compromised`. Clients ignore unknown fields.
+
+**C26/C28 amendment (2026-11-22, a removal names what was added through it; additive fields, no
+new code):**
+- C26 `KeyDevice` and C29 passkeys: every key device and passkey created from now on records which
+  of the account's own strong authenticators let it in (an `own` enrolment's issuing key device, or
+  the passkey whose step-up let a PC session issue it; the producer of the `passkey.add` grant for a
+  passkey added in a full session); every other way in records none. Older rows are back-filled
+  from enrolment rows that still exist, else not known. Not on the wire.
+- C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
+  `details` gain, each only when not empty, `added_through: [{type, id, label}]` (still-active
+  authenticators added through the removed one, transitively), `maybe_added_through: [{type, id,
+  label}]` (still-active authenticators of unknown origin created at or after it),
+  `recovery_contact_set_through: {user_id, username}` and `identities_linked_through: [{id,
+  provider}]`. Nothing named is revoked. No event type, response shape or push payload changes;
+  clients ignore unknown fields.

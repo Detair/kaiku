@@ -360,6 +360,29 @@ unsafe:
 If "That wasn't me" would also stop your own request to secure your account, Kaiku warns you
 first: *This also stops your own request to secure your account.* Read it before you continue.
 
+### When a phone or passkey is removed: what was added through it
+
+Every phone and passkey remembers which of your phones or passkeys let it in (where you started
+and confirmed **Add a phone**, or which one confirmed adding a passkey). When one of them is
+removed, the notice in the server's record of it also lists:
+
+- the phones and passkeys that were added through it and are still active, also those added
+  through those in turn;
+- your recovery contact, if it was set through it and is still your contact;
+- sign-in providers (single sign-on) linked through it that are still linked.
+
+Kaiku removes **none** of these on its own: a new phone you set up with your old one should stay
+when you retire the old one. Look at each one. If you do not know it, remove it (**Settings →
+Security**), change the recovery contact, or unlink the provider. This matters most after a phone
+was stolen: a thief could have added a phone or passkey of his own with it, and that one is not
+removed with the stolen phone.
+
+For phones and passkeys set up before this version Kaiku may not know where they came from. Those
+that were added after the removed one are listed as "may have been added through it". Check them
+the same way.
+
+Older apps do not show these lists yet; the security log keeps them, and your admin can read them.
+
 ## Your recovery contact
 
 A **recovery contact** is another member of your server whom you trust, for example a sibling. It
@@ -385,7 +408,9 @@ confirm again.
 
 If your phone was **stolen**, or someone may know its screen lock, tell your admin right away and
 ask them to **Remove device now**. That works immediately. A recovery takes at least a day, which
-is too slow against a thief who can unlock the phone.
+is too slow against a thief who can unlock the phone. Then look together at what the removal names
+([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)) and
+remove what you do not know.
 
 If you still have another key phone or a passkey, you do not need a recovery at all: sign in with
 it, add the new phone (**Add a phone**), and remove the lost one under **Settings → Security →

@@ -369,8 +369,22 @@ removed. Sign-ins that no phone confirmed (password and authenticator code, a pa
 phone) are not affected. The notice's `details.ended_sessions` counts the sessions that ended, the
 phone's own included.
 
+**What was added through it is named, not removed.** Every phone and passkey records which of the
+account's own phones or passkeys let it in: the phone (or the passkey of a computer) on which
+"Add a phone" was started and confirmed, or the phone or passkey whose confirmation was used to add
+a passkey. Phones and passkeys set up at registration, by an admin, through an account request or
+with `kaiku-admin enroll` have no such parent. When a phone or passkey is removed or revoked, by any
+of the ways above, the notice names every phone and passkey that is still active and was added
+through it, also those added through those in turn (`details.added_through`, label and kind). It
+also names the recovery contact and the sign-in identities (OIDC) set through its confirmation,
+while they are still current. None of them is removed or changed: check each one and remove what
+the person does not know. For phones and passkeys set up before this version the server often
+does not know where they came from; those that came after the removed one are named apart as "may
+have been added through it" (`details.maybe_added_through`), so the notice never claims that
+nothing was added.
+
 What these rules do not reach: sessions of a phone or passkey that was added *through* the removed
-phone (remove those separately or end all sessions), and sessions from before the 1.0 sign-in
+phone (it stays and stays signed in until it is removed itself), and sessions from before the 1.0 sign-in
 (`auth_methods` `legacy`). Those end on a password or TOTP change of the account; on an account
 with neither a password nor TOTP they end only with their normal lifetime (at most 30 days from
 their creation), or with `kaiku-admin sessions end --all`.
@@ -386,8 +400,11 @@ other sign-in if it used the password or authenticator app being blocked, and st
 neither. The person then signs in again with a phone or passkey, or, without one, gets back in
 through a recovery with a recovery code (section 8). A QR sign-in used no password and stays.
 
-**Order for a stolen phone:** remove it **first**, then start the recovery. A thief who knows the
-screen lock holds a full key and could cancel the recovery. Removing a request's only recorded
+**Order for a stolen phone:** remove it **first**, then look at what its removal notice names
+(phones and passkeys added through it, a recovery contact or sign-in identity set through it) and
+remove or change what the person does not know, then start the recovery. A thief who knows the
+screen lock holds a full key and could cancel the recovery, and could have added a phone or passkey
+of his own that stays after the stolen phone is removed. Removing a request's only recorded
 canceller voids that request, so do not remove devices *during* someone's legitimate request
 unless you mean to stop it. Removing a device never shortens a delay.
 
@@ -512,7 +529,9 @@ Examples:
 # A family member lost their only phone and the thief may know the PIN
 docker compose exec server kaiku-admin devices list oma
 docker compose exec server kaiku-admin devices remove oma 0d3c…-…  # also ends what it confirmed
-docker compose exec server kaiku-admin sessions end oma --all      # recommended: also what it added
+# The notice of that removal names the phones and passkeys added through it: remove those
+# the person does not know (devices list shows their ids), then:
+docker compose exec server kaiku-admin sessions end oma --all      # recommended
 docker compose exec server kaiku-admin enroll oma        # new phone, active at once
 
 # Someone hammered a password and it is throttled

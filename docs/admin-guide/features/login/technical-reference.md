@@ -213,7 +213,7 @@ that is not a whole number is skipped (the account's current generation is used 
 **Not reached by these rules:** a `{legacy}` session (no approver) of an account with neither a
 password nor TOTP ends only with its 30-day cap, logout, a session end or a completed request; the
 sessions of a phone or passkey added through a removed phone stay until that one is removed or the
-sessions are ended.
+sessions are ended (the removal's notice names that phone or passkey, section 11).
 
 An ended session answers like any other: `error SESSION_REVOKED` and close 1008 on its socket, 401
 `INVALID_TOKEN` on refresh and on every bearer request.
@@ -634,6 +634,16 @@ Setup link: `{PUBLIC_URL}/setup#v=1&t=<b64u token>`; the token is in the fragmen
 server nor a link preview receives it. On a phone the `/setup` page offers "Open in Kaiku"
 (`intent://setup/v1?o=…&t=…`); App Links only for hosts in the build's `kaikuAppLinkHosts`.
 
+**Added through (parent).** Every new key device and passkey records which of the account's own
+strong authenticators let it in, in `added_by_type`/`added_by_id` (`approval_devices`, `passkeys`;
+`auth/added_by.rs`): an `own` set-up records its issuer (the issuing key device; from a PC session,
+the passkey whose step-up was consumed at issue, `issuer_passkey_id`), a passkey added in a full
+session records the producer of the consumed `passkey.add` grant, and every other variant
+(`admin` for a new or an existing account, `request`, `registration`, `cli`) records `none`. Rows
+from before this was recorded keep NULL ("not known"), unless the upgrade found their set-up row
+(ended set-ups are deleted after 30 days). There is no foreign key (the parent may be in either
+table).
+
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
 claiming device is the one in front of the person at the issuing screen.
@@ -797,8 +807,8 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 | `sign_in_not_finished`, `second_factor_failed`, `guessing` | normal | `{factor, count}` |
 | `approval_reported` | normal | `{attempt_kind}` |
 | `authenticator_added` | high for `key_device`/`passkey`, normal for `totp` | `{type}`; TOTP: `generation`, `ended_sessions` |
-| `authenticator_removed` | high | `{type, by: self|admin|request|cli}`; a key device or TOTP: `ended_sessions` |
-| `key_invalidated` | high | `{ended_sessions}` |
+| `authenticator_removed` | high | `{type, by: self|admin|request|cli}`; a key device or TOTP: `ended_sessions`; a key device or passkey: what was added or set through it (below) |
+| `key_invalidated` | high | `{ended_sessions}`; what was added or set through it (below) |
 | `recovery_codes_created` | normal | `{}` |
 | `password_set`, `password_changed` | normal | `{generation, ended_sessions}` |
 | `password_removed` | normal | `{ended_sessions}` |
@@ -817,6 +827,36 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 | `throttle_reset` | normal | `{factor, by: admin|cli}` |
 | `may_approve_changed` | high | `{may_approve, by: admin|cli}` |
 | `bootstrap_reminder` | normal | `{}` (every 30 days while `bootstrap_open`) |
+
+**What a removal names.** The removal of a key device or passkey (every path: owner, "Sign out and
+remove this phone", key invalidated, "That wasn't me", admin, CLI, a completed request, re-enrolment
+of the same install) adds to its event's `details`, each field only when it is not empty:
+
+- `added_through: [{type, id, label}]`: every still-`active` authenticator whose recorded parent is
+  the removed one, or, transitively, an authenticator below it (also one already revoked), each
+  once, oldest first; labels at the time of the removal;
+- `maybe_added_through: [{type, id, label}]`: every still-`active` authenticator of the account whose
+  parent is not known (NULL) and that was created at or after the removed one. So a notice never
+  claims "nothing was added through it" when that cannot be known;
+- `recovery_contact_set_through: {user_id, username}`: the current recovery contact, when the
+  `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
+  `recovery_contact_named_at`) was produced by the removed one;
+- `identities_linked_through: [{id, provider}]`: still-linked OIDC identities whose newest
+  `identity.link` step-up for that provider before the link, within the 10-minute flow lifetime,
+  was produced by the removed one (the link itself records no event, so this match goes by provider
+  and time; with two overlapping link flows for one provider the later-started one is named).
+
+Nothing named is revoked, ended or changed (decided: naming only). Example:
+
+```json
+{"type": "key_device", "by": "self", "ended_sessions": 2,
+ "added_through": [{"type": "key_device", "id": "0d3c…", "label": "Pixel 9"},
+                   {"type": "passkey", "id": "7e21…", "label": "Laptop"}],
+ "maybe_added_through": [{"type": "passkey", "id": "5a10…", "label": "Old laptop"}]}
+```
+
+Released clients (1.0 release candidates) read only `auth_methods` from `details` and ignore every
+other field; they show the plain removal notice.
 
 **The system account "Kaiku":** fixed id `6b61696b-7500-4000-8000-000000000001`, user name `kaiku`
 (reserved), refused on every auth path with that path's unknown-user answer, hidden from user lists,
@@ -946,7 +986,12 @@ Residual risks (spec B.6, as implemented):
 7. **A stolen phone plus its screen lock** is the key until removed; remove it first ("Remove device
    now"). Removing it also ends at once every sign-in it confirmed (QR, password or OIDC + phone).
    What it added while it was in the thief's hands (another phone, a passkey) stays until removed or
-   reported with "That wasn't me".
+   reported with "That wasn't me": the removal's notice names it (`details.added_through`), and the
+   owner or admin must remove it by hand. Nothing is revoked with its parent, so an honest new phone
+   set up with the old one survives the old one's retirement. For authenticators from before the
+   parent was recorded the notice can only say "may have been added through it". A thief who added
+   his own phone and then removed the stolen one himself keeps his phone; the owner gets both
+   notices.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
 10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same
