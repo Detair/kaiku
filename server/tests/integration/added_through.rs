@@ -73,7 +73,39 @@ async fn removal_details(pool: &PgPool, id: Uuid) -> Value {
     .await
     .unwrap();
     assert_eq!(rows.len(), 1, "one removal event for {id}: {rows:?}");
-    rows.into_iter().next().unwrap()
+    let mut d = rows.into_iter().next().unwrap();
+    // Every named authenticator carries its creation time; the comparisons
+    // below look at type, id and label (`created_at` is checked apart).
+    for key in ["added_through", "maybe_added_through"] {
+        if let Some(items) = d.get_mut(key).and_then(Value::as_array_mut) {
+            for i in items {
+                let at = i
+                    .as_object_mut()
+                    .and_then(|o| o.remove("created_at"))
+                    .unwrap_or(Value::Null);
+                assert!(
+                    at.as_str()
+                        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        .is_some(),
+                    "created_at of a named entry in {key}: {at}"
+                );
+            }
+        }
+    }
+    d
+}
+
+/// The raw details of the removal event of `id` (with `created_at`).
+async fn raw_removal_details(pool: &PgPool, id: Uuid) -> Value {
+    sqlx::query_scalar(
+        "SELECT details FROM security_events
+          WHERE authenticator_id = $1
+            AND event_type IN ('authenticator_removed', 'key_invalidated')",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 /// `[{type, id, label}]` for the expected names.
@@ -1357,8 +1389,10 @@ async fn event_list_keeps_its_fields(pool: PgPool) {
     assert_eq!(ev["details"]["type"], "key_device");
     assert_eq!(ev["details"]["by"], "self");
     assert!(ev["details"]["ended_sessions"].is_number(), "{ev}");
+    let entry = &ev["details"]["added_through"][0];
+    assert!(entry["created_at"].is_string(), "{ev}");
     assert_eq!(
-        ev["details"]["added_through"],
+        json!([{"type": entry["type"], "id": entry["id"], "label": entry["label"]}]),
         names(&[("key_device", b.row_id, "Phone B")])
     );
 }
@@ -1446,4 +1480,388 @@ async fn request_completion_names_what_the_lost_phone_added(pool: PgPool) {
         "active"
     );
     assert!(session_live(&pool, child.session_id.unwrap()).await);
+}
+
+// ============================================================================
+// The removed phone's earlier keys, the tree's step-ups, factors
+// ============================================================================
+
+/// Set `target`'s install up again from `issuer` (an own set-up typed on
+/// `issuer`) → the new key.
+async fn reenrol_from(
+    app: &TestApp,
+    issuer: &KeyDeviceFixture,
+    target: &KeyDeviceFixture,
+    label: &str,
+) -> KeyDeviceFixture {
+    grant_step_up(
+        &app.pool,
+        issuer.session_id.unwrap(),
+        "enrollment.issue",
+        "",
+    )
+    .await;
+    let (s, issued) = call(
+        app,
+        Method::POST,
+        "/auth/enrollments",
+        &issuer.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let again = Phone {
+        key: target.signing_key.clone(),
+        device_id: target.device_id,
+    };
+    let (s, claimed) = claim_with(
+        app,
+        issued["setup_token"].as_str().unwrap(),
+        &again,
+        label,
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(app, issuer, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    fixture_of(app, issuer.user_id, again).await
+}
+
+/// A phone set up again through a device it had added sits below that
+/// device; its removal still names that device (the walk starts at every
+/// key of the same install), one level and two levels down. Twin labels are
+/// told apart by their creation time.
+#[sqlx::test]
+async fn reenrolled_phone_still_names_what_it_added(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    // One level: A adds B; from B, A's install is set up again as A'.
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Owner phone").await;
+    let b = add_phone(&app, &a, "Owner phone").await;
+    let a2 = reenrol_from(&app, &b, &a, "Owner phone").await;
+    assert_eq!(
+        parent(&pool, "approval_devices", a2.row_id).await,
+        (Some("key_device".into()), Some(b.row_id))
+    );
+    remove_device(&app, &o, a2.row_id).await;
+    let d = removal_details(&pool, a2.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", b.row_id, "Owner phone")]),
+        "{d}"
+    );
+    // Named only.
+    assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
+    assert!(session_live(&pool, b.session_id.unwrap()).await);
+    // The entry carries the creation time of B's row.
+    let created: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT created_at FROM approval_devices WHERE id = $1")
+            .bind(b.row_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let raw = raw_removal_details(&pool, a2.row_id).await;
+    let at = chrono::DateTime::parse_from_rfc3339(
+        raw["added_through"][0]["created_at"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(at, created, "{raw}");
+
+    // Two levels: A adds B, B adds C; from C, A's install is set up again.
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Owner phone").await;
+    let b = add_phone(&app, &a, "B").await;
+    let c = add_phone(&app, &b, "C").await;
+    let a2 = reenrol_from(&app, &c, &a, "Owner phone").await;
+    remove_device(&app, &o, a2.row_id).await;
+    let d = removal_details(&pool, a2.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", b.row_id, "B"), ("key_device", c.row_id, "C")]),
+        "{d}"
+    );
+}
+
+/// The recovery contact set and an identity linked with the step-up of a
+/// phone added through A (removed since) are named on A's removal.
+#[sqlx::test]
+async fn contact_and_identity_set_through_the_tree_are_named(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    let (contact, contact_name) = create_test_user(&pool).await;
+    name_contact(&app, &b, contact).await;
+    link_step_up(&pool, user, &b, "github").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let github = linked(&pool, user, "github", "0 seconds").await;
+    let c = add_phone(&app, &b, "Phone C").await;
+    // B removes itself.
+    remove_device(&app, &b, b.row_id).await;
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", c.row_id, "Phone C")]),
+        "{d}"
+    );
+    assert_eq!(
+        d["recovery_contact_set_through"],
+        json!({"user_id": contact, "username": contact_name}),
+        "{d}"
+    );
+    assert_eq!(
+        d["maybe_identities_linked_through"],
+        json!([{"id": github, "provider": "github"}]),
+        "{d}"
+    );
+}
+
+fn totp_for(secret: &str, name: &str) -> totp_rs::TOTP {
+    totp_rs::TOTP::new(
+        totp_rs::Algorithm::SHA1,
+        6,
+        1,
+        30,
+        totp_rs::Secret::Encoded(secret.to_string())
+            .to_bytes()
+            .unwrap(),
+        Some("Kaiku".into()),
+        name.into(),
+    )
+    .unwrap()
+}
+
+/// Password, authenticator app and recovery codes set through a phone of
+/// the tree are named while they are still in force; a later change from
+/// an authenticator outside the tree takes the name away.
+#[sqlx::test]
+async fn factors_set_through_it_are_named_while_in_force(pool: PgPool) {
+    use fred::interfaces::KeysInterface;
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    let (asid, atoken) = (a.session_id.unwrap(), a.access_token.clone());
+    // Password through A.
+    grant_step_up(&pool, asid, "password.set", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/me/password",
+        &atoken,
+        json!({"new_password": "Gruener-Hase-4711-Teich"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    // Authenticator app through B (below A).
+    grant_step_up(&pool, b.session_id.unwrap(), "totp.set", "").await;
+    let (s, setup) = call(
+        &app,
+        Method::POST,
+        "/auth/mfa/setup",
+        &b.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{setup}");
+    let totp = totp_for(setup["secret"].as_str().unwrap(), &name);
+    let _: Result<(), _> = app
+        .state
+        .redis
+        .del::<(), _>(format!("mfa:totp_step:{user}"))
+        .await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/mfa/verify",
+        &b.access_token,
+        json!({"code": totp.generate_current().unwrap()}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    // Recovery codes through A.
+    grant_step_up(&pool, asid, "recovery_codes.create", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/recovery-codes",
+        &atoken,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    // The owner then renews the recovery codes from `o` (outside the tree):
+    // the codes created through A are no longer in force.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    grant_step_up(&pool, o.session_id.unwrap(), "recovery_codes.create", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/recovery-codes",
+        &o.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["password_set_through"]["by"],
+        json!({"type": "key_device", "id": a.row_id}),
+        "{d}"
+    );
+    assert!(d["password_set_through"]["set_at"].is_string(), "{d}");
+    assert_eq!(
+        d["totp_set_through"]["by"],
+        json!({"type": "key_device", "id": b.row_id}),
+        "{d}"
+    );
+    assert!(
+        d.get("recovery_codes_set_through").is_none(),
+        "renewed since: {d}"
+    );
+    // Nothing changed: the password and the TOTP secret stay.
+    let (pw, secret): (bool, bool) = sqlx::query_as(
+        "SELECT password_hash IS NOT NULL, mfa_secret IS NOT NULL FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(pw && secret);
+}
+
+/// Recovery codes created through the removed phone and still in force are
+/// named; a password changed since from outside the tree is not.
+#[sqlx::test]
+async fn recovery_codes_in_force_are_named_and_a_replaced_password_is_not(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    for (sid, token, pw) in [
+        (
+            a.session_id.unwrap(),
+            a.access_token.clone(),
+            "Gruener-Hase-4711-Teich",
+        ),
+        (
+            o.session_id.unwrap(),
+            o.access_token.clone(),
+            "Blauer-Fuchs-0815-Wald",
+        ),
+    ] {
+        grant_step_up(&pool, sid, "password.set", "").await;
+        let (s, r) = call(
+            &app,
+            Method::POST,
+            "/auth/me/password",
+            &token,
+            json!({"new_password": pw}),
+        )
+        .await;
+        assert_eq!(s, 200, "{r}");
+    }
+    grant_step_up(&pool, a.session_id.unwrap(), "recovery_codes.create", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/recovery-codes",
+        &a.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert!(
+        d.get("password_set_through").is_none(),
+        "changed since by `o`: {d}"
+    );
+    assert!(d.get("totp_set_through").is_none(), "{d}");
+    assert_eq!(
+        d["recovery_codes_set_through"]["by"],
+        json!({"type": "key_device", "id": a.row_id}),
+        "{d}"
+    );
+}
+
+/// `kaiku-admin devices list` shows what each device and passkey was added
+/// through; `devices remove` prints what the removal names.
+#[sqlx::test]
+async fn command_line_shows_origin_and_what_a_removal_names(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    let pk = add_passkey(&app, a.session_id.unwrap(), &a.access_token, "Laptop").await;
+    let unknown = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    let ctx = vc_server::cli::CliCtx {
+        db: app.pool.clone(),
+        redis: app.state.redis.clone(),
+        config: (*app.config).clone(),
+    };
+    let run = |args: Vec<String>| {
+        let ctx = &ctx;
+        async move {
+            let cmd = vc_server::cli::Command::parse(&args).unwrap();
+            let mut out = CliOut::default();
+            vc_server::cli::run(ctx, cmd, &mut out).await.unwrap();
+            out.0
+        }
+    };
+    let listed = run(vec!["devices".into(), "list".into(), name.clone()]).await;
+    let text = listed.join("\n");
+    let line_after = |id: Uuid| -> String {
+        let i = listed
+            .iter()
+            .position(|l| l.starts_with(&id.to_string()))
+            .unwrap_or_else(|| panic!("{id} listed: {text}"));
+        listed[i + 1].clone()
+    };
+    assert!(
+        line_after(o.row_id).contains("added through: nothing"),
+        "{text}"
+    );
+    assert!(
+        line_after(b.row_id).contains(&format!("key phone 'Phone A' {}", a.row_id)),
+        "{text}"
+    );
+    assert!(
+        line_after(pk).contains(&format!("key phone 'Phone A' {}", a.row_id)),
+        "{text}"
+    );
+    assert!(line_after(unknown.row_id).contains("unknown"), "{text}");
+    assert!(text.contains("Passkeys"), "{text}");
+
+    let removed = run(vec![
+        "devices".into(),
+        "remove".into(),
+        name.clone(),
+        a.row_id.to_string(),
+    ])
+    .await;
+    let text = removed.join("\n");
+    assert!(text.contains("Removed 'Phone A'"), "{text}");
+    assert!(text.contains("Added through it and still active"), "{text}");
+    assert!(
+        text.contains(&format!("key phone 'Phone B'  {}", b.row_id)),
+        "{text}"
+    );
+    assert!(text.contains(&format!("passkey 'Laptop'  {pk}")), "{text}");
+    assert!(text.contains("May have been added through it"), "{text}");
+    assert!(text.contains(&unknown.row_id.to_string()), "{text}");
+    // Named only.
+    assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
+    assert_eq!(state(&pool, "passkeys", pk).await, "active");
 }

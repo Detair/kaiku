@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use super::{account, audit, CliCtx, CliIo};
-use crate::approvals::devices::{after_revoke, find, revoke_tx, KeyDeviceRow, RevokeReason};
+use crate::approvals::devices::{after_revoke, find, revoke_tx, RevokeReason};
 use crate::approvals::error::ApprovalError;
 use crate::security_events::Actor;
 
@@ -14,32 +14,155 @@ fn when(t: Option<chrono::DateTime<chrono::Utc>>) -> String {
     )
 }
 
-/// Print the account's key devices (every state).
+/// One key device or passkey with the authenticator it was added through.
+#[derive(sqlx::FromRow)]
+struct Listed {
+    kind: String,
+    id: Uuid,
+    state: String,
+    label: String,
+    via: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    last_used_at: Option<chrono::DateTime<chrono::Utc>>,
+    added_by_type: Option<String>,
+    added_by_id: Option<Uuid>,
+    parent_label: Option<String>,
+}
+
+/// "added through …", "no parent" or "origin unknown".
+fn origin(l: &Listed) -> String {
+    match (l.added_by_type.as_deref(), l.added_by_id) {
+        (Some("none"), _) => {
+            "added through: nothing (set up without another phone or passkey)".into()
+        }
+        (Some(kind), Some(id)) => format!(
+            "added through: {} '{}' {id}",
+            kind_name(kind),
+            l.parent_label.as_deref().unwrap_or("?")
+        ),
+        _ => "added through: unknown (set up before this was recorded)".into(),
+    }
+}
+
+fn kind_name(kind: &str) -> &'static str {
+    match kind {
+        "key_device" => "key phone",
+        _ => "passkey",
+    }
+}
+
+/// Print the account's key devices and passkeys (every state), each with
+/// what it was added through.
 pub async fn list(ctx: &CliCtx, username: &str, io: &mut impl CliIo) -> anyhow::Result<()> {
     let mut tx = ctx.db.begin().await?;
     let user_id = account(&mut tx, username).await?;
-    let rows: Vec<KeyDeviceRow> =
-        sqlx::query_as("SELECT * FROM approval_devices WHERE user_id = $1 ORDER BY created_at")
-            .bind(user_id)
-            .fetch_all(&mut *tx)
-            .await?;
+    let rows: Vec<Listed> = sqlx::query_as(
+        "WITH a AS (
+             SELECT 'key_device'::text AS kind, id, state, label, enrolled_via AS via, created_at,
+                    last_used_at, added_by_type, added_by_id
+               FROM approval_devices WHERE user_id = $1
+             UNION ALL
+             SELECT 'passkey'::text, id, state, label,
+                    CASE WHEN enrollment_id IS NOT NULL THEN 'setup link' ELSE 'passkey' END,
+                    created_at, last_used_at, added_by_type, added_by_id
+               FROM passkeys WHERE user_id = $1
+         )
+         SELECT a.*, p.label AS parent_label
+           FROM a LEFT JOIN a p ON p.kind = a.added_by_type AND p.id = a.added_by_id
+          ORDER BY a.kind = 'passkey', a.created_at, a.id",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *tx)
+    .await?;
     audit(&mut tx, "cli.devices.list", user_id, serde_json::json!({})).await?;
     tx.commit().await?;
-    if rows.is_empty() {
+    if !rows.iter().any(|r| r.kind == "key_device") {
         io.print(&format!("{username} has no key phones."));
     }
+    let mut passkey_heading = false;
     for d in rows {
+        if d.kind == "passkey" && !passkey_heading {
+            io.print("Passkeys (remove them in the admin panel or the account's settings):");
+            passkey_heading = true;
+        }
         io.print(&format!(
             "{}  {:<8} '{}'  via {}  added {}  last used {}",
             d.id,
             d.state,
             d.label,
-            d.enrolled_via,
+            d.via,
             when(Some(d.created_at)),
             when(d.last_used_at),
         ));
+        io.print(&format!("    {}", origin(&d)));
     }
     Ok(())
+}
+
+/// The readable lines of what a removal's notice names (its `details`).
+#[must_use]
+pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let authenticators = |key: &str, out: &mut Vec<String>, heading: &str| {
+        if let Some(items) = details[key].as_array().filter(|a| !a.is_empty()) {
+            out.push(heading.to_string());
+            for i in items {
+                out.push(format!(
+                    "  {} '{}'  {}  added {}",
+                    kind_name(i["type"].as_str().unwrap_or("")),
+                    i["label"].as_str().unwrap_or("?"),
+                    i["id"].as_str().unwrap_or("?"),
+                    i["created_at"].as_str().unwrap_or("?"),
+                ));
+            }
+        }
+    };
+    authenticators(
+        "added_through",
+        &mut out,
+        "Added through it and still active (not removed; remove what the person does not know):",
+    );
+    authenticators(
+        "maybe_added_through",
+        &mut out,
+        "May have been added through it (origin not recorded, added after it):",
+    );
+    if let Some(c) = details["recovery_contact_set_through"].as_object() {
+        out.push(format!(
+            "The recovery contact was set through it: {} ({}).",
+            c.get("username").and_then(|v| v.as_str()).unwrap_or("?"),
+            c.get("user_id").and_then(|v| v.as_str()).unwrap_or("?"),
+        ));
+    }
+    for (key, what) in [
+        ("password_set_through", "The current password"),
+        ("totp_set_through", "The current authenticator app"),
+        ("recovery_codes_set_through", "The current recovery codes"),
+    ] {
+        if let Some(f) = details[key].as_object() {
+            out.push(format!(
+                "{what} was set through it ({}): set a new one.",
+                f.get("set_at").and_then(|v| v.as_str()).unwrap_or("?"),
+            ));
+        }
+    }
+    if let Some(items) = details["maybe_identities_linked_through"]
+        .as_array()
+        .filter(|a| !a.is_empty())
+    {
+        out.push("Sign-in providers that may have been linked through it:".to_string());
+        for i in items {
+            out.push(format!(
+                "  {}  {}",
+                i["provider"].as_str().unwrap_or("?"),
+                i["id"].as_str().unwrap_or("?"),
+            ));
+        }
+    }
+    if out.is_empty() {
+        out.push("Nothing else was added or set through it.".to_string());
+    }
+    out
 }
 
 /// Remove (revoke) a key device: its sessions end, its challenges and
@@ -84,10 +207,26 @@ pub async fn remove(
     // the push clean-up of a committed revocation.
     let state = ctx.app_state()?;
     tx.commit().await?;
+    // What the removal's notice names, read back from its event (the apps
+    // released so far do not show it).
+    let details: Option<serde_json::Value> = match event_ids.first() {
+        Some(id) => {
+            sqlx::query_scalar("SELECT details FROM security_events WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&ctx.db)
+                .await?
+        }
+        None => None,
+    };
     after_revoke(&state, user_id, row.device_id, event_ids).await;
     io.print(&format!(
         "Removed '{}' from {username}; its sessions have ended.",
         revoked.label
     ));
+    if let Some(details) = details {
+        for line in describe_named(&details) {
+            io.print(&line);
+        }
+    }
     Ok(())
 }
