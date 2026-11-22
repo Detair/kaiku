@@ -20,15 +20,31 @@ use super::helpers::approvals::{device_session, KeyDeviceFixture};
 use super::helpers::login::TEST_ORIGIN;
 use super::helpers::migrations::{apply_from, apply_until};
 use super::helpers::passkeys::{passkey_session, seed_passkey, SoftAuthenticator};
-use super::helpers::{
-    create_session_with_token, create_test_user, grant_step_up, make_admin, TestApp,
-};
+use super::helpers::{create_session_with_token, create_test_user, make_admin, TestApp};
 
 const ADDED_BY_MIGRATION: i64 = 20_261_127_000_100;
 
 // ============================================================================
 // Helpers
 // ============================================================================
+
+/// A step-up grant, as `helpers::grant_step_up` gives it.
+///
+/// First every phone and passkey of the test counts as added 30 days earlier
+/// (once per row, so the order of the creation times stays): one added a
+/// moment ago may not act against an older one before the account request
+/// delay has passed, and the stories in this file are not about that wait.
+async fn grant_step_up(pool: &PgPool, sid: Uuid, action: &str, target: &str) {
+    for sql in [
+        "UPDATE approval_devices SET created_at = created_at - INTERVAL '30 days'
+          WHERE created_at > NOW() - INTERVAL '30 days'",
+        "UPDATE passkeys SET created_at = created_at - INTERVAL '30 days'
+          WHERE created_at > NOW() - INTERVAL '30 days'",
+    ] {
+        sqlx::query(sql).execute(pool).await.expect("settle");
+    }
+    super::helpers::grant_step_up(pool, sid, action, target).await;
+}
 
 /// `(added_by_type, added_by_id)` of a key device or passkey row.
 async fn parent(pool: &PgPool, table: &str, id: Uuid) -> (Option<String>, Option<Uuid>) {
