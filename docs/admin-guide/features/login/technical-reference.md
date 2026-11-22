@@ -831,9 +831,17 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 **What a removal names.** The removal of a key device or passkey (every path: owner, "Sign out and
 remove this phone", key invalidated, "That wasn't me", admin, CLI, a completed request, re-enrolment
 of the same install) adds to its event's `details`, each field only when it is not empty. The walk
-starts at the removed authenticator and, for a key device, at every row of the same account with
-the same install id (its earlier keys, also revoked ones), and follows the recorded parents down
-through every state; "the tree" below means all of these rows.
+starts at the removed authenticator and, for a key device, at the keys it replaced: when a set-up
+replaces a live key of the same install, the server revokes the old row in that transaction and the
+new row records it (`approval_devices.replaces_id`); the walk follows that chain back
+transitively. The install id is sent by the client and is never used as a link (a device claimed
+with an old, removed phone's install id inherits nothing). From there it follows the recorded
+parents down through every state; "the tree" below means all of these rows.
+
+- `removed_was_added_through: {type, id, label, created_at, active}`: the authenticator the removed
+  one itself was added through, when recorded (absent for "none" and unknown). A set-up of the same
+  install after the old key was already revoked (for example reported invalid) replaces nothing;
+  this names what issued it.
 
 - `added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the tree
   except the starting rows, each once, oldest first; labels at the time of the removal (chosen by
@@ -870,13 +878,14 @@ lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "n
 "unknown"). The released apps do not show them.
 
 Copies show nobody more than they could see before. The removal is `high`, so the confirmed
-recovery contact and every admin get a copy. The contact's copy carries none of these fields (only
-`type`, `by`, `ended_sessions`). An admin's copy, and the admin log
-(`GET /api/admin/security-events`) for another member, keep the authenticators, the recovery contact
-and the factor fields — an admin already sees a member's authenticators with labels and creation
-times and their recovery contact (`GET /api/admin/users/{id}/details`) and the factor changes with
-the authenticator of their step-up (the admin log) — but not `maybe_identities_linked_through`,
-since no admin route shows a member's linked identities. The owner's own copy and log keep all.
+recovery contact and every admin get a copy in their Kaiku chat, readable without admin
+elevation. These copies carry none of these fields (only `type`, `by`, `ended_sessions`): without
+elevation an admin sees a member's active authenticators and recovery contact
+(`GET /api/admin/users/{id}/details`), but not where they came from, which step-up set a factor or
+the contact, or when. The elevated admin log (`GET /api/admin/security-events`) of another member
+keeps the fields except `maybe_identities_linked_through` (that log already shows the factor
+changes and step-ups with their authenticator; no admin route shows a member's linked identities).
+The owner's own copy and log keep all.
 
 Nothing named is revoked, ended or changed (decided: naming only). Example:
 

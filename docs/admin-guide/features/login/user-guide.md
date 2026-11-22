@@ -32,7 +32,8 @@ ask them. The admin side is described in the [admin guide](admin-guide.md).
 - Kaiku tells you about every new sign-in and every change in a chat called **Kaiku**. If
   something was not you, tap **That wasn't me**.
 - If you lose your phone, tell your admin. If someone may know its screen lock, ask them to
-  **Remove device now**.
+  remove it at once, best with `kaiku-admin devices remove` on the server, which also shows what
+  was added through the phone (see [First: is the phone in danger?](#first-is-the-phone-in-danger)).
 
 ## What a key phone is
 
@@ -419,10 +420,14 @@ confirm again.
 ### First: is the phone in danger?
 
 If your phone was **stolen**, or someone may know its screen lock, tell your admin right away and
-ask them to **Remove device now**. That works immediately. A recovery takes at least a day, which
-is too slow against a thief who can unlock the phone. Then look together at what the removal names
-([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)),
-remove what you do not know, and renew your password, authenticator app and recovery codes.
+ask them to remove it. That works immediately. A recovery takes at least a day, which is too slow
+against a thief who can unlock the phone. The names of what was added through the phone
+([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)) are
+shown only when your admin removes it on the server with `kaiku-admin devices remove`; the admin
+panel's **Remove device now** works just as fast but shows no names (afterwards your admin can
+still see with `kaiku-admin devices list` what each of your phones and passkeys was added
+through). Look at them together, remove what you do not know, and renew your password,
+authenticator app and recovery codes.
 
 If you still have another key phone or a passkey, you do not need a recovery at all: sign in with
 it, add the new phone (**Add a phone**), and remove the lost one under **Settings → Security →

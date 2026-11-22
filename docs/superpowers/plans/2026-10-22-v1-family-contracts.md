@@ -946,15 +946,17 @@ new code):**
   from enrolment rows that still exist, else not known. Not on the wire.
 - C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
   `details` gain, each only when not empty, `added_through: [{type, id, label, created_at}]`
-  (still-active authenticators added through the removed one, transitively; a key device's earlier
-  keys of the same install count as the removed one), `maybe_added_through: [{type, id, label,
+  (still-active authenticators added through the removed one, transitively; the keys a key device
+  replaced (`replaces_id`, recorded by the server at the replacing set-up, never the client-sent
+  install id) count as the removed one), `removed_was_added_through: {type, id, label, created_at,
+  active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
   created_at}]` (still-active authenticators of unknown origin created at or after it),
   `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`
   (the factor in force was set with the step-up of the removed one or of one added through it),
   `recovery_contact_set_through: {user_id, username}` (likewise) and
   `maybe_identities_linked_through: [{id, provider}]` (the still-linked identity of a provider
   linked within twice the OIDC flow lifetime after an `identity.link` step-up for that provider by
-  one of them; every such step-up counts). The recovery contact's copy of the event carries none
-  of these fields; an admin's copy and the admin log of another member carry them except
-  `maybe_identities_linked_through`. Nothing named is revoked. No event type, response shape or push
+  one of them; every such step-up counts). The copies of the event in the recovery contact's and the
+  admins' notices carry none of these fields; the (elevated) admin log of another member carries
+  them except `maybe_identities_linked_through`. Nothing named is revoked. No event type, response shape or push
   payload changes; clients ignore unknown fields.

@@ -378,8 +378,12 @@ of the ways above, its removal names:
 
 - every phone and passkey that is still active and was added through it, also those added through
   those in turn, each with its kind, label and when it was added (`details.added_through`). For a
-  phone this starts at all its keys: a phone that was set up again (re-enrolled) keeps naming what
-  it had added before;
+  phone this also covers its earlier keys that a later set-up of the same phone replaced: a phone
+  that was set up again (re-enrolled) keeps naming what it had added before. (The phone's install
+  id alone is not trusted for this: it is sent by the app.);
+- where the removed phone or passkey itself came from, when recorded
+  (`removed_was_added_through`, with "still active" or not): a phone set up again after its old
+  key was already gone is named with the device that set it up;
 - the recovery contact, the password, the authenticator app and the recovery codes, when they were
   set with the confirmation of that phone or passkey or of one added through it, and are still the
   ones in force (`recovery_contact_set_through`, `password_set_through`, `totp_set_through`,
@@ -401,7 +405,13 @@ names; they show only "phone removed". Until they do, read them here:
 - `kaiku-admin devices list` shows for every phone and passkey what it was added through ("nothing"
   for set-ups without a parent, "unknown" where the server does not know);
 - the security event itself: `details` of the `authenticator_removed` (or `key_invalidated`) event in
-  `GET /api/me/security-events` (the account) and `GET /api/admin/security-events` (admins).
+  `GET /api/me/security-events` (the account) and `GET /api/admin/security-events` (admins in admin
+  mode; there without the linked identities).
+
+The copies of the notice that admins and the recovery contact get in their Kaiku chat show none of
+these names; the admin panel's **Remove device now** shows none either. After a removal in the
+panel, `kaiku-admin devices list` still shows what each remaining phone and passkey was added
+through.
 
 What these rules do not reach: sessions of a phone or passkey that was added *through* the removed
 phone (it stays and stays signed in until it is removed itself), and sessions from before the 1.0 sign-in
