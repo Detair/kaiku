@@ -738,18 +738,14 @@ async fn request_opened_meanwhile_fails_done(pool: PgPool) {
 #[sqlx::test]
 async fn admin_role_changes_are_recorded(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
-    // The first registered account becomes the admin.
-    sqlx::query(
-        "INSERT INTO server_config (key, value) VALUES ('registration_policy', '\"open\"')
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    // The first registered account (with the setup code) becomes the admin.
+    let code = super::first_account::new_code(&app).await;
     let req = super::helpers::login::peer_request(Method::POST, "/auth/register")
         .header("Content-Type", "application/json")
         .header("X-Kaiku-Client", "android")
-        .body(Body::from(json!({"username": "first_admin"}).to_string()))
+        .body(Body::from(
+            json!({"username": "first_admin", "setup_code": code}).to_string(),
+        ))
         .unwrap();
     let resp = app.oneshot(req).await;
     assert_eq!(resp.status().as_u16(), 201);

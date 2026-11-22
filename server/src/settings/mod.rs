@@ -10,6 +10,7 @@ use crate::api::AppState;
 use crate::db::{get_auth_methods_allowed, AuthMethodsConfig, PublicOidcProvider};
 
 /// Public server settings response.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ServerSettingsResponse {
     /// Whether E2EE setup is required before using the app.

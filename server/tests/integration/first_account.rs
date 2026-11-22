@@ -162,7 +162,7 @@ async fn fresh_register_with_wrong_code_is_403(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 /// A new code, as the server makes it at start or the CLI does.
-async fn new_code(app: &TestApp) -> String {
+pub(super) async fn new_code(app: &TestApp) -> String {
     let mut conn = app.pool.acquire().await.unwrap();
     let (code, _) = setup_code::issue(&mut conn, app.config.auth_hmac_key.as_bytes())
         .await

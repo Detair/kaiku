@@ -156,16 +156,17 @@ pub async fn clear(conn: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// At server start: with no account, make a new code and write it once to
-/// the log (stdout only, see [`crate::observability::CONSOLE_ONLY_TARGET`]);
-/// with accounts, make nothing. Returns whether a code was made.
+/// At server start, make a new code only while the server has no account.
+///
+/// The code is written once to the log (stdout only, see
+/// [`crate::observability::CONSOLE_ONLY_TARGET`]); with accounts nothing is
+/// made. Returns whether a code was made.
 pub async fn issue_at_start(db: &PgPool, key: &[u8; 32]) -> sqlx::Result<bool> {
     let mut conn = db.acquire().await?;
     if !no_accounts(&mut conn).await? {
         let open = crate::db::get_config_value(db, "registration_policy")
             .await
-            .ok()
-            .is_some_and(|v| v.as_str() == Some("open"));
+            .is_ok_and(|v| v.as_str() == Some("open"));
         if open {
             tracing::info!(
                 "Registration is open: anyone who reaches this server can create an account. \
