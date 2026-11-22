@@ -1,13 +1,20 @@
-//! The one-time setup code for the first account of a server.
+//! The one-time server setup code for the first account of a server.
 //!
-//! While the server has no account (the system account aside), creating the
-//! first one needs this code. The server makes one at start and writes it
-//! once to its log; `kaiku-admin setup-code` makes a new one. Only a keyed
-//! hash and the expiry are stored (`server_config.setup_code`); a new code
+//! While the server has no account of a person (the system account and bot
+//! accounts do not count), creating the first one needs this code. The server
+//! makes one at start, and again whenever it has no account and no valid code
+//! (the minute sweep, e.g. after the clean-up removed an unbound first
+//! account); `kaiku-admin setup-code` makes one on request. Only a keyed hash
+//! and the expiry are stored (`server_config.setup_code`); a new code
 //! replaces the old one, the first account clears it in its own transaction.
 //!
 //! The code is 20 characters from the base32 alphabet (100 bits), shown in
-//! groups of four. It never appears in an error, an event or a metric.
+//! groups of four. Its line is written straight to standard output, never
+//! through `tracing`: no log filter can hide it, and neither the stored log
+//! nor the telemetry export can see it. It never appears in an error, an
+//! event or a metric.
+
+use std::io::Write;
 
 use chrono::{DateTime, Duration, Utc};
 use rand::rngs::OsRng;
@@ -90,9 +97,11 @@ struct Stored {
     expires_at: DateTime<Utc>,
 }
 
-/// Whether the server has no account except the system account.
+/// Whether the server has no account of a person: the system account and
+/// bot accounts do not count (an unfinished registration does, while its row
+/// exists).
 pub async fn no_accounts(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system)")
+    sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system AND NOT is_bot)")
         .fetch_one(conn)
         .await
 }
@@ -156,12 +165,41 @@ pub async fn clear(conn: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// At server start, make a new code only while the server has no account.
-///
-/// The code is written once to the log (stdout only, see
-/// [`crate::observability::CONSOLE_ONLY_TARGET`]); with accounts nothing is
-/// made. Returns whether a code was made.
-pub async fn issue_at_start(db: &PgPool, key: &[u8; 32]) -> sqlx::Result<bool> {
+/// The console line that shows a new code: one JSON line in the shape of the
+/// server's own log lines (level WARN), so log tools show it with the rest.
+#[must_use]
+pub fn console_line(code: &SetupCode, expires_at: DateTime<Utc>) -> String {
+    let message = format!(
+        "First account: enter the server setup code {} (valid until {}; new code: kaiku-admin setup-code)",
+        code.display(),
+        expires_at.format("%Y-%m-%d %H:%M UTC"),
+    );
+    serde_json::json!({
+        "timestamp": Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        "level": "WARN",
+        "fields": { "message": message },
+        "target": "vc_server::setup::code",
+    })
+    .to_string()
+}
+
+fn write_line(out: &mut impl Write, code: &SetupCode, expires_at: DateTime<Utc>) {
+    let mut line = console_line(code, expires_at);
+    line.push('\n');
+    // Standard output only. A failed write cannot be reported anywhere else
+    // without the code; `kaiku-admin setup-code` makes a new one.
+    let _ = out.write_all(line.as_bytes()).and_then(|()| out.flush());
+    line.zeroize();
+}
+
+/// At server start, make a new code only while the server has no account,
+/// and write its line to `out` (the server passes standard output). With
+/// accounts nothing is made. Returns whether a code was made.
+pub async fn issue_at_start(
+    db: &PgPool,
+    key: &[u8; 32],
+    out: &mut impl Write,
+) -> sqlx::Result<bool> {
     let mut conn = db.acquire().await?;
     if !no_accounts(&mut conn).await? {
         let open = crate::db::get_config_value(db, "registration_policy")
@@ -170,18 +208,45 @@ pub async fn issue_at_start(db: &PgPool, key: &[u8; 32]) -> sqlx::Result<bool> {
         if open {
             tracing::info!(
                 "Registration is open: anyone who reaches this server can create an account. \
-                 New servers start closed; see the CHANGELOG to change the policy."
+                 An admin can change this in the admin panel's server settings (registration policy)."
             );
         }
         return Ok(false);
     }
     let (code, expires_at) = issue(&mut conn, key).await?;
-    tracing::warn!(
-        target: crate::observability::CONSOLE_ONLY_TARGET,
-        "First account: enter setup code {} (valid until {}; new code: kaiku-admin setup-code)",
-        code.display(),
-        expires_at.format("%Y-%m-%d %H:%M UTC"),
-    );
+    write_line(out, &code, expires_at);
+    Ok(true)
+}
+
+/// The minute sweep's step: a new code when there is no account and no code.
+///
+/// While the server has no account and no valid code (the first account was
+/// removed by the clean-up, every account was deleted, or the code expired),
+/// make a new one and write its line to `out`, as at start. Serialized with a
+/// first registration by the same row lock. Returns whether a code was made.
+pub async fn ensure_code(db: &PgPool, key: &[u8; 32], out: &mut impl Write) -> sqlx::Result<bool> {
+    let mut tx = db.begin().await?;
+    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    if !no_accounts(&mut tx).await? {
+        return Ok(false);
+    }
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM server_config WHERE key = $1")
+            .bind(CONFIG_KEY)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let valid = value
+        .and_then(|v| serde_json::from_value::<Stored>(v).ok())
+        .is_some_and(|stored| stored.expires_at > Utc::now());
+    if valid {
+        return Ok(false);
+    }
+    let (code, expires_at) = issue(&mut tx, key).await?;
+    tx.commit().await?;
+    // Only after the commit: a printed code is always the stored one.
+    write_line(out, &code, expires_at);
     Ok(true)
 }
 

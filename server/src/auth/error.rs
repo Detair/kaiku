@@ -106,9 +106,9 @@ pub enum AuthError {
     #[error("Registration is disabled")]
     RegistrationDisabled,
 
-    /// The server has no account yet: the first one needs the setup code.
+    /// The server has no account yet: the first one needs the server setup code.
     /// One answer for a missing, wrong or expired code.
-    #[error("The first account needs the server's setup code")]
+    #[error("The first account needs the server setup code")]
     SetupCodeRequired,
 
     /// This authentication method is disabled.

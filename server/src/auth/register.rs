@@ -16,9 +16,12 @@ use crate::api::AppState;
 use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
 use crate::setup::code as setup_code;
 
-/// Fail closed unless the registration policy is `open` (a database error
-/// denies registration).
-async fn require_open_policy(state: &AppState) -> AuthResult<()> {
+/// Fail closed unless local accounts are allowed and the registration policy
+/// is `open` (a database error denies registration).
+async fn require_local_and_open(state: &AppState) -> AuthResult<()> {
+    if !get_auth_methods_allowed(&state.db).await?.local {
+        return Err(AuthError::AuthMethodDisabled);
+    }
     let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
         .await
         .map_err(|e| {
@@ -44,9 +47,10 @@ async fn require_open_policy(state: &AppState) -> AuthResult<()> {
 
 /// Register a new local user.
 ///
-/// **First account:** while the server has no account (the system account
-/// aside), a registration needs the one-time setup code (`setup_code`); the
-/// policy does not apply to it. The account becomes the system admin and the
+/// **First account:** while the server has no account of a person (the
+/// system account and bots do not count), a registration needs the one-time
+/// server setup code (`setup_code`); neither the policy nor the
+/// local-accounts switch applies to it. The account becomes the system admin and the
 /// code is cleared, both in the registration transaction. This is serialized
 /// by a FOR UPDATE lock on the `server_config.setup_complete` row, so of two
 /// registrations with the right code exactly one becomes the first account;
@@ -81,16 +85,12 @@ pub async fn register(
     body.validate()
         .map_err(|e| AuthError::Validation(crate::validation::format_validation_errors(&e)))?;
 
-    // Check if local auth is allowed
-    let auth_methods = get_auth_methods_allowed(&state.db).await?;
-    if !auth_methods.local {
-        return Err(AuthError::AuthMethodDisabled);
-    }
-
-    // The first account of a server needs the setup code, whatever the
-    // policy says; after it, the policy decides. A cheap check here keeps a
-    // wrong code away from the password hashing; the transaction below
-    // decides for good.
+    // The first account of a server needs the server setup code, whatever
+    // the policy and the local-accounts switch say (the code is the
+    // operator's proof; without it the one refusal, which tells a stranger
+    // nothing about the configuration). After it, the switch and the policy
+    // decide. A cheap check here keeps a wrong code away from the password
+    // hashing; the transaction below decides for good.
     let key = *state.config.auth_hmac_key.as_bytes();
     let fresh = {
         let mut conn = state.db.acquire().await?;
@@ -101,7 +101,7 @@ pub async fn register(
         fresh
     };
     if !fresh {
-        require_open_policy(&state).await?;
+        require_local_and_open(&state).await?;
     }
 
     // Check username uniqueness (outside transaction - UNIQUE constraint will catch races)
@@ -193,7 +193,7 @@ pub async fn register(
         setup_code::clear(&mut tx).await?;
     } else if fresh {
         // Another registration became the first account meanwhile.
-        require_open_policy(&state).await?;
+        require_local_and_open(&state).await?;
     }
 
     // Create user (inline to use transaction)

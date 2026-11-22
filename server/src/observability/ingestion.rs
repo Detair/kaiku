@@ -117,11 +117,6 @@ where
         let metadata = event.metadata();
         let level = *metadata.level();
 
-        // Console-only lines (a first-account setup code) are never stored.
-        if metadata.target() == super::CONSOLE_ONLY_TARGET {
-            return;
-        }
-
         // Only capture WARN and ERROR
         if level != tracing::Level::WARN && level != tracing::Level::ERROR {
             return;
@@ -903,23 +898,6 @@ fn extract_domain(target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn console_only_events_are_never_stored() {
-        use tracing_subscriber::layer::SubscriberExt as _;
-        let (tx, mut rx) = mpsc::channel(8);
-        let subscriber = tracing_subscriber::registry().with(NativeLogLayer::new(tx));
-        tracing::subscriber::with_default(subscriber, || {
-            tracing::warn!(target: crate::observability::CONSOLE_ONLY_TARGET, "console only");
-            tracing::warn!("stored");
-        });
-        let first = rx.try_recv().expect("the ordinary warning is stored");
-        assert_eq!(first.message, "stored");
-        assert!(
-            rx.try_recv().is_err(),
-            "the console-only line is not stored"
-        );
-    }
 
     #[test]
     fn extract_domain_from_module_path() {

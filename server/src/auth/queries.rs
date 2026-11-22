@@ -31,13 +31,14 @@ pub async fn lock_setup_complete(conn: &mut PgConnection) -> Result<(), AuthErro
     Ok(())
 }
 
-/// Count all users (used for first-user detection inside a registration tx).
+/// Count the accounts of persons (first-account detection inside a
+/// registration transaction). The system account (C28) and bot accounts are
+/// not counted, the same rule as `setup::code::no_accounts`.
 pub async fn count_users(conn: &mut PgConnection) -> Result<i64, AuthError> {
-    // The system account (C28) is not a user: the first registered user
-    // still becomes the admin.
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system")
-        .fetch_one(conn)
-        .await?;
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system AND NOT is_bot")
+            .fetch_one(conn)
+            .await?;
     Ok(count)
 }
 

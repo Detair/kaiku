@@ -351,8 +351,14 @@ async fn a_failed_registration_does_not_use_the_code_up(pool: PgPool) {
 async fn start_makes_a_code_only_without_accounts(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let key = app.config.auth_hmac_key.as_bytes();
-    assert!(setup_code::issue_at_start(&pool, key).await.unwrap());
+    let mut out = Vec::new();
+    assert!(setup_code::issue_at_start(&pool, key, &mut out)
+        .await
+        .unwrap());
     assert!(stored_code(&pool).await.is_object());
+    let code = code_in(&out);
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
+    assert_eq!(s, 201, "{body}");
 }
 
 #[sqlx::test]
@@ -360,8 +366,250 @@ async fn nothing_is_generated_when_an_account_exists(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     create_test_user(&pool).await;
     let key = app.config.auth_hmac_key.as_bytes();
-    assert!(!setup_code::issue_at_start(&pool, key).await.unwrap());
+    let mut out = Vec::new();
+    assert!(!setup_code::issue_at_start(&pool, key, &mut out)
+        .await
+        .unwrap());
     assert_eq!(stored_code(&pool).await, Value::Null);
+    assert!(out.is_empty(), "no line with accounts");
+}
+
+/// The code from a console line (`XXXX-XXXX-XXXX-XXXX-XXXX`).
+fn code_in(out: &[u8]) -> String {
+    let text = String::from_utf8(out.to_vec()).unwrap();
+    let line: Value = serde_json::from_str(text.trim()).unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert_eq!(line["level"], "WARN", "{text}");
+    let message = line["fields"]["message"].as_str().unwrap().to_string();
+    assert!(
+        message.starts_with("First account: enter the server setup code "),
+        "{message}"
+    );
+    message
+        .split_whitespace()
+        .find(|w| w.len() == 24 && w.matches('-').count() == 4)
+        .unwrap_or_else(|| panic!("no code in {message}"))
+        .to_string()
+}
+
+/// Records the message of every event that passes the filter, as any log
+/// layer or exporter would see it.
+#[derive(Clone, Default)]
+struct SeenEvents(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for SeenEvents {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        struct V(String);
+        impl tracing::field::Visit for V {
+            fn record_debug(&mut self, _: &tracing::field::Field, v: &dyn std::fmt::Debug) {
+                self.0.push_str(&format!("{v:?} "));
+            }
+        }
+        let mut v = V(String::new());
+        event.record(&mut v);
+        self.0.lock().unwrap().push(v.0);
+    }
+}
+
+/// The start line is on standard output with the default log filter of a
+/// default installation, with a filter that lets nothing through, and it
+/// never reaches the stored log or anything else that sees log events.
+#[sqlx::test]
+async fn the_code_line_shows_under_the_default_log_filter(pool: PgPool) {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let default_filter = vc_server::config::Config::default_for_test()
+        .observability
+        .log_level;
+    assert_eq!(
+        default_filter, "vc_server=info",
+        "the default of a default installation"
+    );
+    for filter in [default_filter.as_str(), "off"] {
+        let seen = SeenEvents::default();
+        let (tx, mut stored) = tokio::sync::mpsc::channel(64);
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::EnvFilter::new(filter))
+            .with(vc_server::observability::ingestion::NativeLogLayer::new(tx))
+            .with(seen.clone());
+        let guard = tracing::subscriber::set_default(subscriber);
+        let mut out = Vec::new();
+        let made = setup_code::issue_at_start(&pool, app.config.auth_hmac_key.as_bytes(), &mut out)
+            .await
+            .unwrap();
+        drop(guard);
+        assert!(made);
+        let code = code_in(&out);
+        let bare = code.replace('-', "");
+        for event in seen.0.lock().unwrap().iter() {
+            assert!(
+                !event.contains(&code) && !event.contains(&bare),
+                "{filter}: {event}"
+            );
+        }
+        while let Ok(row) = stored.try_recv() {
+            assert!(
+                !row.message.contains(&code),
+                "{filter}: stored {}",
+                row.message
+            );
+        }
+    }
+}
+
+/// The clean-up removes a first account that bound nothing: the server has
+/// no account again, and the minute sweep makes a new code at once.
+#[sqlx::test]
+async fn the_clean_up_of_an_unbound_first_account_brings_a_new_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let old = new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": old})).await;
+    assert_eq!(s, 201, "{body}");
+    assert_eq!(stored_code(&pool).await, Value::Null);
+    sqlx::query(
+        "UPDATE registration_tickets
+            SET created_at = NOW() - INTERVAL '31 minutes', expires_at = NOW() - INTERVAL '1 minute'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    assert_eq!(
+        accounts(&pool).await,
+        0,
+        "the unbound first account is gone"
+    );
+    assert!(stored_code(&pool).await.is_object(), "a new code exists");
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": old})).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("SETUP_CODE_REQUIRED")),
+        "{body}"
+    );
+}
+
+/// The sweep's step writes the line, and its code works; it makes nothing
+/// while a valid code exists or an account exists.
+#[sqlx::test]
+async fn a_server_without_account_and_code_gets_a_new_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let key = app.config.auth_hmac_key.as_bytes();
+    let mut out = Vec::new();
+    assert!(setup_code::ensure_code(&pool, key, &mut out).await.unwrap());
+    let code = code_in(&out);
+    // A valid code exists: nothing new.
+    let mut again = Vec::new();
+    assert!(!setup_code::ensure_code(&pool, key, &mut again)
+        .await
+        .unwrap());
+    assert!(again.is_empty());
+    // An expired code is replaced.
+    sqlx::query(
+        "UPDATE server_config
+            SET value = jsonb_set(value, '{expires_at}', to_jsonb(NOW() - INTERVAL '1 minute'))
+          WHERE key = 'setup_code'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut renewed = Vec::new();
+    assert!(setup_code::ensure_code(&pool, key, &mut renewed)
+        .await
+        .unwrap());
+    let code = {
+        let new = code_in(&renewed);
+        assert_ne!(new, code);
+        new
+    };
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
+    assert_eq!(s, 201, "{body}");
+    assert!(is_admin(&pool, "erster").await);
+    // With an account: nothing.
+    let mut none = Vec::new();
+    assert!(!setup_code::ensure_code(&pool, key, &mut none)
+        .await
+        .unwrap());
+    assert!(none.is_empty());
+    assert_eq!(stored_code(&pool).await, Value::Null);
+}
+
+/// Bot accounts are no persons: a server with only bots left gets its first
+/// admin with the code.
+#[sqlx::test]
+async fn only_bots_left_needs_the_code_and_it_works(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    set_policy(&pool, "open").await;
+    // A bot needs an owner, and the owner's deletion takes the bot with it; a
+    // bot owned by the system account outlives every person.
+    sqlx::query(
+        "INSERT INTO users (username, display_name, is_bot, bot_owner_id)
+         VALUES ('robo', 'Robo', true, $1)",
+    )
+    .bind(vc_server::system_account::SYSTEM_USER_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(settings(&app).await["setup_code_required"], json!(true));
+    let (s, body) = register(&app, json!({"username": "erster"})).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("SETUP_CODE_REQUIRED")),
+        "{body}"
+    );
+    let code = new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
+    assert_eq!(s, 201, "{body}");
+    assert!(is_admin(&pool, "erster").await);
+}
+
+async fn local_accounts(pool: &PgPool, on: bool) {
+    let mut methods = vc_server::db::get_auth_methods_allowed(pool).await.unwrap();
+    methods.local = on;
+    vc_server::db::set_auth_methods_allowed(pool, &methods, None)
+        .await
+        .unwrap();
+}
+
+/// The code is the operator's proof: it works with local accounts switched
+/// off; without it the one refusal, which says nothing about the switch.
+#[sqlx::test]
+async fn local_accounts_off_still_take_the_first_account_with_the_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    local_accounts(&pool, false).await;
+    let (s, body) = register(&app, json!({"username": "erster"})).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("SETUP_CODE_REQUIRED")),
+        "{body}"
+    );
+    let (s, body) = register(
+        &app,
+        json!({"username": "erster", "setup_code": "AAAA-BBBB-CCCC-DDDD-EEEE"}),
+    )
+    .await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("SETUP_CODE_REQUIRED")),
+        "{body}"
+    );
+    let code = new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
+    assert_eq!(s, 201, "{body}");
+    assert!(is_admin(&pool, "erster").await);
+}
+
+/// With an account, the switch works as before.
+#[sqlx::test]
+async fn local_accounts_off_with_accounts_refuse_as_before(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    set_policy(&pool, "open").await;
+    create_test_user(&pool).await;
+    local_accounts(&pool, false).await;
+    let (s, body) = register(&app, json!({"username": "zweiter"})).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("AUTH_METHOD_DISABLED")),
+        "{body}"
+    );
 }
 
 // ---------------------------------------------------------------------------

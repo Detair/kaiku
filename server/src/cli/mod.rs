@@ -12,8 +12,8 @@
 //! routes, else by the server's minute sweep. Session ends go through
 //! `NOTIFY` (DC5), so the running server closes the sockets.
 //!
-//! The CLI prints no token other than the setup link and the first-account
-//! setup code it issues.
+//! The CLI prints no token other than the setup link and the server setup
+//! code it issues.
 
 pub mod devices;
 pub mod enroll;
@@ -44,7 +44,7 @@ pub const USAGE: &str = "Usage:
   kaiku-admin recovery-contact <username> (<contact-username> | --none)
   kaiku-admin admin demote <username>
   kaiku-admin request cancel <request-id>
-  kaiku-admin setup-code";
+  kaiku-admin setup-code   (a new server setup code for the first account)";
 
 /// A CLI command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,8 +92,8 @@ pub enum Command {
     RequestCancel {
         request: Uuid,
     },
-    /// A new one-time code for the first account (only while the server
-    /// has no account).
+    /// A new one-time server setup code for the first account (only while
+    /// the server has no account of a person).
     SetupCode,
 }
 
