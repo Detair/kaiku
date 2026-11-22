@@ -349,7 +349,7 @@ async fn any_admin_can_cancel_an_admin_enrolment(pool: PgPool) {
 }
 
 /// `POST` without a bearer token (the browser on a setup link).
-async fn browser(
+pub(super) async fn browser(
     app: &TestApp,
     uri: &str,
     cookie: Option<&str>,

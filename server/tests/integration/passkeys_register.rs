@@ -368,6 +368,7 @@ async fn duplicate_credential_is_refused(pool: PgPool) {
         PasskeyState::Active,
         None,
         RegistrationVia::StepUp,
+        vc_server::auth::added_by::AddedBy::Nothing,
     )
     .await
     .unwrap_err();
@@ -508,6 +509,7 @@ async fn complete_creates_pending_with_ready_at(pool: PgPool) {
         PasskeyState::Pending,
         Some(ready_at),
         RegistrationVia::StepUp,
+        vc_server::auth::added_by::AddedBy::Nothing,
     )
     .await
     .unwrap();

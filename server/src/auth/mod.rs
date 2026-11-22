@@ -3,6 +3,7 @@
 //! Handles local authentication, SSO/OIDC, MFA, and session management.
 
 pub mod account_requests;
+pub mod added_by;
 pub mod assurance;
 pub mod client_class;
 pub(crate) mod cookies;

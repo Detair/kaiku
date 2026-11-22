@@ -69,6 +69,9 @@ pub struct NewPasskey<'a> {
     pub label: &'a str,
     pub state: PasskeyState,
     pub ready_at: Option<DateTime<Utc>>,
+    /// The authenticator that let it in, or none (`auth::added_by`).
+    /// Required: every way a passkey is created says where it came from.
+    pub added_by: crate::auth::added_by::AddedBy,
 }
 
 #[derive(Debug)]
@@ -123,8 +126,9 @@ pub async fn insert(
     let credential_id = new.verified.passkey.cred_id().as_ref().to_vec();
     let row: PasskeyRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO passkeys (id, user_id, credential_id, credential, label, aaguid,
-                               backup_eligible, backup_state, transports, state, ready_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+                               backup_eligible, backup_state, transports, state, ready_at,
+                               added_by_type, added_by_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING {COLS}"
     )))
     .bind(Uuid::now_v7())
@@ -138,6 +142,8 @@ pub async fn insert(
     .bind(&new.verified.transports)
     .bind(new.state.as_str())
     .bind(new.ready_at)
+    .bind(new.added_by.columns().0)
+    .bind(new.added_by.columns().1)
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match &e {
@@ -291,14 +297,16 @@ pub async fn rename(
 
 /// Revoke the caller's active passkey and run the revocation cascade in the
 /// same transaction (its sessions end, its grants are voided; B.7 rule 2).
-/// `None` if it is not an active passkey of `user_id`.
+///
+/// Returns the row with the cascade's outcome (what the removal notice
+/// names); `None` if it is not an active passkey of `user_id`.
 pub async fn revoke(
     conn: &mut PgConnection,
     ctx: &AuthCtx<'_>,
     user_id: Uuid,
     id: Uuid,
     reason: &str,
-) -> AuthResult<Option<PasskeyRow>> {
+) -> AuthResult<Option<(PasskeyRow, crate::approvals::cascade::CascadeOutcome)>> {
     let row: Option<PasskeyRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "UPDATE passkeys SET state = 'revoked', revoked_at = NOW(), revoke_reason = $3
           WHERE id = $1 AND user_id = $2 AND state = 'active'
@@ -309,16 +317,19 @@ pub async fn revoke(
     .bind(reason)
     .fetch_optional(&mut *conn)
     .await?;
-    if let Some(row) = &row {
-        crate::approvals::cascade::on_authenticator_revoked(
-            conn,
-            ctx,
-            user_id,
-            crate::auth::strong::AuthenticatorRef::passkey(row.id),
-        )
-        .await?;
+    match row {
+        Some(row) => {
+            let outcome = crate::approvals::cascade::on_authenticator_revoked(
+                conn,
+                ctx,
+                user_id,
+                crate::auth::strong::AuthenticatorRef::passkey(row.id),
+            )
+            .await?;
+            Ok(Some((row, outcome)))
+        }
+        None => Ok(None),
     }
-    Ok(row)
 }
 
 /// Revoke every live (pending and active) passkey of every account, each

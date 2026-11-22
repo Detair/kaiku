@@ -582,6 +582,7 @@ pub async fn passkey_finish(
         PasskeyState::Active,
         None,
         RegistrationVia::Ticket,
+        crate::auth::added_by::AddedBy::Nothing,
     )
     .await?;
     mark_bound_tx(&mut tx, t.user_id).await?;

@@ -279,7 +279,8 @@ pub async fn key_device_session(
 ///
 /// State, the B.7 rule-2 cascade (its own sessions and the sessions it
 /// confirmed, challenges, grants), and the notice event
-/// (`authenticator_removed`, or `key_invalidated`, with `ended_sessions`). Returns
+/// (`authenticator_removed`, or `key_invalidated`, with `ended_sessions` and
+/// what was added or set through it, `added_by::Named`). Returns
 /// the revoked device and the event ids to deliver after commit.
 #[tracing::instrument(skip(conn, ctx))]
 pub async fn revoke_tx(
@@ -305,7 +306,7 @@ pub async fn revoke_tx(
         crate::approvals::cascade::on_authenticator_revoked(conn, ctx, row.user_id, a).await?;
     // `ended_sessions`: the device's own sessions and those it confirmed.
     let ended = outcome.ended_sessions.len();
-    let (event_type, details) = if reason == RevokeReason::KeyInvalidated {
+    let (event_type, mut details) = if reason == RevokeReason::KeyInvalidated {
         (
             EventType::KeyInvalidated,
             serde_json::json!({"ended_sessions": ended}),
@@ -320,6 +321,8 @@ pub async fn revoke_tx(
             }),
         )
     };
+    // What was added or set through it is named, never revoked.
+    outcome.named.add_to(&mut details);
     let mut ev = NewSecurityEvent::new(row.user_id, event_type, actor, details);
     ev.authenticator = Some(a);
     let event_id = record(conn, ev).await?;

@@ -238,18 +238,21 @@ pub async fn repudiate_tx(
                 .await?
                 .rows_affected();
                 if n > 0 {
-                    crate::approvals::cascade::on_authenticator_revoked(
+                    let outcome = crate::approvals::cascade::on_authenticator_revoked(
                         conn,
                         ctx,
                         ev.subject_id,
                         a,
                     )
                     .await?;
+                    let mut details = serde_json::json!({"type": "passkey", "by": "repudiated"});
+                    // What was added or set through it is named, never revoked.
+                    outcome.named.add_to(&mut details);
                     let mut removed = NewSecurityEvent::new(
                         ev.subject_id,
                         EventType::AuthenticatorRemoved,
                         Actor::User(ev.subject_id),
-                        serde_json::json!({"type": "passkey", "by": "repudiated"}),
+                        details,
                     );
                     removed.authenticator = Some(a);
                     events.push(record(conn, removed).await?);

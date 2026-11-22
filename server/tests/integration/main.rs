@@ -5,6 +5,7 @@ mod helpers;
 
 mod account_request_client;
 mod account_requests;
+mod added_through;
 mod admin_create_user;
 mod admin_diagnostics;
 mod admin_elevation;

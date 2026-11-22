@@ -583,6 +583,7 @@ pub async fn passkey_finish(
         PasskeyState::Pending,
         Some(row.ready_at),
         RegistrationVia::Request,
+        crate::auth::added_by::AddedBy::Nothing,
     )
     .await?;
     core::stage_authenticator_tx(&mut tx, row.id, AuthenticatorRef::passkey(pk.id)).await?;

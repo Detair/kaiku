@@ -29,6 +29,7 @@
 - `mfa_crypto.rs` — TOTP generation, verification, and QR code creation
 - `oidc.rs` — OpenID Connect provider configuration and callback handling
 - `error.rs` — AuthError and AuthResult types
+- `added_by.rs` — "added through": `AddedBy` (the parent a new key device or passkey records: an `own` set-up's issuer, the producer of a consumed `passkey.add` grant, else `none`; required in `NewPasskey` and written by the one key-device INSERT in `enrollments::finish_done_tx`) and `named_by_removal` (what a removal's notice names: still-active descendants, later ones of unknown origin, the recovery contact and OIDC identities set through its step-up). Naming only: nothing is revoked because of the link. Every new statement that creates an `approval_devices` or `passkeys` row must write `added_by_type` (pinned by `added_through::every_enrolled_authenticator_has_a_parent`).
 - `session_issue.rs` — `issue_session_tx`: every new session (account lock, session limit, absolute cap by client class); device-key sign-in lives in `crate::approvals::device_login`
 - `../cli/` + `../bin/kaiku_admin.rs` — `kaiku-admin` host CLI (enrol a key phone, remove devices, end sessions; audit rows with the system account as actor)
 

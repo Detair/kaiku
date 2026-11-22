@@ -525,7 +525,7 @@ fn is_desktop_client(headers: &HeaderMap) -> bool {
 }
 
 /// Flow-state TTL of a login or link flow.
-const OIDC_STATE_TTL_SECS: i64 = 600;
+pub const OIDC_STATE_TTL_SECS: i64 = 600;
 
 /// Begin an OIDC authorization flow and redirect to the provider.
 ///

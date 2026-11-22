@@ -32,6 +32,10 @@ use crate::auth::AuthResult;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CascadeOutcome {
     pub ended_sessions: Vec<Uuid>,
+    /// A revoked authenticator: what its removal notice names (what was
+    /// added or set through it; `added_by::named_by_removal`). Nothing of it
+    /// is revoked or changed.
+    pub named: crate::auth::added_by::Named,
 }
 
 /// The cascade of an ended factor generation (B.7 rule 2).
@@ -79,7 +83,10 @@ pub async fn on_generation_ended(
     };
     crate::auth::login_attempts::core::on_generation_ended(conn, user_id, used).await?;
     crate::auth::account_requests::core::on_generation_ended(conn, ctx, user_id, used).await?;
-    Ok(CascadeOutcome { ended_sessions })
+    Ok(CascadeOutcome {
+        ended_sessions,
+        named: crate::auth::added_by::Named::default(),
+    })
 }
 
 /// B.7 rule 2: the account's recovery contact changed or was removed; open
@@ -114,7 +121,9 @@ pub async fn on_sessions_ended(
 /// confirmed (`approved_by_id`) and every live session confirmed by an
 /// unknown key device of the account (`approved_by_type` set, id `NULL`:
 /// sessions from before the approver was recorded), whatever the reason of
-/// the revocation.
+/// the revocation. The outcome carries what the removal notice names
+/// (`named`): the still-active authenticators added through it and what its
+/// step-up set; none of them is revoked here.
 #[tracing::instrument(skip(conn, ctx))]
 pub async fn on_authenticator_revoked(
     conn: &mut PgConnection,
@@ -150,5 +159,10 @@ pub async fn on_authenticator_revoked(
         }
     }
     crate::auth::account_requests::core::on_authenticator_revoked(conn, ctx, user_id, a).await?;
-    Ok(CascadeOutcome { ended_sessions })
+    // Named in the removal notice only; their state does not change.
+    let named = crate::auth::added_by::named_by_removal(conn, user_id, a).await?;
+    Ok(CascadeOutcome {
+        ended_sessions,
+        named,
+    })
 }

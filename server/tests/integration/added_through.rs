@@ -1,0 +1,1292 @@
+//! Every key device and passkey records which of the account's own
+//! authenticators let it in; a removal names what was added (or set) through
+//! the removed one and revokes nothing because of it.
+//!
+//! Run with: `cargo test --test integration added_through`
+
+use std::time::Duration;
+
+use axum::http::Method;
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
+use vc_server::auth::passkeys::queries::PasskeyState;
+use vc_server::auth::strong::AuthenticatorRef;
+use vc_server::security_events::{record, Actor, EventType, NewSecurityEvent};
+
+use super::enrollment_issuers::{call, type_code_on};
+use super::enrollments::{claim_with, good, Phone};
+use super::helpers::approvals::{device_session, KeyDeviceFixture};
+use super::helpers::login::TEST_ORIGIN;
+use super::helpers::migrations::{apply_from, apply_until};
+use super::helpers::passkeys::{passkey_session, seed_passkey, SoftAuthenticator};
+use super::helpers::{
+    create_session_with_token, create_test_user, grant_step_up, make_admin, TestApp,
+};
+
+const ADDED_BY_MIGRATION: i64 = 20_261_127_000_100;
+
+// ============================================================================
+// Helpers
+// ============================================================================
+
+/// `(added_by_type, added_by_id)` of a key device or passkey row.
+async fn parent(pool: &PgPool, table: &str, id: Uuid) -> (Option<String>, Option<Uuid>) {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT added_by_type, added_by_id FROM {table} WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn state(pool: &PgPool, table: &str, id: Uuid) -> String {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT state FROM {table} WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn session_live(pool: &PgPool, sid: Uuid) -> bool {
+    sqlx::query_scalar("SELECT ended_at IS NULL FROM sessions WHERE id = $1")
+        .bind(sid)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// The details of the removal event (`authenticator_removed` or
+/// `key_invalidated`) recorded for authenticator `id`.
+async fn removal_details(pool: &PgPool, id: Uuid) -> Value {
+    let rows: Vec<Value> = sqlx::query_scalar(
+        "SELECT details FROM security_events
+          WHERE authenticator_id = $1
+            AND event_type IN ('authenticator_removed', 'key_invalidated')
+          ORDER BY created_at, id",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "one removal event for {id}: {rows:?}");
+    rows.into_iter().next().unwrap()
+}
+
+/// `[{type, id, label}]` for the expected names.
+fn names(items: &[(&str, Uuid, &str)]) -> Value {
+    Value::Array(
+        items
+            .iter()
+            .map(|(t, id, label)| json!({"type": t, "id": id, "label": label}))
+            .collect(),
+    )
+}
+
+/// "Add a phone" from `issuer`'s key-device session (grant, issue, claim,
+/// the issuer types the code). The new phone gets a device session of its
+/// own, so it can act as a key device too.
+async fn add_phone(app: &TestApp, issuer: &KeyDeviceFixture, label: &str) -> KeyDeviceFixture {
+    grant_step_up(
+        &app.pool,
+        issuer.session_id.unwrap(),
+        "enrollment.issue",
+        "",
+    )
+    .await;
+    let (s, issued) = call(
+        app,
+        Method::POST,
+        "/auth/enrollments",
+        &issuer.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    claim_and_answer(app, issuer, &issued, label).await
+}
+
+async fn claim_and_answer(
+    app: &TestApp,
+    issuer: &KeyDeviceFixture,
+    issued: &Value,
+    label: &str,
+) -> KeyDeviceFixture {
+    let phone = Phone::new();
+    let (s, claimed) = claim_with(
+        app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        label,
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(app, issuer, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    fixture_of(app, issuer.user_id, phone).await
+}
+
+/// The active key device of `phone`'s install, with a device session.
+async fn fixture_of(app: &TestApp, user: Uuid, phone: Phone) -> KeyDeviceFixture {
+    let row_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM approval_devices WHERE device_id = $1 AND state = 'active'",
+    )
+    .bind(phone.device_id)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    let (sid, token) = device_session(&app.pool, &app.config, user, row_id).await;
+    KeyDeviceFixture {
+        user_id: user,
+        device_id: phone.device_id,
+        row_id,
+        signing_key: phone.key,
+        session_id: Some(sid),
+        access_token: token,
+    }
+}
+
+/// An active passkey (a real credential, origin not recorded, as for a
+/// passkey from before the origin was recorded) and a full session signed
+/// in with it.
+async fn raw_passkey(app: &TestApp, user: Uuid, label: &str) -> (Uuid, Uuid, String) {
+    let (_, row) = seed_passkey(app, user, PasskeyState::Active).await;
+    sqlx::query(
+        "UPDATE passkeys SET label = $2, added_by_type = NULL, added_by_id = NULL WHERE id = $1",
+    )
+    .bind(row.id)
+    .bind(label)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let (sid, token) = passkey_session(&app.pool, &app.config, user, row.id).await;
+    (row.id, sid, token)
+}
+
+/// "Add a phone" from a full PC session signed in with a passkey: issued
+/// with the passkey's step-up and confirmed by the PC with the code.
+async fn add_phone_from_pc(app: &TestApp, user: Uuid, sid: Uuid, token: &str) -> KeyDeviceFixture {
+    grant_step_up(&app.pool, sid, "enrollment.issue", "").await;
+    let (s, issued) = call(app, Method::POST, "/auth/enrollments", token, json!({})).await;
+    assert_eq!(s, 201, "{issued}");
+    let phone = Phone::new();
+    let (s, claimed) = claim_with(
+        app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        "PC phone",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = call(
+        app,
+        Method::POST,
+        &format!("/auth/enrollments/{id}/confirm"),
+        token,
+        json!({"code": claimed["code"]}),
+    )
+    .await;
+    assert_eq!((s, b["state"].as_str()), (200, Some("done")), "{b}");
+    fixture_of(app, user, phone).await
+}
+
+/// Add a passkey from the full session `sid` with a `passkey.add` grant
+/// produced by that session's authenticator → the new passkey's id.
+async fn add_passkey(app: &TestApp, sid: Uuid, token: &str, label: &str) -> Uuid {
+    use super::passkeys_step_up::post;
+    grant_step_up(&app.pool, sid, "passkey.add", "").await;
+    let (s, start) = post(
+        app,
+        "/auth/passkeys/register/start",
+        Some(token),
+        json!({ "label": label }),
+    )
+    .await;
+    assert_eq!(s, 200, "{start}");
+    let cred = SoftAuthenticator::new().register(TEST_ORIGIN, &start["options"]);
+    let (s, b) = post(
+        app,
+        "/auth/passkeys/register/finish",
+        Some(token),
+        json!({"ceremony_id": start["ceremony_id"], "credential": cred}),
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+    b["id"].as_str().unwrap().parse().unwrap()
+}
+
+/// Remove key device `target` from `actor`'s session (full + grant).
+async fn remove_device(app: &TestApp, actor: &KeyDeviceFixture, target: Uuid) {
+    grant_step_up(
+        &app.pool,
+        actor.session_id.unwrap(),
+        "key_device.remove",
+        &target.to_string(),
+    )
+    .await;
+    let (s, b) = call(
+        app,
+        Method::DELETE,
+        &format!("/api/approval-devices/{target}"),
+        &actor.access_token,
+        json!({}),
+    )
+    .await;
+    assert!(s == 200 || s == 204, "{s} {b}");
+}
+
+/// An `authenticator_added` event for `a`, as an enrolment records it.
+async fn added_event(pool: &PgPool, user: Uuid, a: AuthenticatorRef) -> Uuid {
+    let mut conn = pool.acquire().await.unwrap();
+    let mut ev = NewSecurityEvent::new(
+        user,
+        EventType::AuthenticatorAdded,
+        Actor::User(user),
+        json!({"type": a.as_str()}),
+    );
+    ev.authenticator = Some(a);
+    record(&mut conn, ev).await.unwrap()
+}
+
+/// Mark a fixture row's origin as "none" (fixtures are inserted directly).
+async fn origin_none(pool: &PgPool, table: &str, id: Uuid) {
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET added_by_type = 'none', added_by_id = NULL WHERE id = $1"
+    )))
+    .bind(id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A key-device fixture whose origin is recorded as "none" (created like an
+/// account's first phone).
+async fn first_phone(app: &TestApp, user: Uuid) -> KeyDeviceFixture {
+    let d = KeyDeviceFixture::insert(&app.pool, &app.config, user, "active").await;
+    origin_none(&app.pool, "approval_devices", d.row_id).await;
+    d
+}
+
+// ============================================================================
+// Back-fill
+// ============================================================================
+
+#[sqlx::test(migrations = false)]
+async fn added_by_backfill_from_enrolments(pool: PgPool) {
+    apply_until(&pool, ADDED_BY_MIGRATION).await;
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, display_name, auth_method)
+         VALUES ('backfill_u', 'Backfill', 'local') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let device = |label: &'static str, via: &'static str, enrollment: Option<Uuid>| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO approval_devices
+                    (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
+                     enrolled_via, enrollment_id, activated_at)
+                 VALUES ($1, $2, $3, '\\x00', $4, 'per_use', $5, 'active', $6, $7, NOW())",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(Uuid::new_v4())
+            .bind(vec![0u8; 32])
+            .bind(label)
+            .bind(via)
+            .bind(enrollment)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let enrolment =
+        |variant: &'static str, kind: &'static str, dev: Option<Uuid>, pk: Option<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                let id = Uuid::new_v4();
+                let token = Uuid::new_v4().as_bytes().repeat(2);
+                sqlx::query(
+                "INSERT INTO enrollments (id, variant, subject_id, issuer_kind, issuer_session_id,
+                     issuer_device_id, issuer_passkey_id, setup_token_hash, nonce, claimant_check,
+                     state, created_at, expires_at, ended_at, done_at)
+                 VALUES ($1, $2, $3, $4, CASE WHEN $4 IN ('key_device', 'session')
+                         THEN gen_random_uuid() END, $5, $6, $7, $8, 'none', 'done', NOW(),
+                         NOW() + INTERVAL '10 minutes', NOW(), NOW())",
+            )
+            .bind(id)
+            .bind(variant)
+            .bind(user)
+            .bind(kind)
+            .bind(dev)
+            .bind(pk)
+            .bind(token)
+            .bind(vec![2u8; 32])
+            .execute(&pool)
+            .await
+            .unwrap();
+                id
+            }
+        };
+    let passkey = |label: &'static str, enrollment: Option<Uuid>| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::new_v4();
+            sqlx::query(
+                "INSERT INTO passkeys (id, user_id, credential_id, credential, label, state,
+                                       backup_eligible, backup_state, enrollment_id)
+                 VALUES ($1, $2, $3, '{}'::jsonb, $4, 'active', false, false, $5)",
+            )
+            .bind(id)
+            .bind(user)
+            .bind(id.as_bytes().to_vec())
+            .bind(label)
+            .bind(enrollment)
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+
+    let first = device("first", "admin", None).await;
+    let pc_key = passkey("pc", None).await;
+    // An own set-up issued by a phone, still stored.
+    let e_dev = enrolment("own", "key_device", Some(first), None).await;
+    let by_phone = device("by phone", "own", Some(e_dev)).await;
+    // An own set-up issued by a PC session (the passkey's step-up).
+    let e_pc = enrolment("own", "session", None, Some(pc_key)).await;
+    let by_pc = device("by pc", "own", Some(e_pc)).await;
+    // A browser passkey of an own set-up from a phone.
+    let e_link = enrolment("own", "key_device", Some(first), None).await;
+    let link_pk = passkey("link", Some(e_link)).await;
+    // Admin and CLI set-ups still stored: no parent.
+    let e_admin = enrolment("admin", "key_device", Some(first), None).await;
+    let admin_dev = device("admin", "admin", Some(e_admin)).await;
+    let e_cli = enrolment("cli", "cli", None, None).await;
+    let cli_dev = device("cli", "cli", Some(e_cli)).await;
+    // Set-up row gone (30-day cleanup): unknown.
+    let gone_dev = device("gone", "own", Some(Uuid::new_v4())).await;
+    let gone_pk = passkey("gone", None).await;
+    // Another account's set-up never names this account's parent.
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, display_name, auth_method)
+         VALUES ('backfill_o', 'Other', 'local') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let e_foreign = enrolment("own", "key_device", Some(first), None).await;
+    sqlx::query("UPDATE enrollments SET subject_id = $2 WHERE id = $1")
+        .bind(e_foreign)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let foreign = device("foreign", "own", Some(e_foreign)).await;
+
+    apply_from(&pool, ADDED_BY_MIGRATION).await;
+
+    let d = "approval_devices";
+    assert_eq!(
+        parent(&pool, d, by_phone).await,
+        (Some("key_device".into()), Some(first))
+    );
+    assert_eq!(
+        parent(&pool, d, by_pc).await,
+        (Some("passkey".into()), Some(pc_key))
+    );
+    assert_eq!(
+        parent(&pool, "passkeys", link_pk).await,
+        (Some("key_device".into()), Some(first))
+    );
+    assert_eq!(
+        parent(&pool, d, admin_dev).await,
+        (Some("none".into()), None)
+    );
+    assert_eq!(parent(&pool, d, cli_dev).await, (Some("none".into()), None));
+    assert_eq!(parent(&pool, d, gone_dev).await, (None, None));
+    assert_eq!(parent(&pool, d, first).await, (None, None));
+    assert_eq!(parent(&pool, "passkeys", gone_pk).await, (None, None));
+    assert_eq!(parent(&pool, "passkeys", pc_key).await, (None, None));
+    assert_eq!(parent(&pool, d, foreign).await, (None, None));
+}
+
+// ============================================================================
+// Recorded at creation
+// ============================================================================
+
+#[sqlx::test]
+async fn own_enrolment_records_parent(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let a = first_phone(&app, user).await;
+    // From a phone: the phone.
+    let b = add_phone(&app, &a, "Pixel 9").await;
+    assert_eq!(
+        parent(&pool, "approval_devices", b.row_id).await,
+        (Some("key_device".into()), Some(a.row_id))
+    );
+    // From a PC signed in with a passkey, confirmed by the PC: the passkey
+    // whose step-up issued it.
+    let (pk, sid, token) = raw_passkey(&app, user, "Laptop").await;
+    let c = add_phone_from_pc(&app, user, sid, &token).await;
+    assert_eq!(
+        parent(&pool, "approval_devices", c.row_id).await,
+        (Some("passkey".into()), Some(pk))
+    );
+}
+
+#[sqlx::test]
+async fn passkey_registered_with_device_grant_records_parent(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let a = first_phone(&app, user).await;
+    let pk = add_passkey(&app, a.session_id.unwrap(), &a.access_token, "Desk").await;
+    assert_eq!(
+        parent(&pool, "passkeys", pk).await,
+        (Some("key_device".into()), Some(a.row_id))
+    );
+    // And a passkey's step-up in its own session: that passkey.
+    let (sid, token) = passkey_session(&pool, &app.config, user, pk).await;
+    let pk2 = add_passkey(&app, sid, &token, "Desk 2").await;
+    assert_eq!(
+        parent(&pool, "passkeys", pk2).await,
+        (Some("passkey".into()), Some(pk))
+    );
+}
+
+/// Every way a key device or passkey comes to exist records where it came
+/// from. Two parts: every statement in the server that creates such a row
+/// writes `added_by_type`, and every way in, driven through its route or
+/// core function, leaves a non-NULL origin with the right parent.
+#[sqlx::test]
+async fn every_enrolled_authenticator_has_a_parent(pool: PgPool) {
+    // 1. Every INSERT into the two tables names the origin.
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut stack = vec![src];
+    let mut sites = 0;
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for table in ["approval_devices", "passkeys"] {
+                let needle = format!("INSERT INTO {table}");
+                let mut rest = text.as_str();
+                while let Some(at) = rest.find(&needle) {
+                    // The statement runs to the end of its string literal.
+                    let stmt = &rest[at..];
+                    let end = stmt[needle.len()..]
+                        .find('"')
+                        .map_or(stmt.len(), |e| e + needle.len());
+                    assert!(
+                        stmt[..end].contains("added_by_type"),
+                        "{} creates a {table} row without its origin: {}",
+                        path.display(),
+                        &stmt[..end]
+                    );
+                    sites += 1;
+                    rest = &rest[at + needle.len()..];
+                }
+            }
+        }
+    }
+    assert!(sites >= 2, "found {sites} creating statements");
+
+    // 2. Every way in.
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let ctx = vc_server::auth::ctx::AuthCtx::from(&app.state);
+    let (user, _) = create_test_user(&pool).await;
+    let a = first_phone(&app, user).await;
+    let fixtures: Vec<Uuid> = vec![a.row_id];
+    // own, from a phone (key device).
+    let own_phone = add_phone(&app, &a, "own phone").await;
+    // own, from a PC (key device, confirmed by the PC).
+    let (pc_pk, pc_sid, pc_token) = raw_passkey(&app, user, "PC").await;
+    origin_none(&pool, "passkeys", pc_pk).await;
+    let own_pc = add_phone_from_pc(&app, user, pc_sid, &pc_token).await;
+    // own, a browser passkey on a phone's setup link.
+    grant_step_up(&pool, a.session_id.unwrap(), "enrollment.issue", "").await;
+    let (_, issued) = call(
+        &app,
+        Method::POST,
+        "/auth/enrollments",
+        &a.access_token,
+        json!({}),
+    )
+    .await;
+    let link_pk = browser_passkey(&app, &a, &issued).await;
+    // A passkey added in a full session (step-up).
+    let stepup_pk = add_passkey(&app, a.session_id.unwrap(), &a.access_token, "step-up").await;
+    // Re-enrolment of the same install (own_phone's install, issued by a).
+    grant_step_up(&pool, a.session_id.unwrap(), "enrollment.issue", "").await;
+    let (_, issued) = call(
+        &app,
+        Method::POST,
+        "/auth/enrollments",
+        &a.access_token,
+        json!({}),
+    )
+    .await;
+    let again = Phone {
+        key: own_phone.signing_key.clone(),
+        device_id: own_phone.device_id,
+    };
+    let (s, claimed) = claim_with(
+        &app,
+        issued["setup_token"].as_str().unwrap(),
+        &again,
+        "again",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(&app, &a, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    let reenrolled = fixture_of(&app, user, again).await;
+    // The command line.
+    let cli_phone = {
+        use vc_server::approvals::context::ClaimantCheck;
+        use vc_server::approvals::enrollments::{
+            confirm_tx, issue_tx, Confirmer, EnrollmentVariant, IssueParams, Issuer,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let issued = issue_tx(
+            &mut tx,
+            &ctx,
+            IssueParams {
+                variant: EnrollmentVariant::Cli,
+                subject_id: user,
+                issuer: Issuer::Cli,
+                claimant: ClaimantCheck::None,
+                claimant_note: None,
+                lost_device_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let phone = Phone::new();
+        let (s, claimed) =
+            claim_with(&app, &issued.setup_token, &phone, "cli", good(), "per_use").await;
+        assert_eq!(s, 201, "{claimed}");
+        let mut tx = pool.begin().await.unwrap();
+        confirm_tx(
+            &mut tx,
+            &ctx,
+            issued.enrollment_id,
+            Confirmer::Cli,
+            claimed["code"].as_str().unwrap().as_bytes(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        fixture_of(&app, user, phone).await
+    };
+    // An administrator's set-up of a new account (active at once).
+    let (admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, admin).await;
+    let adev = first_phone(&app, admin).await;
+    let (newbie, _) = create_test_user(&pool).await;
+    super::helpers::make_new_account(&pool, newbie).await;
+    grant_step_up(
+        &pool,
+        adev.session_id.unwrap(),
+        "admin.enrollment.issue",
+        &newbie.to_string(),
+    )
+    .await;
+    let (s, issued) = call(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{newbie}/enrollments"),
+        &adev.access_token,
+        json!({"mode": "setup", "claimant_check": {"method": "in_person", "note": "at home"}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let admin_phone = claim_and_answer(&app, &adev, &issued, "admin set-up").await;
+    // An administrator's set-up of an existing account (pending, starts a
+    // request): a browser passkey this time.
+    let (existing, _) = create_test_user(&pool).await;
+    sqlx::query("UPDATE users SET first_activity_at = NOW() - INTERVAL '1 day' WHERE id = $1")
+        .bind(existing)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let _own_key = first_phone(&app, existing).await;
+    grant_step_up(
+        &pool,
+        adev.session_id.unwrap(),
+        "admin.enrollment.issue",
+        &existing.to_string(),
+    )
+    .await;
+    let (s, issued) = call(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{existing}/enrollments"),
+        &adev.access_token,
+        json!({"mode": "setup", "claimant_check": {"method": "in_person", "note": "at home"}}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let admin_pk = browser_passkey(&app, &adev, &issued).await;
+
+    let expect = [
+        (
+            "approval_devices",
+            own_phone.row_id,
+            Some("key_device"),
+            Some(a.row_id),
+        ),
+        (
+            "approval_devices",
+            own_pc.row_id,
+            Some("passkey"),
+            Some(pc_pk),
+        ),
+        ("passkeys", link_pk, Some("key_device"), Some(a.row_id)),
+        ("passkeys", stepup_pk, Some("key_device"), Some(a.row_id)),
+        (
+            "approval_devices",
+            reenrolled.row_id,
+            Some("key_device"),
+            Some(a.row_id),
+        ),
+        ("approval_devices", cli_phone.row_id, Some("none"), None),
+        ("approval_devices", admin_phone.row_id, Some("none"), None),
+        ("passkeys", admin_pk, Some("none"), None),
+    ];
+    for (table, id, kind, parent_id) in expect {
+        assert_eq!(
+            parent(&pool, table, id).await,
+            (kind.map(str::to_string), parent_id),
+            "{table} {id}"
+        );
+    }
+    // Nothing these ways created is left unknown.
+    let unknown: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM approval_devices WHERE added_by_type IS NULL AND NOT (id = ANY($1))
+         UNION ALL
+         SELECT id FROM passkeys WHERE added_by_type IS NULL AND NOT (id = ANY($1))",
+    )
+    .bind(&fixtures)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    // The other accounts' fixtures were marked "none"; fixture `a` too.
+    assert!(unknown.is_empty(), "unknown origin: {unknown:?}");
+}
+
+/// A browser registers a passkey on the setup link `issued`; `issuer` types
+/// the code → the passkey row id.
+async fn browser_passkey(app: &TestApp, issuer: &KeyDeviceFixture, issued: &Value) -> Uuid {
+    use super::enrollment_issuers::browser;
+    let token = issued["setup_token"].as_str().unwrap();
+    let (s, start, _) = browser(
+        app,
+        "/auth/enrollments/passkey/start",
+        None,
+        json!({"setup_token": token}),
+    )
+    .await;
+    assert_eq!(s, 200, "{start}");
+    let credential = SoftAuthenticator::new().register(TEST_ORIGIN, &start["options"]);
+    let (s, claimed, _) = browser(
+        app,
+        "/auth/enrollments/passkey/finish",
+        None,
+        json!({"setup_token": token, "ceremony_id": start["ceremony_id"],
+               "credential": credential, "label": "Browser"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = claimed["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(app, issuer, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    sqlx::query_scalar("SELECT id FROM passkeys WHERE enrollment_id = $1::uuid")
+        .bind(id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap()
+}
+
+// ============================================================================
+// Named on removal, never revoked
+// ============================================================================
+
+/// "Sign out and remove this phone": the phone it added stays, signed in,
+/// and the notice names it.
+#[sqlx::test]
+async fn self_removal_keeps_child(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let a = first_phone(&app, user).await;
+    let b = add_phone(&app, &a, "Pixel 9").await;
+    remove_device(&app, &a, a.row_id).await;
+    assert_eq!(state(&pool, "approval_devices", a.row_id).await, "revoked");
+    assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
+    assert!(session_live(&pool, b.session_id.unwrap()).await);
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", b.row_id, "Pixel 9")]),
+        "{d}"
+    );
+}
+
+/// The same install set up again: the old key's removal names what it had
+/// added, which stays.
+#[sqlx::test]
+async fn reenrolment_keeps_child(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    // `o` sets up `a`'s install again.
+    grant_step_up(&pool, o.session_id.unwrap(), "enrollment.issue", "").await;
+    let (_, issued) = call(
+        &app,
+        Method::POST,
+        "/auth/enrollments",
+        &o.access_token,
+        json!({}),
+    )
+    .await;
+    let again = Phone {
+        key: a.signing_key.clone(),
+        device_id: a.device_id,
+    };
+    let (s, claimed) = claim_with(
+        &app,
+        issued["setup_token"].as_str().unwrap(),
+        &again,
+        "Phone A",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, r) = type_code_on(&app, &o, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(state(&pool, "approval_devices", a.row_id).await, "revoked");
+    assert_eq!(state(&pool, "approval_devices", b.row_id).await, "active");
+    assert!(session_live(&pool, b.session_id.unwrap()).await);
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", b.row_id, "Phone B")]),
+        "{d}"
+    );
+}
+
+/// The whole tree below the removed one, each once, in creation order with
+/// type, id and label; a revoked one in between is walked through but not
+/// named.
+#[sqlx::test]
+async fn details_added_through_lists_labels(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    let c = add_phone(&app, &b, "Phone C").await;
+    let p = add_passkey(&app, c.session_id.unwrap(), &c.access_token, "Laptop C").await;
+    // B is removed first: its notice names C and the passkey.
+    remove_device(&app, &o, b.row_id).await;
+    let d = removal_details(&pool, b.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[
+            ("key_device", c.row_id, "Phone C"),
+            ("passkey", p, "Laptop C")
+        ]),
+        "{d}"
+    );
+    // A's removal: B is already revoked, what came through it is still
+    // named.
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[
+            ("key_device", c.row_id, "Phone C"),
+            ("passkey", p, "Laptop C")
+        ]),
+        "{d}"
+    );
+    assert_eq!(d["type"], "key_device");
+    assert_eq!(d["by"], "self");
+    assert!(d["ended_sessions"].is_number(), "{d}");
+    // Nothing was revoked with them.
+    assert_eq!(state(&pool, "approval_devices", c.row_id).await, "active");
+    assert_eq!(state(&pool, "passkeys", p).await, "active");
+    assert!(session_live(&pool, c.session_id.unwrap()).await);
+}
+
+/// A → B → C → D: removing A names B, C and D, each once; wrong data with a
+/// cycle (A recorded as added through D) does not loop.
+#[sqlx::test]
+async fn chain_is_followed_once_even_with_a_cycle(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "A").await;
+    let b = add_phone(&app, &a, "B").await;
+    let c = add_phone(&app, &b, "C").await;
+    let dd = add_phone(&app, &c, "D").await;
+    sqlx::query(
+        "UPDATE approval_devices SET added_by_type = 'key_device', added_by_id = $2 WHERE id = $1",
+    )
+    .bind(a.row_id)
+    .bind(dd.row_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let removal = tokio::time::timeout(Duration::from_secs(20), remove_device(&app, &o, a.row_id));
+    removal.await.expect("the removal finishes");
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[
+            ("key_device", b.row_id, "B"),
+            ("key_device", c.row_id, "C"),
+            ("key_device", dd.row_id, "D"),
+        ]),
+        "{d}"
+    );
+    // Nothing to name: the key is absent (not an empty list).
+    let e = add_phone(&app, &o, "E").await;
+    remove_device(&app, &o, e.row_id).await;
+    let d = removal_details(&pool, e.row_id).await;
+    assert!(d.get("added_through").is_none(), "{d}");
+    assert!(d.get("maybe_added_through").is_none(), "{d}");
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Path {
+    OwnerDevice,
+    KeyInvalidated,
+    RepudiatedDevice,
+    AdminDevice,
+    Cli,
+    Reenrolment,
+    OwnerPasskey,
+    AdminPasskey,
+    RepudiatedPasskey,
+}
+
+/// Every way a key device or passkey is removed names what was added
+/// through it; the children stay active and signed in.
+#[sqlx::test]
+async fn every_removal_path_names_the_children(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, admin).await;
+    let (admin_sid, admin_token) = create_session_with_token(&pool, &app.config, admin).await;
+    for path in [
+        Path::OwnerDevice,
+        Path::KeyInvalidated,
+        Path::RepudiatedDevice,
+        Path::AdminDevice,
+        Path::Cli,
+        Path::Reenrolment,
+        Path::OwnerPasskey,
+        Path::AdminPasskey,
+        Path::RepudiatedPasskey,
+    ] {
+        let (user, name) = create_test_user(&pool).await;
+        // The oldest phone acts for the owner (older than every event).
+        let o = first_phone(&app, user).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        // The parent: a phone added through `o`, or a passkey (PC).
+        let (removed, removed_table, child) = match path {
+            Path::OwnerPasskey | Path::AdminPasskey | Path::RepudiatedPasskey => {
+                let (pk, sid, token) = raw_passkey(&app, user, "Parent PC").await;
+                origin_none(&pool, "passkeys", pk).await;
+                let child = add_phone_from_pc(&app, user, sid, &token).await;
+                (AuthenticatorRef::passkey(pk), "passkeys", child)
+            }
+            _ => {
+                let p = add_phone(&app, &o, "Parent").await;
+                let child = add_phone(&app, &p, "PC phone").await;
+                // The parent's own session, for the paths that act from it.
+                (
+                    AuthenticatorRef::key_device(p.row_id),
+                    "approval_devices",
+                    {
+                        if matches!(path, Path::KeyInvalidated) {
+                            // Invalidated from the parent's own session.
+                            let (s, b) = call(
+                                &app,
+                                Method::POST,
+                                &format!("/api/approval-devices/{}/invalidated", p.row_id),
+                                &p.access_token,
+                                json!({}),
+                            )
+                            .await;
+                            assert_eq!(s, 200, "{b}");
+                        } else if matches!(path, Path::Reenrolment) {
+                            grant_step_up(&pool, o.session_id.unwrap(), "enrollment.issue", "")
+                                .await;
+                            let (_, issued) = call(
+                                &app,
+                                Method::POST,
+                                "/auth/enrollments",
+                                &o.access_token,
+                                json!({}),
+                            )
+                            .await;
+                            let again = Phone {
+                                key: p.signing_key.clone(),
+                                device_id: p.device_id,
+                            };
+                            let (s, claimed) = claim_with(
+                                &app,
+                                issued["setup_token"].as_str().unwrap(),
+                                &again,
+                                "Parent",
+                                good(),
+                                "per_use",
+                            )
+                            .await;
+                            assert_eq!(s, 201, "{claimed}");
+                            let id = issued["enrollment_id"].as_str().unwrap();
+                            let (s, r) =
+                                type_code_on(&app, &o, id, claimed["code"].as_str().unwrap()).await;
+                            assert_eq!(s, 200, "{r}");
+                        }
+                        child
+                    },
+                )
+            }
+        };
+        let child_table = "approval_devices";
+        match path {
+            Path::KeyInvalidated | Path::Reenrolment => {}
+            Path::OwnerDevice => remove_device(&app, &o, removed.id).await,
+            Path::AdminDevice | Path::AdminPasskey => {
+                grant_step_up(
+                    &pool,
+                    admin_sid,
+                    "admin.authenticator.remove",
+                    &removed.id.to_string(),
+                )
+                .await;
+                let (s, b) = call(
+                    &app,
+                    Method::POST,
+                    &format!(
+                        "/api/admin/users/{user}/authenticators/{}/remove",
+                        removed.id
+                    ),
+                    &admin_token,
+                    json!({}),
+                )
+                .await;
+                assert_eq!(s, 204, "{path:?} {b}");
+            }
+            Path::Cli => {
+                let args: Vec<String> =
+                    ["devices", "remove", name.as_str(), &removed.id.to_string()]
+                        .iter()
+                        .map(|s| (*s).to_string())
+                        .collect();
+                let cmd = vc_server::cli::Command::parse(&args).unwrap();
+                let ctx = vc_server::cli::CliCtx {
+                    db: app.pool.clone(),
+                    redis: app.state.redis.clone(),
+                    config: (*app.config).clone(),
+                };
+                vc_server::cli::run(&ctx, cmd, &mut CliOut::default())
+                    .await
+                    .unwrap();
+            }
+            Path::RepudiatedDevice | Path::RepudiatedPasskey => {
+                let ev = added_event(&pool, user, removed).await;
+                grant_step_up(
+                    &pool,
+                    o.session_id.unwrap(),
+                    "event.repudiate",
+                    &ev.to_string(),
+                )
+                .await;
+                let (s, b) = call(
+                    &app,
+                    Method::POST,
+                    &format!("/api/me/security-events/{ev}/repudiate"),
+                    &o.access_token,
+                    json!({}),
+                )
+                .await;
+                assert_eq!(s, 200, "{path:?} {b}");
+            }
+            Path::OwnerPasskey => {
+                grant_step_up(
+                    &pool,
+                    o.session_id.unwrap(),
+                    "passkey.remove",
+                    &removed.id.to_string(),
+                )
+                .await;
+                let (s, b) = call(
+                    &app,
+                    Method::DELETE,
+                    &format!("/auth/passkeys/{}", removed.id),
+                    &o.access_token,
+                    json!({}),
+                )
+                .await;
+                assert_eq!(s, 200, "{path:?} {b}");
+            }
+        }
+        assert_eq!(
+            state(&pool, removed_table, removed.id).await,
+            "revoked",
+            "{path:?}"
+        );
+        let d = removal_details(&pool, removed.id).await;
+        assert_eq!(
+            d["added_through"],
+            names(&[("key_device", child.row_id, "PC phone")]),
+            "{path:?} {d}"
+        );
+        // Named only: the child is untouched.
+        assert_eq!(
+            state(&pool, child_table, child.row_id).await,
+            "active",
+            "{path:?}"
+        );
+        assert!(
+            session_live(&pool, child.session_id.unwrap()).await,
+            "{path:?}"
+        );
+    }
+}
+
+#[derive(Default)]
+struct CliOut(Vec<String>);
+
+impl vc_server::cli::CliIo for CliOut {
+    fn print(&mut self, s: &str) {
+        self.0.push(s.to_string());
+    }
+
+    async fn read_line(&mut self, _prompt: &str) -> std::io::Result<String> {
+        Err(std::io::ErrorKind::UnexpectedEof.into())
+    }
+}
+
+/// An authenticator whose origin is not known and that came after the
+/// removed one may have been added through it: it is named apart, and the
+/// notice never claims that nothing was added.
+#[sqlx::test]
+async fn unknown_origin_is_named_as_maybe(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    // Older and unknown: could not have come through `a`.
+    let older = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let a = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    // Later and unknown (from before the origin was recorded).
+    let later = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    let later_pk = raw_passkey(&app, user, "Old laptop").await.0;
+    // Later and known to have no parent.
+    let none = first_phone(&app, user).await;
+    // Known child.
+    let b = add_phone(&app, &a, "Pixel 9").await;
+    remove_device(&app, &older, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["added_through"],
+        names(&[("key_device", b.row_id, "Pixel 9")]),
+        "{d}"
+    );
+    assert_eq!(
+        d["maybe_added_through"],
+        names(&[
+            ("key_device", later.row_id, "Pixel 8"),
+            ("passkey", later_pk, "Old laptop"),
+        ]),
+        "{d}"
+    );
+    let _ = none;
+    // Nothing revoked.
+    assert_eq!(
+        state(&pool, "approval_devices", later.row_id).await,
+        "active"
+    );
+    assert_eq!(state(&pool, "passkeys", later_pk).await, "active");
+}
+
+/// The recovery contact set through the removed phone's step-up is named
+/// while it is still the contact; so is a sign-in identity whose link the
+/// phone's step-up started.
+#[sqlx::test]
+async fn removal_names_contact_and_identity_set_through_it(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let (contact, contact_name) = create_test_user(&pool).await;
+    name_contact(&app, &a, contact).await;
+    // An identity link started with `a`'s step-up (the event the authorize
+    // route records), completed by the provider's callback.
+    {
+        let mut conn = pool.acquire().await.unwrap();
+        let mut ev = NewSecurityEvent::new(
+            user,
+            EventType::StepUpAction,
+            Actor::User(user),
+            json!({"action": "identity.link", "target_label": "github"}),
+        );
+        ev.session_id = a.session_id;
+        ev.authenticator = Some(AuthenticatorRef::key_device(a.row_id));
+        record(&mut conn, ev).await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let identity: Uuid = sqlx::query_scalar(
+        "INSERT INTO user_identities (user_id, provider_slug, subject) VALUES ($1, 'github', 's1')
+         RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // An identity linked long before any step-up of `a`: not named.
+    sqlx::query(
+        "INSERT INTO user_identities (user_id, provider_slug, subject, created_at)
+         VALUES ($1, 'gitlab', 's2', NOW() - INTERVAL '1 day')",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert_eq!(
+        d["recovery_contact_set_through"],
+        json!({"user_id": contact, "username": contact_name}),
+        "{d}"
+    );
+    assert_eq!(
+        d["identities_linked_through"],
+        json!([{"id": identity, "provider": "github"}]),
+        "{d}"
+    );
+    // Nothing changed: the contact and the identity stay.
+    let still: Option<Uuid> =
+        sqlx::query_scalar("SELECT recovery_contact_id FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(still, Some(contact));
+
+    // A contact set later through another authenticator is not named.
+    let b = add_phone(&app, &o, "Phone B").await;
+    let (other_contact, _) = create_test_user(&pool).await;
+    name_contact(&app, &o, other_contact).await;
+    remove_device(&app, &o, b.row_id).await;
+    let d = removal_details(&pool, b.row_id).await;
+    assert!(d.get("recovery_contact_set_through").is_none(), "{d}");
+    assert!(d.get("identities_linked_through").is_none(), "{d}");
+}
+
+/// Name `contact` from `dev`'s session (grant + PUT).
+async fn name_contact(app: &TestApp, dev: &KeyDeviceFixture, contact: Uuid) {
+    super::helpers::login::device_grant(
+        app,
+        dev,
+        vc_server::auth::step_up::StepUpAction::RecoveryContactSet,
+        &contact.to_string(),
+    )
+    .await;
+    let (s, b) = call(
+        app,
+        Method::PUT,
+        "/api/me/recovery-contact",
+        &dev.access_token,
+        json!({"user_id": contact}),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+}
+
+/// The security log keeps every field of a removal event and adds the
+/// named children in `details`.
+#[sqlx::test]
+async fn event_list_keeps_its_fields(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let b = add_phone(&app, &a, "Phone B").await;
+    remove_device(&app, &o, a.row_id).await;
+    let (s, list) = call(
+        &app,
+        Method::GET,
+        "/api/me/security-events",
+        &b.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{list}");
+    let ev = list["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|e| {
+            e["event_type"] == "authenticator_removed"
+                && e["authenticator"]["id"] == a.row_id.to_string()
+        })
+        .expect("the removal listed")
+        .clone();
+    for field in [
+        "id",
+        "event_type",
+        "severity",
+        "created_at",
+        "subject_id",
+        "actor",
+        "authenticator",
+        "details",
+        "actions",
+    ] {
+        assert!(ev.get(field).is_some(), "{field} in {ev}");
+    }
+    assert_eq!(ev["severity"], "high");
+    assert_eq!(ev["details"]["type"], "key_device");
+    assert_eq!(ev["details"]["by"], "self");
+    assert!(ev["details"]["ended_sessions"].is_number(), "{ev}");
+    assert_eq!(
+        ev["details"]["added_through"],
+        names(&[("key_device", b.row_id, "Phone B")])
+    );
+}
