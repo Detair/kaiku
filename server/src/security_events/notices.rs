@@ -664,6 +664,22 @@ pub async fn notices_by_message(
     }
     // Each authenticator's label is read once per call.
     let mut labels: HashMap<(Option<String>, Option<Uuid>), Option<String>> = HashMap::new();
+    // A copy of another member's event shows nothing its reader could not
+    // see before (`added_by::strip_for_copy`).
+    let copy_reader = if rows.iter().any(|r| r.subject_id != reader) {
+        let admin: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM system_admins WHERE user_id = $1)")
+                .bind(reader)
+                .fetch_one(&mut *conn)
+                .await?;
+        if admin {
+            crate::auth::added_by::CopyReader::Admin
+        } else {
+            crate::auth::added_by::CopyReader::Other
+        }
+    } else {
+        crate::auth::added_by::CopyReader::Other
+    };
     let mut out = HashMap::with_capacity(rows.len());
     for r in rows {
         let own = r.subject_id == reader;
@@ -679,7 +695,11 @@ pub async fn notices_by_message(
                 labels.insert(key, l.clone());
                 l
             };
-            wire.push(ev.to_wire(own, label));
+            let mut w = ev.to_wire(own, label);
+            if !own {
+                crate::auth::added_by::strip_for_copy(&mut w.details, copy_reader);
+            }
+            wire.push(w);
         }
         out.insert(
             r.message_id,

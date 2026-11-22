@@ -1001,30 +1001,28 @@ pub async fn complete_locked_tx(
     .bind(row.id)
     .execute(&mut *conn)
     .await?;
-    // Devices named lost are revoked.
-    for d in &row.lost_device_ids {
-        let still: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM approval_devices WHERE id = $1 AND user_id = $2
-                               AND state = 'active')",
-        )
-        .bind(d)
-        .bind(row.user_id)
-        .fetch_one(&mut *conn)
-        .await?;
-        if still {
-            let (_, ev) = crate::approvals::devices::revoke_tx(
-                conn,
-                ctx,
-                *d,
-                crate::approvals::devices::RevokeReason::Request,
-                Actor::System,
-            )
-            .await
-            .map_err(approval_to_auth)?;
-            out.event_ids.extend(ev);
-            out.revoked_devices.push(*d);
-        }
-    }
+    // Devices named lost are revoked, all of them before any notice is
+    // written (no notice names another device this completion removes).
+    let still: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM approval_devices
+          WHERE id = ANY($1) AND user_id = $2 AND state = 'active'
+          ORDER BY array_position($1, id)",
+    )
+    .bind(&row.lost_device_ids)
+    .bind(row.user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let (revoked, ev) = crate::approvals::devices::revoke_many_tx(
+        conn,
+        ctx,
+        &still,
+        crate::approvals::devices::RevokeReason::Request,
+        Actor::System,
+    )
+    .await
+    .map_err(approval_to_auth)?;
+    out.event_ids.extend(ev);
+    out.revoked_devices.extend(revoked);
     // The bootstrap entitlement.
     if row.purpose == "bootstrap" || activated {
         on_strong_activated(conn, ctx, row.user_id, Some(row.id)).await?;

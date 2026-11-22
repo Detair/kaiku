@@ -182,13 +182,56 @@ impl Named {
     }
 }
 
+/// Who reads a copy of another member's removal event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyReader {
+    /// A system administrator: sees the member's authenticators (with
+    /// labels and creation times), recovery contact and security log
+    /// (factor changes with the authenticator of their step-up) through the
+    /// admin routes, but not the member's linked sign-in identities.
+    Admin,
+    /// Anyone else (the recovery contact): none of these details.
+    Other,
+}
+
+/// The detail fields a removal adds (`Named::add_to`).
+const NAMED_KEYS: [&str; 7] = [
+    "added_through",
+    "maybe_added_through",
+    "recovery_contact_set_through",
+    "password_set_through",
+    "totp_set_through",
+    "recovery_codes_set_through",
+    "maybe_identities_linked_through",
+];
+
+/// Strip from a copy what its reader could not see before: an
+/// administrator's copy loses the linked identities, any other reader's copy
+/// every named detail.
+pub fn strip_for_copy(details: &mut Value, reader: CopyReader) {
+    let Some(map) = details.as_object_mut() else {
+        return;
+    };
+    match reader {
+        CopyReader::Admin => {
+            map.remove("maybe_identities_linked_through");
+        }
+        CopyReader::Other => {
+            for key in NAMED_KEYS {
+                map.remove(key);
+            }
+        }
+    }
+}
+
 fn json<T: Serialize>(v: &T) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
-/// How long after its step-up an identity link can complete (the OIDC flow
-/// state lives this long).
-const LINK_WINDOW_SECS: i64 = crate::auth::login::OIDC_STATE_TTL_SECS;
+/// How long after its step-up an identity link may complete: the OIDC flow
+/// state lives [`crate::auth::login::OIDC_STATE_TTL_SECS`] from after the
+/// step-up's commit and the provider exchange follows, so twice that.
+const LINK_WINDOW_SECS: i64 = 2 * crate::auth::login::OIDC_STATE_TTL_SECS;
 
 /// One node of the tree a removal walks.
 #[derive(sqlx::FromRow)]
