@@ -446,13 +446,10 @@ pub async fn named_by_removal(
     // transaction as the contact, so its event time equals `named_at`.
     // The label of an authenticator of the tree (every step-up matched below
     // was produced by one of them).
-    let set_by = |kind: String, id: Uuid| -> SetBy {
-        let label = nodes
-            .iter()
-            .find(|n| n.kind == kind && n.id == id)
-            .map_or_else(String::new, |n| n.label.clone());
-        SetBy { kind, id, label }
-    };
+    let labels: Vec<(String, Uuid, String)> = nodes
+        .iter()
+        .map(|n| (n.kind.clone(), n.id, n.label.clone()))
+        .collect();
     let recovery_contact_set_through: Option<NamedContact> =
         sqlx::query_as::<_, (Uuid, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
             "SELECT c.id, c.username, e.authenticator_type, e.authenticator_id
@@ -475,7 +472,7 @@ pub async fn named_by_removal(
         .map(|(user_id, username, kind, id)| NamedContact {
             user_id,
             username,
-            by: set_by(kind, id),
+            by: set_by(&labels, kind, id),
         });
     // The factors: each change records its own event with the authenticator
     // whose step-up authorised it (same transaction). Named while that is
@@ -497,7 +494,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
-        &set_by,
+        &labels,
     )
     .await?;
     let totp_set_through = named_factor(
@@ -516,7 +513,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
-        &set_by,
+        &labels,
     )
     .await?;
     let recovery_codes_set_through = named_factor(
@@ -534,7 +531,7 @@ pub async fn named_by_removal(
         user_id,
         &devices,
         &passkeys,
-        &set_by,
+        &labels,
     )
     .await?;
     // An identity link is a step-up (recorded with its provider) and, later,
@@ -572,7 +569,7 @@ pub async fn named_by_removal(
         .map(|(id, provider, kind, by)| NamedIdentity {
             id,
             provider,
-            by: set_by(kind, by),
+            by: set_by(&labels, kind, by),
         })
         .collect();
     // Where the removed one itself came from (a set-up of the same install
@@ -618,7 +615,7 @@ async fn named_factor(
     user_id: Uuid,
     devices: &[Uuid],
     passkeys: &[Uuid],
-    set_by: &impl Fn(String, Uuid) -> SetBy,
+    labels: &[(String, Uuid, String)],
 ) -> sqlx::Result<Option<NamedFactor>> {
     let row: Option<(DateTime<Utc>, String, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(user_id)
@@ -628,8 +625,17 @@ async fn named_factor(
         .await?;
     Ok(row.map(|(set_at, kind, id)| NamedFactor {
         set_at,
-        by: set_by(kind, id),
+        by: set_by(labels, kind, id),
     }))
+}
+
+/// `by` for an authenticator of the tree, with its label from `labels`.
+fn set_by(labels: &[(String, Uuid, String)], kind: String, id: Uuid) -> SetBy {
+    let label = labels
+        .iter()
+        .find(|(k, i, _)| *k == kind && *i == id)
+        .map_or_else(String::new, |(_, _, l)| l.clone());
+    SetBy { kind, id, label }
 }
 
 #[cfg(test)]
