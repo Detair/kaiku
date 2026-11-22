@@ -85,6 +85,30 @@ pub struct NamedAuthenticator {
     pub id: Uuid,
     pub label: String,
     pub created_at: DateTime<Utc>,
+    /// Its direct parent, when that is not the removed authenticator itself
+    /// (an earlier key the removed one replaced, or one in between).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
+    pub through: Option<Through>,
+}
+
+/// The direct parent of a named entry: `{type, id, label}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Through {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: Uuid,
+    pub label: String,
+}
+
+/// An earlier key the removed key device replaced (the same install set up
+/// again): `{id, label, created_at, revoked_at}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReplacedKey {
+    pub id: Uuid,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub revoked_at: Option<DateTime<Utc>>,
 }
 
 /// A factor (password, TOTP secret, recovery codes) set through an
@@ -138,6 +162,9 @@ pub struct Named {
     /// Still-active authenticators added through the removed one, directly
     /// or through others below it (also through ones already revoked).
     pub added_through: Vec<NamedAuthenticator>,
+    /// The earlier keys the removed key device replaced: what was added or
+    /// set through them is named too.
+    pub replaced_keys: Vec<ReplacedKey>,
     /// Still-active authenticators whose origin is not known and that were
     /// created after the removed one: they may have been added through it.
     pub maybe_added_through: Vec<NamedAuthenticator>,
@@ -165,6 +192,9 @@ impl Named {
         let Some(map) = details.as_object_mut() else {
             return;
         };
+        if !self.replaced_keys.is_empty() {
+            map.insert("replaced_keys".into(), json(&self.replaced_keys));
+        }
         if !self.added_through.is_empty() {
             map.insert("added_through".into(), json(&self.added_through));
         }
@@ -218,8 +248,9 @@ pub enum CopyReader {
 }
 
 /// The detail fields a removal adds (`Named::add_to`).
-const NAMED_KEYS: [&str; 8] = [
+const NAMED_KEYS: [&str; 9] = [
     "added_through",
+    "replaced_keys",
     "maybe_added_through",
     "removed_was_added_through",
     "recovery_contact_set_through",
@@ -264,7 +295,11 @@ struct Node {
     label: String,
     state: String,
     created_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
     start: bool,
+    parent_type: Option<String>,
+    parent_id: Option<Uuid>,
+    parent_label: Option<String>,
 }
 
 /// What the removal of `a` (an authenticator of `user_id`) names. Reads
@@ -287,11 +322,12 @@ pub async fn named_by_removal(
     // cannot loop. Revoked rows are walked through but not named.
     let nodes: Vec<Node> = sqlx::query_as(
         "WITH RECURSIVE authenticators AS (
-             SELECT 'key_device'::text AS kind, id, label, state, created_at,
+             SELECT 'key_device'::text AS kind, id, label, state, created_at, revoked_at,
                     added_by_type, added_by_id
                FROM approval_devices WHERE user_id = $1
              UNION ALL
-             SELECT 'passkey'::text, id, label, state, created_at, added_by_type, added_by_id
+             SELECT 'passkey'::text, id, label, state, created_at, revoked_at,
+                    added_by_type, added_by_id
                FROM passkeys WHERE user_id = $1
          ), start(kind, id) AS (
              SELECT $2::text, $3::uuid
@@ -308,10 +344,12 @@ pub async fn named_by_removal(
                FROM tree t
                JOIN authenticators c ON c.added_by_type = t.kind AND c.added_by_id = t.id
          )
-         SELECT c.kind, c.id, c.label, c.state, c.created_at,
-                EXISTS (SELECT 1 FROM start s WHERE s.kind = c.kind AND s.id = c.id) AS start
+         SELECT c.kind, c.id, c.label, c.state, c.created_at, c.revoked_at,
+                EXISTS (SELECT 1 FROM start s WHERE s.kind = c.kind AND s.id = c.id) AS start,
+                p.kind AS parent_type, p.id AS parent_id, p.label AS parent_label
            FROM tree t
            JOIN authenticators c ON c.kind = t.kind AND c.id = t.id
+           LEFT JOIN authenticators p ON p.kind = c.added_by_type AND p.id = c.added_by_id
           ORDER BY c.created_at, c.id",
     )
     .bind(user_id)
@@ -327,6 +365,30 @@ pub async fn named_by_removal(
             id: n.id,
             label: n.label.clone(),
             created_at: n.created_at,
+            // The direct parent, unless it is the removed one itself.
+            through: match (&n.parent_type, n.parent_id, &n.parent_label) {
+                (Some(kind), Some(id), Some(label))
+                    if !(kind.as_str() == a.as_str() && id == a.id) =>
+                {
+                    Some(Through {
+                        kind: kind.clone(),
+                        id,
+                        label: label.clone(),
+                    })
+                }
+                _ => None,
+            },
+        })
+        .collect();
+    // The earlier keys of the replacement chain (start rows other than `a`).
+    let replaced_keys: Vec<ReplacedKey> = nodes
+        .iter()
+        .filter(|n| n.start && !(n.kind == a.as_str() && n.id == a.id))
+        .map(|n| ReplacedKey {
+            id: n.id,
+            label: n.label.clone(),
+            created_at: n.created_at,
+            revoked_at: n.revoked_at,
         })
         .collect();
     let ids_of = |kind: &str| -> Vec<Uuid> {
@@ -500,6 +562,7 @@ pub async fn named_by_removal(
     .await?;
     Ok(Named {
         added_through,
+        replaced_keys,
         maybe_added_through,
         removed_was_added_through,
         recovery_contact_set_through,
@@ -529,4 +592,88 @@ async fn named_factor(
         set_at,
         by: SetBy { kind, id },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `Named` with every field filled (a new field must be added here,
+    /// or this does not compile).
+    fn full() -> Named {
+        let at = Utc::now();
+        let entry = NamedAuthenticator {
+            kind: "key_device".into(),
+            id: Uuid::new_v4(),
+            label: "Phone".into(),
+            created_at: at,
+            through: Some(Through {
+                kind: "key_device".into(),
+                id: Uuid::new_v4(),
+                label: "Old".into(),
+            }),
+        };
+        let factor = NamedFactor {
+            set_at: at,
+            by: SetBy {
+                kind: "key_device".into(),
+                id: Uuid::new_v4(),
+            },
+        };
+        Named {
+            added_through: vec![entry.clone()],
+            replaced_keys: vec![ReplacedKey {
+                id: Uuid::new_v4(),
+                label: "Old".into(),
+                created_at: at,
+                revoked_at: Some(at),
+            }],
+            maybe_added_through: vec![entry],
+            removed_was_added_through: Some(NamedParent {
+                kind: "passkey".into(),
+                id: Uuid::new_v4(),
+                label: "Laptop".into(),
+                created_at: at,
+                active: true,
+            }),
+            recovery_contact_set_through: Some(NamedContact {
+                user_id: Uuid::new_v4(),
+                username: "anna".into(),
+            }),
+            password_set_through: Some(factor.clone()),
+            totp_set_through: Some(factor.clone()),
+            recovery_codes_set_through: Some(factor),
+            maybe_identities_linked_through: vec![NamedIdentity {
+                id: Uuid::new_v4(),
+                provider: "github".into(),
+            }],
+        }
+    }
+
+    /// Whatever `add_to` writes, a notice copy keeps none of it, and the
+    /// elevated admin log keeps all of it but the linked identities.
+    /// Computed from what `add_to` wrote, not from a list.
+    #[test]
+    fn copies_strip_everything_add_to_writes() {
+        let mut written = serde_json::json!({});
+        full().add_to(&mut written);
+        let keys: Vec<String> = written.as_object().unwrap().keys().cloned().collect();
+        assert!(keys.len() >= 9, "{keys:?}");
+
+        let mut copy = written.clone();
+        strip_for_copy(&mut copy, CopyReader::Copy);
+        assert_eq!(copy, serde_json::json!({}), "left in a notice copy");
+
+        let mut log = written.clone();
+        strip_for_copy(&mut log, CopyReader::ElevatedAdmin);
+        let left: Vec<String> = log.as_object().unwrap().keys().cloned().collect();
+        let mut want: Vec<String> = keys
+            .into_iter()
+            .filter(|k| k != "maybe_identities_linked_through")
+            .collect();
+        want.sort();
+        let mut left = left;
+        left.sort();
+        assert_eq!(left, want);
+    }
 }

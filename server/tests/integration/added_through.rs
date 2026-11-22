@@ -62,6 +62,21 @@ async fn session_live(pool: &PgPool, sid: Uuid) -> bool {
 /// The details of the removal event (`authenticator_removed` or
 /// `key_invalidated`) recorded for authenticator `id`.
 async fn removal_details(pool: &PgPool, id: Uuid) -> Value {
+    // `through` (an entry's parent when it is not the removed one) is
+    // checked by the tests that look at it (`removal_details_full`).
+    let mut d = removal_details_full(pool, id).await;
+    if let Some(items) = d.get_mut("added_through").and_then(Value::as_array_mut) {
+        for i in items {
+            if let Some(o) = i.as_object_mut() {
+                o.remove("through");
+            }
+        }
+    }
+    d
+}
+
+/// [`removal_details`] with each entry's `through` kept.
+async fn removal_details_full(pool: &PgPool, id: Uuid) -> Value {
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT details FROM security_events
           WHERE authenticator_id = $1
@@ -493,6 +508,37 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     )
     .await;
     let later = raw_key(other_install, "active", "own", "2026-10-03T10:00:00Z", None).await;
+    // Same time, but: another revoke reason; another account; another
+    // install. None is a replacement.
+    const T: &str = "2026-10-05T10:00:00Z";
+    let at_t = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE approval_devices SET created_at = $2::timestamptz WHERE id = $1")
+                .bind(id)
+                .bind(T)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let i3 = Uuid::new_v4();
+    let old_reason = raw_key(i3, "revoked", "own", T, Some("admin")).await;
+    let new_reason = raw_key(i3, "active", "own", T, None).await;
+    at_t(new_reason).await;
+    let i4 = Uuid::new_v4();
+    let foreign_old = raw_key(i4, "revoked", "own", T, Some("owner")).await;
+    sqlx::query("UPDATE approval_devices SET user_id = $2 WHERE id = $1")
+        .bind(foreign_old)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let new_account = raw_key(i4, "active", "own", T, None).await;
+    at_t(new_account).await;
+    let old_install = raw_key(Uuid::new_v4(), "revoked", "own", T, Some("owner")).await;
+    let new_install = raw_key(Uuid::new_v4(), "active", "own", T, None).await;
+    at_t(new_install).await;
 
     apply_from(&pool, ADDED_BY_MIGRATION).await;
 
@@ -512,6 +558,9 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     assert_eq!(replaces(later).await, None, "revoked at another time");
     assert_eq!(replaces(retired).await, None);
     assert_eq!(replaces(replaced).await, None);
+    assert_eq!(replaces(new_reason).await, None, "another revoke reason");
+    assert_eq!(replaces(new_account).await, None, "another account");
+    assert_eq!(replaces(new_install).await, None, "another install");
 
     let d = "approval_devices";
     assert_eq!(
@@ -550,7 +599,19 @@ async fn added_by_backfill_from_enrolments(pool: PgPool) {
     .await
     .unwrap();
     let mut want = vec![
-        gone_dev, foreign, gone_pk, pc_key, replaced, replacing, retired, later,
+        gone_dev,
+        foreign,
+        gone_pk,
+        pc_key,
+        replaced,
+        replacing,
+        retired,
+        later,
+        old_reason,
+        new_reason,
+        new_account,
+        old_install,
+        new_install,
     ];
     want.sort();
     assert_eq!(unknown, want);
@@ -2478,4 +2539,298 @@ async fn removal_names_where_the_removed_one_came_from(pool: PgPool) {
     remove_device(&app, &b, unknown.row_id).await;
     let d = removal_details(&pool, unknown.row_id).await;
     assert!(d.get("removed_was_added_through").is_none(), "{d}");
+}
+
+// ============================================================================
+// Replaced keys, the parent of each entry, the command-line lines
+// ============================================================================
+
+/// One copy of `event` as `reader` reads it in its notices (waits for the
+/// route's own delivery).
+async fn notice_copy(pool: &PgPool, reader: Uuid, event: Uuid) -> Value {
+    use vc_server::security_events::notices::notices_by_message;
+    for _ in 0..50 {
+        let mut conn = pool.acquire().await.unwrap();
+        let notices = notices_by_message(&mut conn, reader, None, None)
+            .await
+            .unwrap();
+        if let Some(ev) = notices
+            .values()
+            .flat_map(|n| n.events.iter())
+            .find(|e| e.id == event)
+        {
+            return ev.details.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("a copy for {reader}")
+}
+
+/// `{type, id, label}` of a `through`.
+fn through(kind: &str, id: Uuid, label: &str) -> Value {
+    json!({"type": kind, "id": id, "label": label})
+}
+
+/// A key set up under the install id of another live key of the account
+/// replaces it: the removal of the new key names the earlier key in
+/// `replaced_keys`, an entry that came in through the earlier key carries
+/// `through` = that key, a grandchild the child in between, and an entry
+/// added through the removed key itself none. An honest re-set-up of the
+/// same phone has the same shape.
+#[sqlx::test]
+async fn replaced_keys_and_the_parent_of_each_entry_are_named(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    for same_phone in [false, true] {
+        let (user, _) = create_test_user(&pool).await;
+        let o = first_phone(&app, user).await;
+        let k1 = add_phone(&app, &o, "Phone 1").await;
+        let c1 = add_phone(&app, &k1, "Child 1").await;
+        let g = add_phone(&app, &c1, "Grandchild").await;
+        let k2 = if same_phone {
+            reenrol_from(&app, &o, &k1, "Phone 2").await
+        } else {
+            grant_step_up(&pool, o.session_id.unwrap(), "enrollment.issue", "").await;
+            let (_, issued) = call(
+                &app,
+                Method::POST,
+                "/auth/enrollments",
+                &o.access_token,
+                json!({}),
+            )
+            .await;
+            let other_key = Phone {
+                key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+                device_id: k1.device_id,
+            };
+            claim_and_answer_phone(&app, &o, &issued, other_key, "Phone 2").await
+        };
+        assert_eq!(state(&pool, "approval_devices", k1.row_id).await, "revoked");
+        let c2 = add_phone(&app, &k2, "Child 2").await;
+        remove_device(&app, &o, k2.row_id).await;
+        let d = removal_details_full(&pool, k2.row_id).await;
+        let keys = d["replaced_keys"].as_array().expect("replaced_keys");
+        assert_eq!(keys.len(), 1, "{d}");
+        assert_eq!(keys[0]["id"], json!(k1.row_id), "{d}");
+        assert_eq!(keys[0]["label"], "Phone 1", "{d}");
+        assert!(
+            keys[0]["created_at"].is_string() && keys[0]["revoked_at"].is_string(),
+            "{d}"
+        );
+        assert_eq!(
+            d["added_through"],
+            json!([
+                {"type": "key_device", "id": c1.row_id, "label": "Child 1",
+                 "through": through("key_device", k1.row_id, "Phone 1")},
+                {"type": "key_device", "id": g.row_id, "label": "Grandchild",
+                 "through": through("key_device", c1.row_id, "Child 1")},
+                {"type": "key_device", "id": c2.row_id, "label": "Child 2"},
+            ]),
+            "same phone: {same_phone}: {d}"
+        );
+        // Named only.
+        for x in [&c1, &g, &c2] {
+            assert_eq!(state(&pool, "approval_devices", x.row_id).await, "active");
+        }
+    }
+}
+
+/// Both new fields follow the copy rule: the owner's copy and the elevated
+/// admin log carry them; the recovery contact's and an admin's notice copy
+/// do not.
+#[sqlx::test]
+async fn replaced_keys_and_through_follow_the_copy_rule(pool: PgPool) {
+    use vc_server::security_events::notices::deliver;
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, admin).await;
+    let (user, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let (contact, _) = create_test_user(&pool).await;
+    let cdev = first_phone(&app, contact).await;
+    name_contact(&app, &o, contact).await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        &format!("/api/me/recovery-contact-for/{user}/confirm"),
+        &cdev.access_token,
+        json!({}),
+    )
+    .await;
+    assert!(s == 200 || s == 204, "{s} {r}");
+    let k1 = add_phone(&app, &o, "Phone 1").await;
+    let c1 = add_phone(&app, &k1, "Child 1").await;
+    let k2 = reenrol_from(&app, &o, &k1, "Phone 2").await;
+    remove_device(&app, &o, k2.row_id).await;
+    let event: Uuid = sqlx::query_scalar(
+        "SELECT id FROM security_events WHERE authenticator_id = $1
+            AND event_type = 'authenticator_removed'",
+    )
+    .bind(k2.row_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    deliver(&app.state, &[event]).await.unwrap();
+    let own = notice_copy(&pool, user, event).await;
+    assert!(own.get("replaced_keys").is_some(), "{own}");
+    assert_eq!(
+        own["added_through"][0]["through"]["id"],
+        json!(k1.row_id),
+        "{own}"
+    );
+    for reader in [contact, admin] {
+        let copy = notice_copy(&pool, reader, event).await;
+        assert!(copy.get("replaced_keys").is_none(), "{copy}");
+        assert!(copy.get("added_through").is_none(), "{copy}");
+    }
+    let token = super::helpers::create_elevated_session(&pool, &app.config, admin).await;
+    let (s, list) = call(
+        &app,
+        Method::GET,
+        &format!("/api/admin/security-events?user_id={user}"),
+        &token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{list}");
+    let ev = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == json!(event))
+        .expect("listed")
+        .clone();
+    assert!(ev["details"].get("replaced_keys").is_some(), "{ev}");
+    assert_eq!(
+        ev["details"]["added_through"][0]["through"]["id"],
+        json!(k1.row_id),
+        "{ev}"
+    );
+    let _ = c1;
+}
+
+/// A replaced key or a parent recorded in another account (wrong data)
+/// names nothing.
+#[sqlx::test]
+async fn a_replaced_key_or_parent_of_another_account_names_nothing(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (u1, _) = create_test_user(&pool).await;
+    let (u2, _) = create_test_user(&pool).await;
+    let o = first_phone(&app, u1).await;
+    let k = add_phone(&app, &o, "Phone").await;
+    let x = first_phone(&app, u2).await;
+    let xc = add_phone(&app, &x, "Their child").await;
+    sqlx::query(
+        "UPDATE approval_devices
+            SET replaces_id = $2, added_by_type = 'key_device', added_by_id = $2
+          WHERE id = $1",
+    )
+    .bind(k.row_id)
+    .bind(x.row_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    remove_device(&app, &o, k.row_id).await;
+    let d = removal_details_full(&pool, k.row_id).await;
+    for key in [
+        "replaced_keys",
+        "added_through",
+        "removed_was_added_through",
+    ] {
+        assert!(d.get(key).is_none(), "{key} in {d}");
+    }
+    assert_eq!(state(&pool, "approval_devices", xc.row_id).await, "active");
+}
+
+/// `kaiku-admin devices remove` prints a line for each factor, the
+/// recovery contact and the sign-in providers set through the removed
+/// phone, the replaced key and the parent of an entry.
+#[sqlx::test]
+async fn command_line_prints_every_named_line(pool: PgPool) {
+    use fred::interfaces::KeysInterface;
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let k1 = add_phone(&app, &o, "Phone 1").await;
+    let c1 = add_phone(&app, &k1, "Child 1").await;
+    let a = reenrol_from(&app, &o, &k1, "Phone A").await;
+    let (asid, atoken) = (a.session_id.unwrap(), a.access_token.clone());
+    grant_step_up(&pool, asid, "password.set", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/me/password",
+        &atoken,
+        json!({"new_password": "Gruener-Hase-4711-Teich"}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    grant_step_up(&pool, asid, "totp.set", "").await;
+    let (s, setup) = call(&app, Method::POST, "/auth/mfa/setup", &atoken, json!({})).await;
+    assert_eq!(s, 200, "{setup}");
+    let totp = totp_for(setup["secret"].as_str().unwrap(), &name);
+    let _: Result<(), _> = app
+        .state
+        .redis
+        .del::<(), _>(format!("mfa:totp_step:{user}"))
+        .await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/mfa/verify",
+        &atoken,
+        json!({"code": totp.generate_current().unwrap()}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    grant_step_up(&pool, asid, "recovery_codes.create", "").await;
+    let (s, r) = call(
+        &app,
+        Method::POST,
+        "/auth/recovery-codes",
+        &atoken,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    let (contact, contact_name) = create_test_user(&pool).await;
+    name_contact(&app, &a, contact).await;
+    link_step_up(&pool, user, &a, "github").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    linked(&pool, user, "github", "0 seconds").await;
+
+    let ctx = vc_server::cli::CliCtx {
+        db: app.pool.clone(),
+        redis: app.state.redis.clone(),
+        config: (*app.config).clone(),
+    };
+    let args: Vec<String> = ["devices", "remove", name.as_str(), &a.row_id.to_string()]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+    let cmd = vc_server::cli::Command::parse(&args).unwrap();
+    let mut out = CliOut::default();
+    vc_server::cli::run(&ctx, cmd, &mut out).await.unwrap();
+    let text = out.0.join("\n");
+    for want in [
+        "The current password was set through it (".to_string(),
+        "): set a new one.".to_string(),
+        "The current authenticator app was set up through it (".to_string(),
+        "The current recovery codes were created through it (".to_string(),
+        "): create new ones.".to_string(),
+        format!("The recovery contact was set through it: {contact_name} ({contact})."),
+        "Sign-in providers that may have been linked through it:".to_string(),
+        "  github  ".to_string(),
+        format!(
+            "It replaced an earlier key of the same install: 'Phone 1' {}",
+            k1.row_id
+        ),
+        "What was added or set through that key is included.".to_string(),
+        format!("key phone 'Child 1'  {}", c1.row_id),
+        "(through key phone 'Phone 1')".to_string(),
+        "It was itself added through key phone 'Pixel 8'".to_string(),
+        "(still active).".to_string(),
+    ] {
+        assert!(text.contains(&want), "missing {want:?} in:\n{text}");
+    }
+    assert!(!text.contains("check it"), "{text}");
 }

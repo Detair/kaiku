@@ -103,12 +103,32 @@ pub async fn list(ctx: &CliCtx, username: &str, io: &mut impl CliIo) -> anyhow::
 #[must_use]
 pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
     let mut out = Vec::new();
+    if let Some(keys) = details["replaced_keys"].as_array() {
+        for k in keys {
+            out.push(format!(
+                "It replaced an earlier key of the same install: '{}' {}, added {}, replaced {}. \
+                 What was added or set through that key is included.",
+                k["label"].as_str().unwrap_or("?"),
+                k["id"].as_str().unwrap_or("?"),
+                k["created_at"].as_str().unwrap_or("?"),
+                k["revoked_at"].as_str().unwrap_or("?"),
+            ));
+        }
+    }
     let authenticators = |key: &str, out: &mut Vec<String>, heading: &str| {
         if let Some(items) = details[key].as_array().filter(|a| !a.is_empty()) {
             out.push(heading.to_string());
             for i in items {
+                let through = match i.get("through") {
+                    Some(t) if t.is_object() => format!(
+                        "  (through {} '{}')",
+                        kind_name(t["type"].as_str().unwrap_or("")),
+                        t["label"].as_str().unwrap_or("?"),
+                    ),
+                    _ => String::new(),
+                };
                 out.push(format!(
-                    "  {} '{}'  {}  added {}",
+                    "  {} '{}'  {}  added {}{through}",
                     kind_name(i["type"].as_str().unwrap_or("")),
                     i["label"].as_str().unwrap_or("?"),
                     i["id"].as_str().unwrap_or("?"),
@@ -177,7 +197,7 @@ pub fn describe_named(details: &serde_json::Value) -> Vec<String> {
             p.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
             p.get("created_at").and_then(|v| v.as_str()).unwrap_or("?"),
             if p.get("active").and_then(serde_json::Value::as_bool) == Some(true) {
-                " (still active: check it)"
+                " (still active)"
             } else {
                 " (removed)"
             },
