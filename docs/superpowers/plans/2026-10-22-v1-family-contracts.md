@@ -945,10 +945,14 @@ new code):**
   passkey added in a full session); every other way in records none. Older rows are back-filled
   from enrolment rows that still exist, else not known. Not on the wire.
 - C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
-  `details` gain, each only when not empty, `added_through: [{type, id, label}]` (still-active
-  authenticators added through the removed one, transitively), `maybe_added_through: [{type, id,
-  label}]` (still-active authenticators of unknown origin created at or after it),
-  `recovery_contact_set_through: {user_id, username}` and `maybe_identities_linked_through: [{id,
-  provider}]` (the still-linked identity of a provider linked within the OIDC flow lifetime after
-  an `identity.link` step-up for that provider it produced; every such step-up counts). Nothing named is revoked. No event type, response shape or push payload changes;
-  clients ignore unknown fields.
+  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at}]`
+  (still-active authenticators added through the removed one, transitively; a key device's earlier
+  keys of the same install count as the removed one), `maybe_added_through: [{type, id, label,
+  created_at}]` (still-active authenticators of unknown origin created at or after it),
+  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`
+  (the factor in force was set with the step-up of the removed one or of one added through it),
+  `recovery_contact_set_through: {user_id, username}` (likewise) and
+  `maybe_identities_linked_through: [{id, provider}]` (the still-linked identity of a provider
+  linked within the OIDC flow lifetime after an `identity.link` step-up for that provider by one of
+  them; every such step-up counts). Nothing named is revoked. No event type, response shape or push
+  payload changes; clients ignore unknown fields.

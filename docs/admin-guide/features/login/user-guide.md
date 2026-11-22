@@ -364,14 +364,16 @@ first: *This also stops your own request to secure your account.* Read it before
 
 Every phone and passkey remembers which of your phones or passkeys let it in (where you started
 and confirmed **Add a phone**, or which one confirmed adding a passkey). When one of them is
-removed, the notice in the server's record of it also lists:
+removed, Kaiku's record of the removal also lists:
 
 - the phones and passkeys that were added through it and are still active, also those added
-  through those in turn;
-- your recovery contact, if it was set through it and is still your contact;
-- sign-in providers (single sign-on) that may have been linked through it and are still linked
-  (a provider linked shortly after this phone or passkey confirmed linking that provider; Kaiku
-  infers this from the time).
+  through those in turn, each with its name and when it was added (two phones can have the same
+  name; the time tells them apart);
+- your recovery contact, password, authenticator app and recovery codes, if they were set with
+  this phone or passkey (or one added through it) and are still the ones in use;
+- sign-in providers (single sign-on) that may have been linked through them and are still linked
+  (a provider linked shortly after one of them confirmed linking that provider; Kaiku infers this
+  from the time).
 
 Kaiku removes **none** of these on its own: a new phone you set up with your old one should stay
 when you retire the old one. Look at each one. If you do not know it, remove it (**Settings →
@@ -383,7 +385,15 @@ For phones and passkeys set up before this version Kaiku may not know where they
 that were added after the removed one are listed as "may have been added through it". Check them
 the same way.
 
-Older apps do not show these lists yet; the security log keeps them, and your admin can read them.
+**Where you can see these lists today:** the Kaiku apps released so far do **not** show them yet;
+the notice says only that the phone was removed. Your admin sees them when removing a phone with
+the `kaiku-admin` command, and in the list of your phones there. So after a phone was stolen, ask
+your admin to remove it and to go through the list with you.
+
+**After a phone was in someone else's hands**, whatever the lists say: set a new password and set
+up your authenticator app again (if you use them), create new recovery codes, and look under
+**Settings → Security** for requests you did not start and cancel them. The person holding the
+phone could have changed all of these.
 
 ## Your recovery contact
 
@@ -411,8 +421,8 @@ confirm again.
 If your phone was **stolen**, or someone may know its screen lock, tell your admin right away and
 ask them to **Remove device now**. That works immediately. A recovery takes at least a day, which
 is too slow against a thief who can unlock the phone. Then look together at what the removal names
-([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)) and
-remove what you do not know.
+([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)),
+remove what you do not know, and renew your password, authenticator app and recovery codes.
 
 If you still have another key phone or a passkey, you do not need a recovery at all: sign in with
 it, add the new phone (**Add a phone**), and remove the lost one under **Settings → Security →

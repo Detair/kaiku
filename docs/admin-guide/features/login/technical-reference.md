@@ -830,31 +830,51 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 
 **What a removal names.** The removal of a key device or passkey (every path: owner, "Sign out and
 remove this phone", key invalidated, "That wasn't me", admin, CLI, a completed request, re-enrolment
-of the same install) adds to its event's `details`, each field only when it is not empty:
+of the same install) adds to its event's `details`, each field only when it is not empty. The walk
+starts at the removed authenticator and, for a key device, at every row of the same account with
+the same install id (its earlier keys, also revoked ones), and follows the recorded parents down
+through every state; "the tree" below means all of these rows.
 
-- `added_through: [{type, id, label}]`: every still-`active` authenticator whose recorded parent is
-  the removed one, or, transitively, an authenticator below it (also one already revoked), each
-  once, oldest first; labels at the time of the removal;
-- `maybe_added_through: [{type, id, label}]`: every still-`active` authenticator of the account whose
-  parent is not known (NULL) and that was created at or after the removed one. So a notice never
-  claims "nothing was added through it" when that cannot be known;
+- `added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the tree
+  except the starting rows, each once, oldest first; labels at the time of the removal (chosen by
+  whoever set the device up, so `created_at` tells equal labels apart);
+- `maybe_added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the
+  account outside the tree whose parent is not known (NULL) and that was created at or after the
+  earliest starting row. So a notice never claims "nothing was added through it" when that cannot
+  be known;
 - `recovery_contact_set_through: {user_id, username}`: the current recovery contact, when the
   `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
-  `recovery_contact_named_at`) was produced by the removed one;
+  `recovery_contact_named_at`) was produced by an authenticator of the tree;
+- `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id}}`:
+  the factor in force was set with the step-up of an authenticator of the tree. Exact: the
+  `password_set`/`password_changed` and `authenticator_added {type: totp}` events record the grant's
+  producer and the `generation` they made (named while it equals the account's current generation
+  and the factor exists); `recovery_codes_created` records the producer in the transaction that
+  wrote the codes (named while codes of the current generation carry that creation time);
 - `maybe_identities_linked_through: [{id, provider}]`: still-linked OIDC identities that may have
-  been linked through it: the identity of a provider linked within the 10-minute flow lifetime
-  after an `identity.link` step-up for that provider the removed one produced. The step-up records
-  the provider (an account has at most one identity per provider), but the link records neither the
-  step-up nor an event, so the connection is inferred from the time; every such step-up counts, so
-  two authenticators that both made a step-up for that provider before the link both name it.
+  been linked through the tree: the identity of a provider linked within the 10-minute flow
+  lifetime after an `identity.link` step-up for that provider produced by an authenticator of the
+  tree. The step-up records the provider (an account has at most one identity per provider), but
+  the link records neither the step-up nor an event, so the connection is inferred from the time;
+  every such step-up counts.
+
+Where it can be read: the event's `details` in `GET /api/me/security-events` and
+`GET /api/admin/security-events`, and the output of `kaiku-admin devices remove` (which prints the
+lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "nothing" or
+"unknown"). The released apps do not show them.
 
 Nothing named is revoked, ended or changed (decided: naming only). Example:
 
 ```json
 {"type": "key_device", "by": "self", "ended_sessions": 2,
- "added_through": [{"type": "key_device", "id": "0d3c…", "label": "Pixel 9"},
-                   {"type": "passkey", "id": "7e21…", "label": "Laptop"}],
- "maybe_added_through": [{"type": "passkey", "id": "5a10…", "label": "Old laptop"}]}
+ "added_through": [{"type": "key_device", "id": "0d3c…", "label": "Pixel 9",
+                    "created_at": "2026-11-22T14:02:11Z"},
+                   {"type": "passkey", "id": "7e21…", "label": "Laptop",
+                    "created_at": "2026-11-22T14:05:40Z"}],
+ "maybe_added_through": [{"type": "passkey", "id": "5a10…", "label": "Old laptop",
+                          "created_at": "2026-09-30T18:20:00Z"}],
+ "password_set_through": {"set_at": "2026-11-22T14:07:03Z",
+                          "by": {"type": "key_device", "id": "0d3c…"}}}
 ```
 
 Released clients (1.0 release candidates) read only `auth_methods` from `details` and ignore every
@@ -993,7 +1013,11 @@ Residual risks (spec B.6, as implemented):
    set up with the old one survives the old one's retirement. For authenticators from before the
    parent was recorded the notice can only say "may have been added through it". A thief who added
    his own phone and then removed the stolen one himself keeps his phone; the owner gets both
-   notices. When the operator changes the passkey domain (RP ID), every passkey is revoked without a
+   notices. What the thief set with the phone (password, authenticator app, recovery codes, an
+   account request) stays too: a password and authenticator app he set still sign in (chat only)
+   after the phone is removed. The removal names them where it can (section 11), but the owner must
+   renew them and cancel a request he did not start. Until the apps show the names, only an admin
+   reads them (`kaiku-admin`, the admin API). When the operator changes the passkey domain (RP ID), every passkey is revoked without a
    notice, so nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
