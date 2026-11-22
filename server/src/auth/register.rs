@@ -14,16 +14,47 @@ use super::queries;
 use super::types::{RegisterRequest, RegisterResponse};
 use crate::api::AppState;
 use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
+use crate::setup::code as setup_code;
+
+/// Fail closed unless the registration policy is `open` (a database error
+/// denies registration).
+async fn require_open_policy(state: &AppState) -> AuthResult<()> {
+    let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
+        .await
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                "Failed to read registration_policy config - denying registration (fail-closed)"
+            );
+            AuthError::Database(e)
+        })?;
+    let reg_policy = reg_policy_value.as_str().ok_or_else(|| {
+        tracing::error!(
+            actual_value = ?reg_policy_value,
+            "registration_policy config value is not a string"
+        );
+        AuthError::Internal("Server configuration error".to_string())
+    })?;
+    if reg_policy != "open" {
+        // Both "closed" and "invite_only" reject direct registration
+        return Err(AuthError::RegistrationDisabled);
+    }
+    Ok(())
+}
 
 /// Register a new local user.
 ///
-/// **First User Behavior:** The first user to register is automatically granted
-/// system admin permissions within the registration transaction. This is serialized
-/// by a FOR UPDATE lock on the `server_config.setup_complete` row to prevent race
-/// conditions where multiple concurrent registrations both see `user_count=0`.
+/// **First account:** while the server has no account (the system account
+/// aside), a registration needs the one-time setup code (`setup_code`); the
+/// policy does not apply to it. The account becomes the system admin and the
+/// code is cleared, both in the registration transaction. This is serialized
+/// by a FOR UPDATE lock on the `server_config.setup_complete` row, so of two
+/// registrations with the right code exactly one becomes the first account;
+/// the other is then decided by the policy like any later registration.
+/// A missing, wrong or expired code is `403 SETUP_CODE_REQUIRED`.
 ///
-/// After the first user is created, subsequent registrations will not receive admin
-/// permissions unless explicitly granted by an existing admin.
+/// After the first account, the policy decides and nobody becomes admin by
+/// registering.
 ///
 /// POST /auth/register
 #[utoipa::path(
@@ -34,6 +65,7 @@ use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
     responses(
         (status = 201, description = "Account created; a registration ticket, never a session", body = RegisterResponse),
         (status = 400, description = "Bad request"),
+        (status = 403, description = "Registration closed, or the first account without the right setup code"),
         (status = 409, description = "Username or email already taken"),
     ),
     security(()),
@@ -55,26 +87,21 @@ pub async fn register(
         return Err(AuthError::AuthMethodDisabled);
     }
 
-    // Check registration policy (fail-closed: deny registration if DB is unreachable)
-    let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
-        .await
-        .map_err(|e| {
-            tracing::error!(
-                error = %e,
-                "Failed to read registration_policy config - denying registration (fail-closed)"
-            );
-            AuthError::Database(e)
-        })?;
-    let reg_policy = reg_policy_value.as_str().ok_or_else(|| {
-        tracing::error!(
-            actual_value = ?reg_policy_value,
-            "registration_policy config value is not a string"
-        );
-        AuthError::Internal("Server configuration error".to_string())
-    })?;
-    if reg_policy != "open" {
-        // Both "closed" and "invite_only" reject direct registration
-        return Err(AuthError::RegistrationDisabled);
+    // The first account of a server needs the setup code, whatever the
+    // policy says; after it, the policy decides. A cheap check here keeps a
+    // wrong code away from the password hashing; the transaction below
+    // decides for good.
+    let key = *state.config.auth_hmac_key.as_bytes();
+    let fresh = {
+        let mut conn = state.db.acquire().await?;
+        let fresh = setup_code::no_accounts(&mut conn).await?;
+        if fresh && !setup_code::matches(&mut conn, &key, body.setup_code.as_deref()).await? {
+            return Err(AuthError::SetupCodeRequired);
+        }
+        fresh
+    };
+    if !fresh {
+        require_open_policy(&state).await?;
     }
 
     // Check username uniqueness (outside transaction - UNIQUE constraint will catch races)
@@ -157,6 +184,17 @@ pub async fn register(
         e
     })?;
     let is_first_user = user_count == 0;
+    if is_first_user {
+        // Checked again under the lock and cleared in this transaction: one
+        // first account per code, and a registration that fails later keeps it.
+        if !setup_code::matches(&mut tx, &key, body.setup_code.as_deref()).await? {
+            return Err(AuthError::SetupCodeRequired);
+        }
+        setup_code::clear(&mut tx).await?;
+    } else if fresh {
+        // Another registration became the first account meanwhile.
+        require_open_policy(&state).await?;
+    }
 
     // Create user (inline to use transaction)
     let user = queries::insert_local_user(

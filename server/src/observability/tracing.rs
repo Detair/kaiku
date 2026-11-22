@@ -267,7 +267,10 @@ pub fn init(
     let otel_trace_layer = tracing_opentelemetry::layer().with_tracer(
         opentelemetry::trace::TracerProvider::tracer(&tracer_provider, "vc-server"),
     );
-    let otel_log_layer = OpenTelemetryTracingBridge::new(&logger_provider);
+    // Console-only lines (a first-account setup code) never leave the host.
+    let otel_log_layer = OpenTelemetryTracingBridge::new(&logger_provider).with_filter(
+        tracing_subscriber::filter::filter_fn(|meta| meta.target() != super::CONSOLE_ONLY_TARGET),
+    );
 
     Registry::default()
         .with(filter)

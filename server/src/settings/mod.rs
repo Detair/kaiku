@@ -22,6 +22,10 @@ pub struct ServerSettingsResponse {
     pub auth_methods: AuthMethodsConfig,
     /// Registration policy: "open", "`invite_only`", or "closed".
     pub registration_policy: String,
+    /// True while the server has no account: the first registration needs
+    /// the one-time setup code (`setup_code`), whatever the policy says.
+    /// A response without this field (older server) means false.
+    pub setup_code_required: bool,
     /// Optional features turned on for this server (`KAIKU_OPTIONAL_FEATURES`).
     /// Clients hide what is off; a response without this field (older server)
     /// means every feature is on.
@@ -85,12 +89,20 @@ pub async fn get_server_settings(State(state): State<AppState>) -> Json<ServerSe
         .and_then(|v| v.as_str().map(String::from))
         .unwrap_or_else(|| "open".to_string());
 
+    let setup_code_required = match state.db.acquire().await {
+        Ok(mut conn) => crate::setup::code::no_accounts(&mut conn)
+            .await
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+
     Json(ServerSettingsResponse {
         require_e2ee_setup: state.config.require_e2ee_setup,
         oidc_enabled: auth_methods.oidc && !oidc_providers.is_empty(),
         oidc_providers,
         auth_methods,
         registration_policy,
+        setup_code_required,
         features: state.config.optional_features.into(),
         guild_discovery: state.config.enable_guild_discovery,
     })

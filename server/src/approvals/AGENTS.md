@@ -28,7 +28,7 @@
 ## Rules
 
 - Secrets are 256-bit CSPRNG values (codes: 6 digits), single use, stored only as `keyed_hash` under `Config::auth_hmac_key` (DC1), compared with `ct_eq`. Never a UUID (v4 or v7) as a secret, never a plain SHA-256 of a code.
-- Never log a secret, token, code or signature. Errors never echo them.
+- Never log a secret, token, code or signature. Errors never echo them. The one exception is the first-account setup code (`setup/code.rs`): one WARN start line with target `observability::CONSOLE_ONLY_TARGET`, which reaches stdout only (not the native log storage, not OTLP), and only while the server has no account.
 - The signature origin is `Config::public_origin.origin` (`PUBLIC_URL`, mandatory). Changing the domain invalidates every device signature.
 - Every core function takes `auth::ctx::AuthCtx` so HTTP handlers, timers and the host CLI (`crate::cli`, `kaiku-admin`) share it.
 - Lock order (B.7): accounts first (`lock_accounts`, every account of the transition in one statement), then device rows, then session rows, then challenges and enrolments. Every revoking caller and every answer, deny, release, issuer challenge and confirm takes the account lock first, so a concurrent device-key sign-in either sees `revoked` or its session is ended by the revocation, and an answer never waits in a cycle with a revocation (pinned by `answer_and_revocation_never_deadlock` and `enroll_answer_and_revocation_never_deadlock`). Paths that end sessions without the account lock (logout, refresh) touch only sessions, grants and enrolments, never challenges or device rows.

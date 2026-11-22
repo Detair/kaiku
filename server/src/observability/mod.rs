@@ -31,6 +31,11 @@ pub use tracing::OtelGuard;
 
 use crate::config::ObservabilityConfig;
 
+/// Events with this target go to the console (stdout) only: never to the
+/// native log storage and never to the OTLP exporter. For the one start line
+/// that shows the first-account setup code.
+pub const CONSOLE_ONLY_TARGET: &str = "kaiku::console_only";
+
 /// Receivers for native telemetry ingestion channels.
 ///
 /// Pass these to [`ingestion::spawn_ingestion_workers`] after the database pool

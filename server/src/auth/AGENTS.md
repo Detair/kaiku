@@ -16,7 +16,7 @@
 ## Key Files
 
 - `mod.rs` — Router setup with rate limiting per category
-- `register.rs` — Registration handler (first-user admin grant, transactional)
+- `register.rs` — Registration handler (transactional). While the server has no account, the first registration needs the one-time setup code (`crate::setup::code`, keyed hash, 24 h, cleared in the same transaction) whatever the policy, and becomes admin; one answer `SETUP_CODE_REQUIRED` for missing/wrong/expired. OIDC (`login.rs`) never grants admin and is refused with no account.
 - `login.rs` — Login, logout, refresh, password reset, OIDC handlers
 - `mfa.rs` — MFA setup/verify/disable, backup codes, QR login handlers
 - `sessions.rs` — Session listing and revocation handlers

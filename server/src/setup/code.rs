@@ -1,0 +1,239 @@
+//! The one-time setup code for the first account of a server.
+//!
+//! While the server has no account (the system account aside), creating the
+//! first one needs this code. The server makes one at start and writes it
+//! once to its log; `kaiku-admin setup-code` makes a new one. Only a keyed
+//! hash and the expiry are stored (`server_config.setup_code`); a new code
+//! replaces the old one, the first account clears it in its own transaction.
+//!
+//! The code is 20 characters from the base32 alphabet (100 bits), shown in
+//! groups of four. It never appears in an error, an event or a metric.
+
+use chrono::{DateTime, Duration, Utc};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, PgPool};
+use zeroize::{Zeroize, ZeroizeOnDrop};
+
+use crate::approvals::secrets::{b64u_decode, b64u_encode, ct_eq, keyed_hash, SecretPurpose};
+
+/// The `server_config` key holding the hash and the expiry (or `null`).
+pub const CONFIG_KEY: &str = "setup_code";
+/// A code is valid this long.
+pub const VALID_HOURS: i64 = 24;
+/// Characters in a code.
+const LEN: usize = 20;
+/// RFC 4648 base32: no 0/1/8/9, so no O/0 or I/1 confusion.
+const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+/// A setup code in its canonical form (20 upper-case characters).
+///
+/// `Debug` prints `[REDACTED]`; the characters are zeroized on drop.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
+pub struct SetupCode(String);
+
+impl SetupCode {
+    /// A fresh code from the operating system's CSPRNG.
+    #[must_use]
+    pub fn random() -> Self {
+        let mut bytes = [0u8; LEN];
+        OsRng.fill_bytes(&mut bytes);
+        // 256 is a multiple of 32: every character is equally likely.
+        let code = bytes
+            .iter()
+            .map(|b| char::from(ALPHABET[usize::from(b & 31)]))
+            .collect();
+        bytes.zeroize();
+        Self(code)
+    }
+
+    /// Accept what a person typed: case, spaces and dashes do not matter.
+    /// Anything that cannot be a code is `None`.
+    #[must_use]
+    pub fn parse(input: &str) -> Option<Self> {
+        let code: String = input
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let valid = code.len() == LEN && code.bytes().all(|b| ALPHABET.contains(&b));
+        valid.then_some(Self(code))
+    }
+
+    /// The code in groups of four: `XXXX-XXXX-XXXX-XXXX-XXXX`.
+    #[must_use]
+    pub fn display(&self) -> String {
+        self.0
+            .as_bytes()
+            .chunks(4)
+            .map(|c| std::str::from_utf8(c).unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join("-")
+    }
+
+    fn hash(&self, key: &[u8; 32]) -> [u8; 32] {
+        keyed_hash(key, SecretPurpose::SetupCode, self.0.as_bytes())
+    }
+}
+
+impl std::fmt::Debug for SetupCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+/// What `server_config.setup_code` holds.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    hash: String,
+    expires_at: DateTime<Utc>,
+}
+
+/// Whether the server has no account except the system account.
+pub async fn no_accounts(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system)")
+        .fetch_one(conn)
+        .await
+}
+
+/// Make a new code and store its hash; the previous code stops working.
+pub async fn issue(
+    conn: &mut PgConnection,
+    key: &[u8; 32],
+) -> sqlx::Result<(SetupCode, DateTime<Utc>)> {
+    let code = SetupCode::random();
+    let expires_at = Utc::now() + Duration::hours(VALID_HOURS);
+    let stored = Stored {
+        hash: b64u_encode(&code.hash(key)),
+        expires_at,
+    };
+    sqlx::query(
+        "INSERT INTO server_config (key, value, updated_at) VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",
+    )
+    .bind(CONFIG_KEY)
+    .bind(serde_json::to_value(&stored).map_err(|e| sqlx::Error::Encode(Box::new(e)))?)
+    .execute(&mut *conn)
+    .await?;
+    Ok((code, expires_at))
+}
+
+/// Whether `presented` is the stored, unexpired code. Reads only; a missing,
+/// malformed, wrong or expired code are all `false`.
+pub async fn matches(
+    conn: &mut PgConnection,
+    key: &[u8; 32],
+    presented: Option<&str>,
+) -> sqlx::Result<bool> {
+    let Some(code) = presented.and_then(SetupCode::parse) else {
+        return Ok(false);
+    };
+    let value: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM server_config WHERE key = $1")
+            .bind(CONFIG_KEY)
+            .fetch_optional(&mut *conn)
+            .await?;
+    let Some(stored) = value.and_then(|v| serde_json::from_value::<Stored>(v).ok()) else {
+        return Ok(false);
+    };
+    let Some(expected) = b64u_decode(&stored.hash) else {
+        return Ok(false);
+    };
+    let equal = ct_eq(&code.hash(key), &expected);
+    Ok(equal && stored.expires_at > Utc::now())
+}
+
+/// Clear the stored code (inside the transaction that creates the first
+/// account, so a failed registration keeps it).
+pub async fn clear(conn: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE server_config SET value = 'null'::jsonb, updated_at = NOW() WHERE key = $1",
+    )
+    .bind(CONFIG_KEY)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// At server start: with no account, make a new code and write it once to
+/// the log (stdout only, see [`crate::observability::CONSOLE_ONLY_TARGET`]);
+/// with accounts, make nothing. Returns whether a code was made.
+pub async fn issue_at_start(db: &PgPool, key: &[u8; 32]) -> sqlx::Result<bool> {
+    let mut conn = db.acquire().await?;
+    if !no_accounts(&mut conn).await? {
+        let open = crate::db::get_config_value(db, "registration_policy")
+            .await
+            .ok()
+            .is_some_and(|v| v.as_str() == Some("open"));
+        if open {
+            tracing::info!(
+                "Registration is open: anyone who reaches this server can create an account. \
+                 New servers start closed; see the CHANGELOG to change the policy."
+            );
+        }
+        return Ok(false);
+    }
+    let (code, expires_at) = issue(&mut conn, key).await?;
+    tracing::warn!(
+        target: crate::observability::CONSOLE_ONLY_TARGET,
+        "First account: enter setup code {} (valid until {}; new code: kaiku-admin setup-code)",
+        code.display(),
+        expires_at.format("%Y-%m-%d %H:%M UTC"),
+    );
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn random_codes_are_canonical_and_differ() {
+        let a = SetupCode::random();
+        let b = SetupCode::random();
+        assert_eq!(a.0.len(), LEN);
+        assert!(a.0.bytes().all(|c| ALPHABET.contains(&c)));
+        assert_ne!(a.0, b.0);
+    }
+
+    #[test]
+    fn display_groups_by_four_and_parses_back() {
+        let code = SetupCode::random();
+        let shown = code.display();
+        assert_eq!(shown.len(), LEN + 4);
+        assert_eq!(shown.split('-').count(), 5);
+        assert_eq!(SetupCode::parse(&shown).unwrap().0, code.0);
+        assert_eq!(
+            SetupCode::parse(&format!(" {} ", shown.to_lowercase()))
+                .unwrap()
+                .0,
+            code.0
+        );
+    }
+
+    #[test]
+    fn parse_refuses_what_cannot_be_a_code() {
+        for bad in [
+            "",
+            "ABCD",
+            "AAAA-BBBB-CCCC-DDDD-EEE0",
+            "AAAA-BBBB-CCCC-DDDD-EEEEF",
+            "ÄAAA-BBBB-CCCC-DDDD-EEEE",
+        ] {
+            assert!(SetupCode::parse(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn debug_never_shows_the_code() {
+        let code = SetupCode::random();
+        assert_eq!(format!("{code:?}"), "[REDACTED]");
+    }
+
+    #[test]
+    fn hash_depends_on_the_key() {
+        let code = SetupCode::random();
+        assert_ne!(code.hash(&[1; 32]), code.hash(&[2; 32]));
+    }
+}
