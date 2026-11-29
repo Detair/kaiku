@@ -1105,6 +1105,83 @@ async fn chain_is_followed_once_even_with_a_cycle(pool: PgPool) {
     assert!(d.get("maybe_added_through").is_none(), "{d}");
 }
 
+/// The walk costs the size of the tree: naming the root of a 10 000-long
+/// chain (every phone set up through the one before, all but the last
+/// removed since) names the last one, each time well within a second and
+/// a half.
+#[sqlx::test]
+async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
+    const N: i32 = 10_000;
+    let (user, _) = create_test_user(&pool).await;
+    // Row i has id md5(salt || i) and was added through row i - 1.
+    let salt = Uuid::new_v4().to_string();
+    sqlx::query(
+        "INSERT INTO approval_devices
+            (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
+             enrolled_via, activated_at, revoked_at, revoke_reason, added_by_type, added_by_id,
+             created_at)
+         SELECT md5($3 || i)::uuid, $1, gen_random_uuid(), '\\x01'::bytea,
+                sha256(($3 || i)::bytea), 'per_use', 'Phone ' || i,
+                CASE WHEN i IN (0, $2 - 1) THEN 'active' ELSE 'revoked' END,
+                CASE WHEN i = 0 THEN 'cli' ELSE 'own' END, NOW(),
+                CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE NOW() END,
+                CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE 'owner' END,
+                CASE WHEN i = 0 THEN 'none' ELSE 'key_device' END,
+                CASE WHEN i = 0 THEN NULL ELSE md5($3 || (i - 1))::uuid END,
+                NOW() - INTERVAL '1 day' + i * INTERVAL '1 millisecond'
+           FROM generate_series(0, $2 - 1) i",
+    )
+    .bind(user)
+    .bind(N)
+    .bind(&salt)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let id = |i: i32| {
+        let pool = pool.clone();
+        let salt = salt.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>("SELECT md5($1 || $2)::uuid")
+                .bind(salt)
+                .bind(i)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let (root, last, before_last) = (id(0).await, id(N - 1).await, id(N - 2).await);
+    // Before and after the table statistics know the new rows (the planner's
+    // row estimates differ; the cost must not depend on them).
+    for analyzed in [false, true] {
+        if analyzed {
+            sqlx::query("ANALYZE approval_devices")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let mut conn = pool.acquire().await.unwrap();
+        let started = std::time::Instant::now();
+        let named = vc_server::auth::added_by::named_by_removal(
+            &mut conn,
+            user,
+            AuthenticatorRef::key_device(root),
+        )
+        .await
+        .unwrap();
+        let took = started.elapsed();
+        let ids: Vec<Uuid> = named.added_through.iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![last]);
+        assert_eq!(
+            named.added_through[0].through.as_ref().map(|t| t.id),
+            Some(before_last)
+        );
+        assert!(
+            took < Duration::from_millis(1500),
+            "analyzed: {analyzed}, took {took:?}"
+        );
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Path {
     OwnerDevice,

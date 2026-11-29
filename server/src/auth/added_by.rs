@@ -328,17 +328,13 @@ pub async fn named_by_removal(
     a: AuthenticatorRef,
 ) -> sqlx::Result<Named> {
     // UNION (not UNION ALL) keeps each row once, so wrong data with a cycle
-    // cannot loop. Revoked rows are walked through but not named.
+    // cannot loop. Revoked rows are walked through but not named. Each
+    // level reads its children through the parent-edge indexes, and each
+    // node's row and parent are read by primary key (only the account's own
+    // rows): the cost grows with the size of the tree, never with its depth
+    // times the account's rows, whatever the planner's row estimates.
     let nodes: Vec<Node> = sqlx::query_as(
-        "WITH RECURSIVE authenticators AS (
-             SELECT 'key_device'::text AS kind, id, label, state, created_at, revoked_at,
-                    added_by_type, added_by_id
-               FROM approval_devices WHERE user_id = $1
-             UNION ALL
-             SELECT 'passkey'::text, id, label, state, created_at, revoked_at,
-                    added_by_type, added_by_id
-               FROM passkeys WHERE user_id = $1
-         ), start(kind, id) AS (
+        "WITH RECURSIVE start(kind, id) AS (
              SELECT $2::text, $3::uuid
              UNION
              SELECT 'key_device'::text, r.id
@@ -351,14 +347,40 @@ pub async fn named_by_removal(
              UNION
              SELECT c.kind, c.id
                FROM tree t
-               JOIN authenticators c ON c.added_by_type = t.kind AND c.added_by_id = t.id
+               CROSS JOIN LATERAL (
+                   SELECT 'key_device'::text AS kind, d.id
+                     FROM approval_devices d
+                    WHERE d.user_id = $1 AND d.added_by_id = t.id AND d.added_by_type = t.kind
+                   UNION ALL
+                   SELECT 'passkey'::text, p.id
+                     FROM passkeys p
+                    WHERE p.user_id = $1 AND p.added_by_id = t.id AND p.added_by_type = t.kind
+               ) c
          )
          SELECT c.kind, c.id, c.label, c.state, c.created_at, c.revoked_at,
                 EXISTS (SELECT 1 FROM start s WHERE s.kind = c.kind AND s.id = c.id) AS start,
                 p.kind AS parent_type, p.id AS parent_id, p.label AS parent_label
            FROM tree t
-           JOIN authenticators c ON c.kind = t.kind AND c.id = t.id
-           LEFT JOIN authenticators p ON p.kind = c.added_by_type AND p.id = c.added_by_id
+           CROSS JOIN LATERAL (
+               SELECT 'key_device'::text AS kind, d.id, d.label, d.state, d.created_at,
+                      d.revoked_at, d.added_by_type, d.added_by_id
+                 FROM approval_devices d
+                WHERE t.kind = 'key_device' AND d.id = t.id AND d.user_id = $1
+               UNION ALL
+               SELECT 'passkey'::text, k.id, k.label, k.state, k.created_at,
+                      k.revoked_at, k.added_by_type, k.added_by_id
+                 FROM passkeys k
+                WHERE t.kind = 'passkey' AND k.id = t.id AND k.user_id = $1
+           ) c
+           LEFT JOIN LATERAL (
+               SELECT 'key_device'::text AS kind, d.id, d.label
+                 FROM approval_devices d
+                WHERE c.added_by_type = 'key_device' AND d.id = c.added_by_id AND d.user_id = $1
+               UNION ALL
+               SELECT 'passkey'::text, k.id, k.label
+                 FROM passkeys k
+                WHERE c.added_by_type = 'passkey' AND k.id = c.added_by_id AND k.user_id = $1
+           ) p ON TRUE
           ORDER BY c.created_at, c.id",
     )
     .bind(user_id)
