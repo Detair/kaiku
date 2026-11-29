@@ -397,9 +397,10 @@ the same way.
 
 **Where you can see these lists today:** the Kaiku apps released so far do **not** show them yet;
 the notice says only that the phone was removed. The lists are in your account's security events
-on the server (`GET /api/me/security-events`), which no app shows yet. Your admin sees them when
-removing a phone with the `kaiku-admin` command, and in the list of your phones there. So after a
-phone was stolen, ask your admin to remove it and to go through the list with you.
+on the server (`GET /api/me/security-events`); the apps show these events but not the lists in
+them yet. Your admin sees them when removing a phone with the `kaiku-admin` command, and in the
+list of your phones there. So after a phone was stolen, ask your admin to remove it and to go
+through the list with you.
 
 **After a phone was in someone else's hands**, whatever the lists say: set a new password and set
 up your authenticator app again (if you use them), create new recovery codes, and look under
