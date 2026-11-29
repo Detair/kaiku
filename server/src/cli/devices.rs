@@ -228,8 +228,8 @@ pub fn describe_named(details: &serde_json::Value, removed: Uuid) -> Vec<String>
     }
     if nothing_named {
         out.push(
-            "Nothing is recorded as added or set through it. Phones and passkeys set up before \
-             this version have no such record, and account requests and sessions on other \
+            "Nothing is recorded as added or set through it. Some phones and passkeys set up \
+             before this version have no such record, and account requests and sessions on other \
              devices are not covered."
                 .to_string(),
         );

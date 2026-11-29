@@ -396,9 +396,10 @@ that were added after the removed one are listed as "may have been added through
 the same way.
 
 **Where you can see these lists today:** the Kaiku apps released so far do **not** show them yet;
-the notice says only that the phone was removed. Your admin sees them when removing a phone with
-the `kaiku-admin` command, and in the list of your phones there. So after a phone was stolen, ask
-your admin to remove it and to go through the list with you.
+the notice says only that the phone was removed. The lists are in your account's security events
+on the server (`GET /api/me/security-events`), which no app shows yet. Your admin sees them when
+removing a phone with the `kaiku-admin` command, and in the list of your phones there. So after a
+phone was stolen, ask your admin to remove it and to go through the list with you.
 
 **After a phone was in someone else's hands**, whatever the lists say: set a new password and set
 up your authenticator app again (if you use them), create new recovery codes, and look under
@@ -432,7 +433,7 @@ If your phone was **stolen**, or someone may know its screen lock, tell your adm
 ask them to remove it. That works immediately. A recovery takes at least a day, which is too slow
 against a thief who can unlock the phone. The names of what was added through the phone
 ([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)) are
-shown only when your admin removes it on the server with `kaiku-admin devices remove`; the admin
+printed when your admin removes it on the server with `kaiku-admin devices remove`; the admin
 panel's **Remove device now** works just as fast but shows no names (afterwards your admin can
 still see with `kaiku-admin devices list` what each of your phones and passkeys was added
 through). Look at them together, remove what you do not know, and renew your password,

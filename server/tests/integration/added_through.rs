@@ -2483,6 +2483,76 @@ async fn used_up_recovery_codes_are_not_named(pool: PgPool) {
     }
 }
 
+/// A password marked compromised and made active again with
+/// `kaiku-admin factor reset` is the same secret, but no longer named by the
+/// removal of the phone it was set through (its generation changed when it
+/// was marked compromised).
+#[sqlx::test]
+async fn a_password_reset_after_compromise_is_no_longer_named(pool: PgPool) {
+    use vc_server::auth::factors::{self, Factor, FactorRef, StateCause};
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    let o = first_phone(&app, user).await;
+    let a = add_phone(&app, &o, "Phone A").await;
+    let pw = "Gruener-Hase-4711-Teich";
+    password_through(&app, &a, pw).await;
+    let hash_before: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let ctx = vc_server::auth::ctx::AuthCtx::from(&app.state);
+    let mut tx = pool.begin().await.unwrap();
+    let generation = factors::states(&mut tx, user)
+        .await
+        .unwrap()
+        .password
+        .generation;
+    assert!(factors::mark_compromised_tx(
+        &mut tx,
+        &ctx,
+        user,
+        FactorRef {
+            factor: Factor::Password,
+            generation,
+        },
+        StateCause::Report,
+        Actor::System,
+    )
+    .await
+    .unwrap());
+    tx.commit().await.unwrap();
+    let cli = vc_server::cli::CliCtx {
+        db: app.pool.clone(),
+        redis: app.state.redis.clone(),
+        config: (*app.config).clone(),
+    };
+    let args: Vec<String> = vec![
+        "factor".into(),
+        "reset".into(),
+        name.clone(),
+        "password".into(),
+    ];
+    let mut out = CliOut::default();
+    vc_server::cli::run(
+        &cli,
+        vc_server::cli::Command::parse(&args).unwrap(),
+        &mut out,
+    )
+    .await
+    .unwrap();
+    let (hash, pw_state): (String, String) =
+        sqlx::query_as("SELECT password_hash, password_state FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!((hash == hash_before, pw_state.as_str()), (true, "active"));
+    remove_device(&app, &o, a.row_id).await;
+    let d = removal_details(&pool, a.row_id).await;
+    assert!(d.get("password_set_through").is_none(), "{d}");
+}
+
 /// `kaiku-admin devices list` shows what each device and passkey was added
 /// through; `devices remove` prints what the removal names.
 #[sqlx::test]

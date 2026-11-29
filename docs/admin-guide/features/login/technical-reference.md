@@ -642,8 +642,9 @@ the passkey whose step-up was consumed at issue, `issuer_passkey_id`), a passkey
 session records the producer of the consumed `passkey.add` grant, and every other variant
 (`admin` for a new or an existing account, `request`, `registration`, `cli`) records `none`. Rows
 from before this was recorded keep NULL ("not known"), unless the upgrade found their set-up row
-(ended set-ups are deleted after 30 days). There is no foreign key (the parent may be in either
-table).
+(ended set-ups are deleted after 30 days); key devices that were not added through another
+authenticator (`enrolled_via` other than `own`) record `none`. There is no foreign key (the parent
+may be in either table).
 
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
@@ -866,14 +867,19 @@ parents down through every state; "the tree" below means all of these rows.
   `password_set`/`password_changed` and `authenticator_added {type: totp}` events record the grant's
   producer and the `generation` they made (named while it equals the account's current generation
   and the factor exists); `recovery_codes_created` records the producer in the transaction that
-  wrote the codes (named while codes of the current generation carry that creation time);
+  wrote the codes (named while codes of the current generation carry that creation time and one of
+  them is unused). A completed account request replaces (self-service) or voids (admin) the
+  recovery codes before it revokes the devices named lost, so their notices never name the outgoing
+  set. A password or authenticator app that was marked compromised and later made active again
+  (with `kaiku-admin factor reset` or by a completed account request) is no longer named, even when
+  it was set through the removed phone or passkey;
 - `maybe_identities_linked_through: [{id, provider, by}]`: still-linked OIDC identities that may have
   been linked through the tree: the identity of a provider linked within 20 minutes (twice the
   10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
   provider exchange) after an `identity.link` step-up for that provider produced by an
-  authenticator of the tree. The step-up records the provider (an account has at most one identity per provider), but
-  the link records neither the step-up nor an event, so the connection is inferred from the time;
-  every such step-up counts (`by` names the newest of them).
+  authenticator of the tree. The step-up records the provider (an account has at most one
+  identity per provider), but the link records neither the step-up nor an event, so the
+  connection is inferred from the time; every such step-up counts (`by` names the newest of them).
 
 `by: {type, id, label}` on the contact, the factors and each identity is the authenticator of the
 tree whose step-up set it: the removed one itself, an earlier key it replaced, or one added
@@ -1051,14 +1057,16 @@ Residual risks (spec B.6, as implemented):
    reported with "That wasn't me": the removal's notice names it (`details.added_through`), and the
    owner or admin must remove it by hand. Nothing is revoked with its parent, so an honest new phone
    set up with the old one survives the old one's retirement. For authenticators from before the
-   parent was recorded the notice can only say "may have been added through it". A thief who added
-   his own phone and then removed the stolen one himself keeps his phone; the owner gets both
-   notices. What the thief set with the phone (password, authenticator app, recovery codes, an
-   account request) stays too: a password and authenticator app he set still sign in (chat only)
-   after the phone is removed. The removal names them where it can (section 11), but the owner must
-   renew them and cancel a request he did not start. Until the apps show the names, only an admin
-   reads them (`kaiku-admin`, the admin API). When the operator changes the passkey domain (RP ID), every passkey is revoked without a
-   notice, so nothing names what was added through them either.
+   parent was recorded the notice can only say "may have been added through it". A phone or
+   passkey added through another one stays active when that one is removed, whoever removes it;
+   each addition and each removal records its own notice. What the thief set with the phone
+   (password, authenticator app, recovery codes, an account request) stays too: a password and
+   authenticator app he set still sign in (chat only) after the phone is removed. The removal names
+   them where it can (section 11), but the owner must renew them and cancel a request he did not
+   start. Until the apps show the names, they are in the owner's security events
+   (`GET /api/me/security-events`), the elevated admin log and `kaiku-admin devices remove`. When
+   the operator changes the passkey domain (RP ID), every passkey is revoked without a notice, so
+   nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
 10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same
