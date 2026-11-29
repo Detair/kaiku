@@ -120,8 +120,21 @@ first one needs a one-time **server setup code** (not the setup code that sets u
 | Single sign-on | A first sign-in through single sign-on never becomes admin. With no account on the server it is refused (`REGISTRATION_DISABLED`), whatever the policy. An installation that uses only single sign-on creates its first account locally with the code and links single sign-on to it afterwards. |
 
 If several server instances start at the same time on one database, or the server restarts in a
-loop, each start replaces the stored code: only the code from the **last** line works. Use
-`kaiku-admin setup-code` when in doubt.
+loop, each start replaces the stored code: only the **newest stored** code works. After starts that
+overlap, the last line in the output need not be that code; run `kaiku-admin setup-code` for a new
+one. Use `kaiku-admin setup-code` whenever in doubt.
+
+**The first account's 30 minutes.** The first account is removed like every new account when it
+binds no passkey or key phone within 30 minutes:
+
+- If the server then has no account, it makes a new code within a minute (start again with it).
+- If the registration policy is `open` (a server that was set up before keeps its policy) and
+  someone else registered in the meantime, that person's account stays and the server is left
+  **without an admin**. No code is made, because the server has an account, and
+  `kaiku-admin setup-code` refuses for the same reason.
+
+Finish the first account's set-up (a passkey or a key phone) before you open registration. On a
+server with registration `closed` this cannot happen: nobody else can register.
 
 ### The one rule that decides day 1
 
@@ -631,14 +644,16 @@ Only the **newest** code is valid, from the server's output or from `kaiku-admin
 `kaiku-admin` never appears in the server's output, so after running it the last line in the output
 is no longer valid. The server writes a new `First account:` line by itself at every start, within
 about a minute when it has no account and no valid code, and so once a day while it has no account;
-`docker compose logs server | grep "server setup code" | tail -n 1` shows the newest line. The registration answers
+`docker compose logs server | grep "server setup code" | tail -n 1` shows the last line. After
+server starts that overlap, the last line need not be the newest code: run `kaiku-admin setup-code`.
+The registration answers
 `SETUP_CODE_REQUIRED` (403) for a wrong, expired or missing code; it does not say which.
 
 | Error code or symptom | Meaning | What to do |
 |---|---|---|
 | `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid server setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
 | `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the server setup code | Register locally with the code first; link single sign-on afterwards. |
-| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache), or with the current desktop app. |
+| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache), or with the current desktop app that signs in to this server. |
 
 ### Sign-in errors members report
 

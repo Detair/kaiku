@@ -57,7 +57,8 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    code is valid, whether it came from the server's output or from `kaiku-admin`. A code made with
    `kaiku-admin` never appears in the server's output, so after running it the last line in the
    output is no longer valid. A server without account writes one line at each start and one per
-   day (when the previous code expires).
+   day (when the previous code expires). After starts that overlap (several instances, or a restart
+   loop), the last line need not be the newest code: run `kaiku-admin setup-code`.
 2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
    shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
    user name and a password. The current desktop app shows the same field and creates the first
@@ -67,6 +68,9 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    If you do not, the account is removed again (like every new account that binds nothing in
    30 minutes); the server then has no account, and within a minute it writes a new
    `First account:` line with a new code (or run `kaiku-admin setup-code`). Start again at step 2.
+   If the registration policy is already `open` (a server that was set up before keeps its policy)
+   and someone else registered in the meantime, the server keeps that account and is left without
+   an admin; no new code is made. Finish the first account's set-up before you open registration.
    A passkey only works at the address in `PUBLIC_URL` (https, or `http://localhost` on the server
    itself); a browser refuses it at another address such as `http://192.168.1.20:8080`. Open
    `PUBLIC_URL` instead, or choose **Use the Kaiku app on your phone** to make your phone the key.
