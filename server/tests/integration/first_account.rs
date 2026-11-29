@@ -107,6 +107,23 @@ async fn existing_server_policy_unchanged(pool: PgPool) {
     );
 }
 
+/// Bot accounts are no persons, here as everywhere: a server never set up
+/// with only the system account and a bot starts closed.
+#[sqlx::test(migrations = false)]
+async fn a_server_with_only_a_bot_starts_closed(pool: PgPool) {
+    apply_until(&pool, FIRST_RUN_CLOSED).await;
+    sqlx::query(
+        "INSERT INTO users (username, display_name, is_bot, bot_owner_id)
+         VALUES ('robo', 'Robo', true, $1)",
+    )
+    .bind(vc_server::system_account::SYSTEM_USER_ID)
+    .execute(&pool)
+    .await
+    .unwrap();
+    apply_from(&pool, FIRST_RUN_CLOSED).await;
+    assert_eq!(policy(&pool).await, "closed");
+}
+
 #[sqlx::test(migrations = false)]
 async fn completed_setup_keeps_its_policy_without_accounts(pool: PgPool) {
     apply_until(&pool, FIRST_RUN_CLOSED).await;
