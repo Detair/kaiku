@@ -1726,10 +1726,18 @@ async fn test_leave_during_final_validation_read_discloses_nothing(pool: PgPool)
 async fn test_block_during_snapshot_is_honoured(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let server = spawn_test_server(app.router.clone()).await;
+    let redis = db::create_redis_client(&app.config.redis_url)
+        .await
+        .expect("connect test Valkey");
     let (u, b, _guild) = presence_pair(&pool, false).await;
     let token_u = generate_access_token(&app.config, u);
     let token_b = generate_access_token(&app.config, b);
     let _ws_u = connect_ready(&server, &token_u).await;
+    // `u`'s socket registers (and publishes `online`) only after its `ready`.
+    // Wait for it: published after `b` subscribed, that `online` would reach
+    // `b` live before the block, and the block would then rightly end it
+    // with a final `offline`.
+    wait_for_sockets(&redis, u, 1).await;
 
     // `b` connects; its connect snapshot stops before queuing anything.
     let pause = vc_server::ws::test_hooks::pause_in_snapshot(b);
@@ -1744,6 +1752,8 @@ async fn test_block_during_snapshot_is_honoured(pool: PgPool) {
     pause.release.notify_one();
 
     expect_nothing_about(&mut ws_b, u).await;
+
+    redis.quit().await.expect("quit test Valkey client");
 }
 
 /// (c) After `u` blocks `b`, `u`'s next update is not forwarded to `b`, even
