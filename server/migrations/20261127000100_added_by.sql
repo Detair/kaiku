@@ -121,8 +121,7 @@ UPDATE approval_devices n
                              ELSE n.enrolled_via
                          END;
 
--- Children of an authenticator, for the removal notice.
-CREATE INDEX idx_approval_devices_added_by ON approval_devices (user_id, added_by_id)
-    WHERE added_by_id IS NOT NULL;
-CREATE INDEX idx_passkeys_added_by ON passkeys (user_id, added_by_id)
-    WHERE added_by_id IS NOT NULL;
+-- All key devices and passkeys of an account, whatever their state: the
+-- removal notice reads them once.
+CREATE INDEX idx_approval_devices_account ON approval_devices (user_id);
+CREATE INDEX idx_passkeys_account ON passkeys (user_id);
