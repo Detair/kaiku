@@ -309,6 +309,110 @@ struct Node {
     parent_label: Option<String>,
 }
 
+/// The account's key devices and passkeys (`$1`), all states, as the walk
+/// needs them.
+const ACCOUNT_ROWS: &str = "SELECT 'key_device'::text AS kind, id, label, state, created_at,
+                                   revoked_at, added_by_type, added_by_id, replaces_id
+                              FROM approval_devices WHERE user_id = $1
+                            UNION ALL
+                            SELECT 'passkey'::text, id, label, state, created_at,
+                                   revoked_at, added_by_type, added_by_id, NULL::uuid
+                              FROM passkeys WHERE user_id = $1";
+
+/// One key device (`replaces_id` set only here) or passkey of the account,
+/// as `named_by_removal` reads it.
+#[derive(sqlx::FromRow, Clone)]
+struct AccountRow {
+    kind: String,
+    id: Uuid,
+    label: String,
+    state: String,
+    created_at: DateTime<Utc>,
+    revoked_at: Option<DateTime<Utc>>,
+    added_by_type: Option<String>,
+    added_by_id: Option<Uuid>,
+    replaces_id: Option<Uuid>,
+}
+
+/// The tree a removal of `(kind, id)` walks, over the account's `rows`.
+///
+/// The start set is `(kind, id)` (whether or not it is a row of the
+/// account) and, transitively, the key device a key device of the account
+/// replaced, when that is a key device of the account too. The tree is the
+/// start set and every row whose `(added_by_type, added_by_id)` names a node
+/// of the tree (also a node that is not a row of the account). Each node
+/// that is a row comes out once, with whether it is in the start set and
+/// its parent when the parent is a row; ordered by creation time, then id.
+/// Each row is visited at most once, so wrong data with a cycle cannot loop.
+fn walk(rows: &[AccountRow], kind: &str, id: Uuid) -> Vec<Node> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    let by_key: HashMap<(&str, Uuid), &AccountRow> =
+        rows.iter().map(|r| ((r.kind.as_str(), r.id), r)).collect();
+    let mut children: HashMap<(&str, Uuid), Vec<&AccountRow>> = HashMap::new();
+    for r in rows {
+        if let (Some(t), Some(p)) = (r.added_by_type.as_deref(), r.added_by_id) {
+            children.entry((t, p)).or_default().push(r);
+        }
+    }
+    // The start set: `(kind, id)` and the keys it replaced.
+    let mut start: HashSet<(&str, Uuid)> = HashSet::new();
+    start.insert((kind, id));
+    let mut queue: VecDeque<(&str, Uuid)> = VecDeque::from([(kind, id)]);
+    let mut tree: Vec<(&str, Uuid)> = Vec::new();
+    while let Some(node) = queue.pop_front() {
+        tree.push(node);
+        if node.0 != "key_device" {
+            continue;
+        }
+        let replaced = by_key
+            .get(&node)
+            .and_then(|d| d.replaces_id)
+            .filter(|r| by_key.contains_key(&("key_device", *r)));
+        if let Some(r) = replaced {
+            if start.insert(("key_device", r)) {
+                queue.push_back(("key_device", r));
+            }
+        }
+    }
+    // The tree below the start set.
+    let mut seen: HashSet<(&str, Uuid)> = start.clone();
+    let mut i = 0;
+    while i < tree.len() {
+        let node = tree[i];
+        i += 1;
+        for c in children.get(&node).into_iter().flatten() {
+            let key = (c.kind.as_str(), c.id);
+            if seen.insert(key) {
+                tree.push(key);
+            }
+        }
+    }
+    let mut nodes: Vec<Node> = tree
+        .iter()
+        .filter_map(|key| by_key.get(key))
+        .map(|r| {
+            let parent = match (r.added_by_type.as_deref(), r.added_by_id) {
+                (Some(t), Some(p)) => by_key.get(&(t, p)),
+                _ => None,
+            };
+            Node {
+                kind: r.kind.clone(),
+                id: r.id,
+                label: r.label.clone(),
+                state: r.state.clone(),
+                created_at: r.created_at,
+                revoked_at: r.revoked_at,
+                start: start.contains(&(r.kind.as_str(), r.id)),
+                parent_type: parent.map(|p| p.kind.clone()),
+                parent_id: parent.map(|p| p.id),
+                parent_label: parent.map(|p| p.label.clone()),
+            }
+        })
+        .collect();
+    nodes.sort_by_key(|n| (n.created_at, n.id));
+    nodes
+}
+
 /// What the removal of `a` (an authenticator of `user_id`) names. Reads
 /// only; the caller holds the account lock.
 ///
@@ -327,67 +431,15 @@ pub async fn named_by_removal(
     user_id: Uuid,
     a: AuthenticatorRef,
 ) -> sqlx::Result<Named> {
-    // UNION (not UNION ALL) keeps each row once, so wrong data with a cycle
-    // cannot loop. Revoked rows are walked through but not named. Each
-    // level reads its children through the parent-edge indexes, and each
-    // node's row and parent are read by primary key (only the account's own
-    // rows): the cost grows with the size of the tree, never with its depth
-    // times the account's rows, whatever the planner's row estimates.
-    let nodes: Vec<Node> = sqlx::query_as(
-        "WITH RECURSIVE start(kind, id) AS (
-             SELECT $2::text, $3::uuid
-             UNION
-             SELECT 'key_device'::text, r.id
-               FROM start s
-               JOIN approval_devices d ON s.kind = 'key_device' AND d.id = s.id
-                                      AND d.user_id = $1
-               JOIN approval_devices r ON r.id = d.replaces_id AND r.user_id = $1
-         ), tree(kind, id) AS (
-             SELECT kind, id FROM start
-             UNION
-             SELECT c.kind, c.id
-               FROM tree t
-               CROSS JOIN LATERAL (
-                   SELECT 'key_device'::text AS kind, d.id
-                     FROM approval_devices d
-                    WHERE d.user_id = $1 AND d.added_by_id = t.id AND d.added_by_type = t.kind
-                   UNION ALL
-                   SELECT 'passkey'::text, p.id
-                     FROM passkeys p
-                    WHERE p.user_id = $1 AND p.added_by_id = t.id AND p.added_by_type = t.kind
-               ) c
-         )
-         SELECT c.kind, c.id, c.label, c.state, c.created_at, c.revoked_at,
-                EXISTS (SELECT 1 FROM start s WHERE s.kind = c.kind AND s.id = c.id) AS start,
-                p.kind AS parent_type, p.id AS parent_id, p.label AS parent_label
-           FROM tree t
-           CROSS JOIN LATERAL (
-               SELECT 'key_device'::text AS kind, d.id, d.label, d.state, d.created_at,
-                      d.revoked_at, d.added_by_type, d.added_by_id
-                 FROM approval_devices d
-                WHERE t.kind = 'key_device' AND d.id = t.id AND d.user_id = $1
-               UNION ALL
-               SELECT 'passkey'::text, k.id, k.label, k.state, k.created_at,
-                      k.revoked_at, k.added_by_type, k.added_by_id
-                 FROM passkeys k
-                WHERE t.kind = 'passkey' AND k.id = t.id AND k.user_id = $1
-           ) c
-           LEFT JOIN LATERAL (
-               SELECT 'key_device'::text AS kind, d.id, d.label
-                 FROM approval_devices d
-                WHERE c.added_by_type = 'key_device' AND d.id = c.added_by_id AND d.user_id = $1
-               UNION ALL
-               SELECT 'passkey'::text, k.id, k.label
-                 FROM passkeys k
-                WHERE c.added_by_type = 'passkey' AND k.id = c.added_by_id AND k.user_id = $1
-           ) p ON TRUE
-          ORDER BY c.created_at, c.id",
-    )
-    .bind(user_id)
-    .bind(a.as_str())
-    .bind(a.id)
-    .fetch_all(&mut *conn)
-    .await?;
+    // One read of the account's phones and passkeys; the start set, the
+    // tree below it and each node's parent are worked out in memory
+    // (`walk`). The cost grows with the number of rows read and does not
+    // depend on query plans.
+    let rows: Vec<AccountRow> = sqlx::query_as(ACCOUNT_ROWS)
+        .bind(user_id)
+        .fetch_all(&mut *conn)
+        .await?;
+    let nodes = walk(&rows, a.as_str(), a.id);
     let added_through: Vec<NamedAuthenticator> = nodes
         .iter()
         .filter(|n| !n.start && n.state == "active")
@@ -745,5 +797,380 @@ mod tests {
         let mut left = left;
         left.sort();
         assert_eq!(left, want);
+    }
+
+    // ------------------------------------------------------------------
+    // The in-memory walk returns exactly what the recursive statement it
+    // replaced returned, on generated data (fixed seed).
+    // ------------------------------------------------------------------
+
+    /// The recursive statement the walk replaced, unchanged (`$1` user,
+    /// `$2` kind, `$3` id); the reference for `walk`.
+    const REFERENCE_WALK: &str = "WITH RECURSIVE authenticators AS (
+             SELECT 'key_device'::text AS kind, id, label, state, created_at, revoked_at,
+                    added_by_type, added_by_id
+               FROM approval_devices WHERE user_id = $1
+             UNION ALL
+             SELECT 'passkey'::text, id, label, state, created_at, revoked_at,
+                    added_by_type, added_by_id
+               FROM passkeys WHERE user_id = $1
+         ), start(kind, id) AS (
+             SELECT $2::text, $3::uuid
+             UNION
+             SELECT 'key_device'::text, r.id
+               FROM start s
+               JOIN approval_devices d ON s.kind = 'key_device' AND d.id = s.id
+                                      AND d.user_id = $1
+               JOIN approval_devices r ON r.id = d.replaces_id AND r.user_id = $1
+         ), tree(kind, id) AS (
+             SELECT kind, id FROM start
+             UNION
+             SELECT c.kind, c.id
+               FROM tree t
+               JOIN authenticators c ON c.added_by_type = t.kind AND c.added_by_id = t.id
+         )
+         SELECT c.kind, c.id, c.label, c.state, c.created_at, c.revoked_at,
+                EXISTS (SELECT 1 FROM start s WHERE s.kind = c.kind AND s.id = c.id) AS start,
+                p.kind AS parent_type, p.id AS parent_id, p.label AS parent_label
+           FROM tree t
+           JOIN authenticators c ON c.kind = t.kind AND c.id = t.id
+           LEFT JOIN authenticators p ON p.kind = c.added_by_type AND p.id = c.added_by_id
+          ORDER BY c.created_at, c.id";
+
+    /// A small deterministic generator (xorshift64*).
+    struct Gen(u64);
+
+    impl Gen {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+        fn chance(&mut self, percent: u64) -> bool {
+            self.below(100) < percent
+        }
+        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len() as u64) as usize]
+        }
+        fn uuid(&mut self) -> Uuid {
+            Uuid::from_u64_pair(self.next(), self.next())
+        }
+    }
+
+    /// One generated row (`user`, kind, id, origin, replaced key, ...).
+    struct GenRow {
+        user: Uuid,
+        kind: &'static str,
+        id: Uuid,
+        state: &'static str,
+        created_at: DateTime<Utc>,
+        added_by_type: Option<String>,
+        added_by_id: Option<Uuid>,
+        replaces_id: Option<Uuid>,
+    }
+
+    /// A forest of 2–4 accounts with key devices and passkeys in every
+    /// state, creation times with ties, origins NULL / `none` / either kind
+    /// in the same account / another account / a missing id / itself /
+    /// an unknown type, and replaced keys NULL / the same account (chains
+    /// and cycles) / another account / a missing id / itself.
+    fn forest(g: &mut Gen) -> Vec<GenRow> {
+        let base = DateTime::parse_from_rfc3339("2026-11-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let users: Vec<Uuid> = (0..2 + g.below(3)).map(|_| g.uuid()).collect();
+        let mut rows: Vec<GenRow> = Vec::new();
+        for &user in &users {
+            for (kind, max) in [("key_device", 13), ("passkey", 8)] {
+                for _ in 0..g.below(max) {
+                    // Now and then a passkey shares a key device's id.
+                    let id = match rows.iter().filter(|r| r.kind == "key_device").count() {
+                        n if kind == "passkey" && n > 0 && g.chance(5) => {
+                            let k = g.below(n as u64) as usize;
+                            let id = rows
+                                .iter()
+                                .filter(|r| r.kind == "key_device")
+                                .nth(k)
+                                .unwrap()
+                                .id;
+                            if rows.iter().any(|r| r.kind == "passkey" && r.id == id) {
+                                g.uuid()
+                            } else {
+                                id
+                            }
+                        }
+                        _ => g.uuid(),
+                    };
+                    rows.push(GenRow {
+                        user,
+                        kind,
+                        id,
+                        state: g.pick(&["active", "revoked", "pending"]),
+                        created_at: base + chrono::Duration::minutes(g.below(8) as i64),
+                        added_by_type: None,
+                        added_by_id: None,
+                        replaces_id: None,
+                    });
+                }
+            }
+        }
+        let n = rows.len();
+        for i in 0..n {
+            let user = rows[i].user;
+            let own: Vec<usize> = (0..n).filter(|&j| rows[j].user == user).collect();
+            let other: Vec<usize> = (0..n).filter(|&j| rows[j].user != user).collect();
+            let (t, p): (Option<String>, Option<Uuid>) = match g.below(10) {
+                0 | 1 => (None, None),
+                2 => (Some("none".into()), None),
+                3..=5 => {
+                    let j = own[g.below(own.len() as u64) as usize];
+                    (Some(rows[j].kind.into()), Some(rows[j].id))
+                }
+                6 => {
+                    // The other kind of a row of the same account.
+                    let j = own[g.below(own.len() as u64) as usize];
+                    let k = if rows[j].kind == "key_device" {
+                        "passkey"
+                    } else {
+                        "key_device"
+                    };
+                    (Some(k.into()), Some(rows[j].id))
+                }
+                7 if !other.is_empty() => {
+                    let j = other[g.below(other.len() as u64) as usize];
+                    (Some(rows[j].kind.into()), Some(rows[j].id))
+                }
+                8 => (
+                    Some(g.pick(&["key_device", "passkey"]).into()),
+                    Some(g.uuid()),
+                ),
+                9 if g.chance(50) => (Some(rows[i].kind.into()), Some(rows[i].id)),
+                _ => (
+                    Some(g.pick(&["foo", "none"]).into()),
+                    if g.chance(50) {
+                        Some(rows[own[0]].id)
+                    } else {
+                        None
+                    },
+                ),
+            };
+            rows[i].added_by_type = t;
+            rows[i].added_by_id = p;
+            if rows[i].kind == "key_device" {
+                let own_dev: Vec<usize> = own
+                    .iter()
+                    .copied()
+                    .filter(|&j| rows[j].kind == "key_device")
+                    .collect();
+                rows[i].replaces_id = match g.below(10) {
+                    0..=3 => None,
+                    4..=6 => Some(rows[own_dev[g.below(own_dev.len() as u64) as usize]].id),
+                    7 if !other.is_empty() => {
+                        Some(rows[other[g.below(other.len() as u64) as usize]].id)
+                    }
+                    8 => Some(g.uuid()),
+                    _ => Some(rows[i].id),
+                };
+            }
+        }
+        rows
+    }
+
+    async fn insert(pool: &sqlx::PgPool, rows: &[GenRow]) {
+        for kind in ["key_device", "passkey"] {
+            let rs: Vec<&GenRow> = rows.iter().filter(|r| r.kind == kind).collect();
+            let ids: Vec<Uuid> = rs.iter().map(|r| r.id).collect();
+            let users: Vec<Uuid> = rs.iter().map(|r| r.user).collect();
+            let states: Vec<&str> = rs.iter().map(|r| r.state).collect();
+            let at: Vec<DateTime<Utc>> = rs.iter().map(|r| r.created_at).collect();
+            let types: Vec<Option<String>> = rs.iter().map(|r| r.added_by_type.clone()).collect();
+            let parents: Vec<Option<Uuid>> = rs.iter().map(|r| r.added_by_id).collect();
+            let replaces: Vec<Option<Uuid>> = rs.iter().map(|r| r.replaces_id).collect();
+            let sql = if kind == "key_device" {
+                "INSERT INTO approval_devices
+                    (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
+                     enrolled_via, activated_at, revoked_at, revoke_reason, added_by_type,
+                     added_by_id, replaces_id, created_at)
+                 SELECT id, u, gen_random_uuid(), '\\x01'::bytea, sha256(id::text::bytea),
+                        'per_use', 'D ' || id::text, st, 'own', at,
+                        CASE WHEN st = 'revoked' THEN at END,
+                        CASE WHEN st = 'revoked' THEN 'owner' END, t, p, r, at
+                   FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[],
+                               $5::text[], $6::uuid[], $7::uuid[]) AS x(id, u, st, at, t, p, r)"
+            } else {
+                "INSERT INTO passkeys
+                    (id, user_id, credential_id, credential, label, backup_eligible,
+                     backup_state, state, ready_at, revoked_at, added_by_type, added_by_id,
+                     created_at)
+                 SELECT id, u, sha256(id::text::bytea), '{}'::jsonb, 'P ' || id::text, false,
+                        false, st, CASE WHEN st = 'pending' THEN at END,
+                        CASE WHEN st = 'revoked' THEN at END, t, p, at
+                   FROM unnest($1::uuid[], $2::uuid[], $3::text[], $4::timestamptz[],
+                               $5::text[], $6::uuid[], $7::uuid[]) AS x(id, u, st, at, t, p, r)"
+            };
+            sqlx::query(sql)
+                .bind(&ids)
+                .bind(&users)
+                .bind(&states)
+                .bind(&at)
+                .bind(&types)
+                .bind(&parents)
+                .bind(&replaces)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    type Row = (
+        String,
+        Uuid,
+        String,
+        String,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        bool,
+        Option<String>,
+        Option<Uuid>,
+        Option<String>,
+    );
+
+    fn rows_of(nodes: Vec<Node>) -> Vec<Row> {
+        nodes
+            .into_iter()
+            .map(|n| {
+                (
+                    n.kind,
+                    n.id,
+                    n.label,
+                    n.state,
+                    n.created_at,
+                    n.revoked_at,
+                    n.start,
+                    n.parent_type,
+                    n.parent_id,
+                    n.parent_label,
+                )
+            })
+            .collect()
+    }
+
+    /// The same rows in the same order; rows that tie on (created_at, id)
+    /// (a passkey sharing a key device's id) in either order.
+    fn same(reference: &[Row], walked: &[Row]) -> bool {
+        let keys = |v: &[Row]| v.iter().map(|r| (r.4, r.1)).collect::<Vec<_>>();
+        let mut a = reference.to_vec();
+        let mut b = walked.to_vec();
+        a.sort_by(|x, y| (x.4, x.1, &x.0).cmp(&(y.4, y.1, &y.0)));
+        b.sort_by(|x, y| (x.4, x.1, &x.0).cmp(&(y.4, y.1, &y.0)));
+        keys(reference) == keys(walked) && a == b
+    }
+
+    /// Generated forests: for every start point the walk over the account's
+    /// rows equals the recursive statement. The foreign keys to `users` and
+    /// the checks on the origin columns are dropped so that rows can name
+    /// accounts that do not exist and carry unknown or odd origins.
+    #[sqlx::test]
+    async fn walk_equals_the_recursive_statement(pool: sqlx::PgPool) {
+        for sql in [
+            "ALTER TABLE approval_devices DROP CONSTRAINT approval_devices_user_id_fkey",
+            "ALTER TABLE passkeys DROP CONSTRAINT passkeys_user_id_fkey",
+            "ALTER TABLE approval_devices DROP CONSTRAINT approval_devices_added_by_type",
+            "ALTER TABLE approval_devices DROP CONSTRAINT approval_devices_added_by_pair",
+            "ALTER TABLE passkeys DROP CONSTRAINT passkeys_added_by_type",
+            "ALTER TABLE passkeys DROP CONSTRAINT passkeys_added_by_pair",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
+        let forests: u64 = std::env::var("WALK_FORESTS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(250);
+        let mut g = Gen(0x5eed_2026_1129_0001);
+        let mut conn = pool.acquire().await.unwrap();
+        let (mut starts, mut non_empty, mut compared, mut mismatches) = (0, 0, 0, Vec::new());
+        for f in 0..forests {
+            let rows = forest(&mut g);
+            insert(&pool, &rows).await;
+            if f % 3 == 2 {
+                sqlx::query("ANALYZE approval_devices, passkeys")
+                    .execute(&mut *conn)
+                    .await
+                    .unwrap();
+            }
+            let mut users: Vec<Uuid> = rows.iter().map(|r| r.user).collect();
+            users.dedup();
+            users.push(g.uuid()); // an account that does not exist
+            for &user in &users {
+                let account: Vec<AccountRow> = sqlx::query_as(ACCOUNT_ROWS)
+                    .bind(user)
+                    .fetch_all(&mut *conn)
+                    .await
+                    .unwrap();
+                let mut points: Vec<(String, Uuid)> = Vec::new();
+                for r in &rows {
+                    let wrong = if r.kind == "key_device" {
+                        "passkey"
+                    } else {
+                        "key_device"
+                    };
+                    if r.user == user {
+                        points.push((r.kind.into(), r.id));
+                        if g.chance(30) {
+                            points.push((wrong.into(), r.id));
+                        }
+                    } else if g.chance(8) {
+                        points.push((r.kind.into(), r.id));
+                    }
+                }
+                points.push(("key_device".into(), g.uuid()));
+                points.push(("passkey".into(), g.uuid()));
+                if let Some(r) = rows.iter().find(|r| r.user == user) {
+                    for k in ["foo", "none", ""] {
+                        points.push((k.into(), r.id));
+                    }
+                }
+                for (kind, id) in points {
+                    let reference: Vec<Node> = sqlx::query_as(REFERENCE_WALK)
+                        .bind(user)
+                        .bind(&kind)
+                        .bind(id)
+                        .fetch_all(&mut *conn)
+                        .await
+                        .unwrap();
+                    let reference = rows_of(reference);
+                    let walked = rows_of(walk(&account, &kind, id));
+                    starts += 1;
+                    compared += reference.len();
+                    if !reference.is_empty() {
+                        non_empty += 1;
+                    }
+                    if !same(&reference, &walked) {
+                        mismatches.push(format!(
+                            "forest {f} user {user} start ({kind}, {id}):\n  reference {reference:?}\n  walk      {walked:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "walk vs statement: {forests} forests, {starts} start points, {non_empty} non-empty, \
+             {compared} rows compared, {} mismatches",
+            mismatches.len()
+        );
+        assert!(
+            mismatches.is_empty(),
+            "{} of {starts} differ; first: {}",
+            mismatches.len(),
+            mismatches[0]
+        );
+        assert!(
+            non_empty > starts / 3,
+            "too few non-empty results: {non_empty}"
+        );
     }
 }
