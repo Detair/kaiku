@@ -1967,6 +1967,394 @@ async fn recovery_codes_in_force_are_named_and_a_replaced_password_is_not(pool: 
     );
 }
 
+/// Recovery codes created through `by` (full session + grant) → the codes.
+async fn codes_through(app: &TestApp, by: &KeyDeviceFixture) -> Vec<String> {
+    grant_step_up(
+        &app.pool,
+        by.session_id.unwrap(),
+        "recovery_codes.create",
+        "",
+    )
+    .await;
+    let (s, r) = call(
+        app,
+        Method::POST,
+        "/auth/recovery-codes",
+        &by.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+    r["recovery_codes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The password set through `by` (full session + grant).
+async fn password_through(app: &TestApp, by: &KeyDeviceFixture, pw: &str) {
+    grant_step_up(&app.pool, by.session_id.unwrap(), "password.set", "").await;
+    let (s, r) = call(
+        app,
+        Method::POST,
+        "/auth/me/password",
+        &by.access_token,
+        json!({ "new_password": pw }),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+}
+
+/// The authenticator app set through `by` (full session + grant).
+async fn totp_through(app: &TestApp, by: &KeyDeviceFixture, name: &str) {
+    use fred::interfaces::KeysInterface;
+    grant_step_up(&app.pool, by.session_id.unwrap(), "totp.set", "").await;
+    let (s, setup) = call(
+        app,
+        Method::POST,
+        "/auth/mfa/setup",
+        &by.access_token,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{setup}");
+    let totp = totp_for(setup["secret"].as_str().unwrap(), name);
+    let _: Result<(), _> = app
+        .state
+        .redis
+        .del::<(), _>(format!("mfa:totp_step:{}", by.user_id))
+        .await;
+    let (s, r) = call(
+        app,
+        Method::POST,
+        "/auth/mfa/verify",
+        &by.access_token,
+        json!({"code": totp.generate_current().unwrap()}),
+    )
+    .await;
+    assert_eq!(s, 200, "{r}");
+}
+
+async fn usable_codes(pool: &PgPool, user: Uuid) -> i64 {
+    vc_server::auth::recovery_codes::left(pool, user)
+        .await
+        .unwrap()
+}
+
+/// What a self-service request stages before Finish.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Staged {
+    Phone,
+    PhoneAndPassword,
+    PhoneAndTotp,
+}
+
+/// A self-service recovery request started with one of `codes` and the
+/// password `pw`, every key phone named lost; once ready a new phone (and
+/// what `staged` adds) is staged and the request finished → Finish's body.
+async fn self_request_finished(
+    app: &TestApp,
+    name: &str,
+    codes: &[String],
+    pw: &str,
+    staged: Staged,
+) -> Value {
+    use super::account_requests::post;
+    let (s, b) = post(
+        app,
+        "/auth/account-requests",
+        None,
+        &[("X-Kaiku-Client", "android")],
+        json!({"username": name, "purpose": "recovery", "recovery_code": codes[0],
+               "second": {"type": "password", "password": pw},
+               "lost": "all_key_devices"}),
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+    let secret = b["request_secret"].as_str().unwrap().to_string();
+    let id: Uuid = b["request"]["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query("UPDATE account_requests SET ready_at = NOW() - INTERVAL '1 second' WHERE id = $1")
+        .bind(id)
+        .execute(&app.pool)
+        .await
+        .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    let hdr = [("X-Kaiku-Request-Secret", secret.as_str())];
+    let (s, issued) = post(
+        app,
+        "/auth/account-requests/current/enrollments",
+        None,
+        &hdr,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let phone = Phone::new();
+    let (s, own) = super::enrollments::claim_own(
+        app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        ("X-Kaiku-Request-Secret", &secret),
+    )
+    .await;
+    assert_eq!(s, 201, "{own}");
+    let req = |method: Method, uri: &str, body: Value| {
+        let req = super::helpers::login::peer_request(method, uri)
+            .header("Content-Type", "application/json")
+            .header("X-Kaiku-Request-Secret", secret.as_str())
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        app.oneshot(req)
+    };
+    if staged == Staged::PhoneAndPassword {
+        let resp = req(
+            Method::PUT,
+            "/auth/account-requests/current/password",
+            json!({"password": "a perfectly fine passphrase 9"}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+    if staged == Staged::PhoneAndTotp {
+        use fred::interfaces::KeysInterface;
+        let resp = req(
+            Method::POST,
+            "/auth/account-requests/current/totp",
+            json!({}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        let setup = super::helpers::body_to_json_lenient(resp).await;
+        let totp = totp_for(setup["secret"].as_str().unwrap(), name);
+        let user: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = $1")
+            .bind(name)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+        let _: Result<(), _> = app
+            .state
+            .redis
+            .del::<(), _>(format!("mfa:totp_step:{user}"))
+            .await;
+        let resp = req(
+            Method::POST,
+            "/auth/account-requests/current/totp/verify",
+            json!({"code": totp.generate_current().unwrap()}),
+        )
+        .await;
+        assert_eq!(resp.status().as_u16(), 200);
+    }
+    let (s, done) = post(
+        app,
+        "/auth/account-requests/current/finish",
+        None,
+        &hdr,
+        json!({}),
+    )
+    .await;
+    assert_eq!(s, 200, "{done}");
+    assert_eq!(done["request"]["state"], "completed", "{done}");
+    done
+}
+
+/// An account whose only key phone set the password and created the
+/// recovery codes, plus an admin as canceller → (user, name, phone, codes).
+async fn account_with_lost_phone(
+    app: &TestApp,
+    pw: &str,
+) -> (Uuid, String, KeyDeviceFixture, Vec<String>) {
+    super::account_requests::admin_with_device(app).await;
+    let (user, name) = create_test_user(&app.pool).await;
+    let lost = first_phone(app, user).await;
+    password_through(app, &lost, pw).await;
+    let codes = codes_through(app, &lost).await;
+    (user, name, lost, codes)
+}
+
+/// A request an admin completes replaces nothing and voids the recovery
+/// codes the lost phone had created: its removal does not name them as in
+/// force.
+#[sqlx::test]
+async fn request_completion_by_an_admin_names_no_voided_codes(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let (admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, admin).await;
+    let adev = first_phone(&app, admin).await;
+    let (other_admin, _) = create_test_user(&pool).await;
+    make_admin(&pool, other_admin).await;
+    first_phone(&app, other_admin).await;
+    let (user, _) = create_test_user(&pool).await;
+    sqlx::query("UPDATE users SET first_activity_at = NOW() - INTERVAL '1 day' WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let lost = first_phone(&app, user).await;
+    codes_through(&app, &lost).await;
+    grant_step_up(
+        &pool,
+        adev.session_id.unwrap(),
+        "admin.enrollment.issue",
+        &user.to_string(),
+    )
+    .await;
+    let (s, issued) = call(
+        &app,
+        Method::POST,
+        &format!("/api/admin/users/{user}/enrollments"),
+        &adev.access_token,
+        json!({"mode": "recovery",
+               "claimant_check": {"method": "called_back", "note": "called back"},
+               "lost_device_ids": [lost.row_id]}),
+    )
+    .await;
+    assert_eq!(s, 201, "{issued}");
+    let phone = Phone::new();
+    let (s, claimed) = claim_with(
+        &app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        "New phone",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let (s, b) = type_code_on(&app, &adev, id, claimed["code"].as_str().unwrap()).await;
+    assert_eq!(s, 200, "{b}");
+    sqlx::query(
+        "UPDATE account_requests SET ready_at = NOW() - INTERVAL '1 second' WHERE user_id = $1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    assert_eq!(
+        state(&pool, "approval_devices", lost.row_id).await,
+        "revoked"
+    );
+    let d = removal_details(&pool, lost.row_id).await;
+    assert_eq!(d["by"], "request", "{d}");
+    assert!(
+        d.get("recovery_codes_set_through").is_none(),
+        "the request voided them: {d}"
+    );
+    assert_eq!(usable_codes(&pool, user).await, 0);
+}
+
+/// A self-service request finished with a new phone shows a new set of
+/// recovery codes: the removal of the lost phone that created the old set
+/// does not name it. The password it set, unchanged, is still named.
+#[sqlx::test]
+async fn request_completion_by_the_owner_names_no_replaced_codes(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let pw = "Gruener-Hase-4711-Teich";
+    let (user, name, lost, codes) = account_with_lost_phone(&app, pw).await;
+    let done = self_request_finished(&app, &name, &codes, pw, Staged::Phone).await;
+    let shown = done["recovery_codes"].as_array().unwrap();
+    assert_eq!(shown.len(), 10, "{done}");
+    assert!(shown
+        .iter()
+        .all(|c| !codes.contains(&c.as_str().unwrap().to_string())));
+    assert_eq!(usable_codes(&pool, user).await, 10);
+    assert_eq!(
+        state(&pool, "approval_devices", lost.row_id).await,
+        "revoked"
+    );
+    let d = removal_details(&pool, lost.row_id).await;
+    assert_eq!(d["by"], "request", "{d}");
+    assert!(
+        d.get("recovery_codes_set_through").is_none(),
+        "the request replaced them: {d}"
+    );
+    assert_eq!(
+        d["password_set_through"]["by"],
+        by_device(lost.row_id, "Pixel 8"),
+        "{d}"
+    );
+}
+
+/// A password the completing request replaced is not named; the
+/// authenticator app the lost phone set, unchanged, still is.
+#[sqlx::test]
+async fn request_completion_names_no_password_it_replaced(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let pw = "Gruener-Hase-4711-Teich";
+    let (_, name, lost, codes) = account_with_lost_phone(&app, pw).await;
+    totp_through(&app, &lost, &name).await;
+    self_request_finished(&app, &name, &codes, pw, Staged::PhoneAndPassword).await;
+    let d = removal_details(&pool, lost.row_id).await;
+    assert_eq!(d["by"], "request", "{d}");
+    assert!(d.get("password_set_through").is_none(), "{d}");
+    assert_eq!(
+        d["totp_set_through"]["by"],
+        by_device(lost.row_id, "Pixel 8"),
+        "{d}"
+    );
+}
+
+/// An authenticator app the completing request replaced is not named; the
+/// password the lost phone set, unchanged, still is.
+#[sqlx::test]
+async fn request_completion_names_no_authenticator_app_it_replaced(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    let pw = "Gruener-Hase-4711-Teich";
+    let (_, name, lost, codes) = account_with_lost_phone(&app, pw).await;
+    totp_through(&app, &lost, &name).await;
+    self_request_finished(&app, &name, &codes, pw, Staged::PhoneAndTotp).await;
+    let d = removal_details(&pool, lost.row_id).await;
+    assert_eq!(d["by"], "request", "{d}");
+    assert!(d.get("totp_set_through").is_none(), "{d}");
+    assert_eq!(
+        d["password_set_through"]["by"],
+        by_device(lost.row_id, "Pixel 8"),
+        "{d}"
+    );
+}
+
+/// A recovery-code set whose every code is used is no longer named; one
+/// with nine codes left still is.
+#[sqlx::test]
+async fn used_up_recovery_codes_are_not_named(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool.clone()).await;
+    for (used, named) in [(1_i64, true), (10, false)] {
+        let (user, _) = create_test_user(&pool).await;
+        let o = first_phone(&app, user).await;
+        let a = add_phone(&app, &o, "Phone A").await;
+        codes_through(&app, &a).await;
+        // What signing a request with a code does to it (`used_at`).
+        sqlx::query(
+            "UPDATE recovery_codes SET used_at = NOW()
+              WHERE id IN (SELECT id FROM recovery_codes WHERE user_id = $1
+                            ORDER BY created_at, id LIMIT $2)",
+        )
+        .bind(user)
+        .bind(used)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(usable_codes(&pool, user).await, 10 - used);
+        remove_device(&app, &o, a.row_id).await;
+        let d = removal_details(&pool, a.row_id).await;
+        if named {
+            assert_eq!(
+                d["recovery_codes_set_through"]["by"],
+                by_device(a.row_id, "Phone A"),
+                "{used} used: {d}"
+            );
+        } else {
+            assert!(
+                d.get("recovery_codes_set_through").is_none(),
+                "{used} used: {d}"
+            );
+        }
+    }
+}
+
 /// `kaiku-admin devices list` shows what each device and passkey was added
 /// through; `devices remove` prints what the removal names.
 #[sqlx::test]

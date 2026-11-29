@@ -1001,6 +1001,29 @@ pub async fn complete_locked_tx(
     .bind(row.id)
     .execute(&mut *conn)
     .await?;
+    // Recovery codes: `self` replaces (shown once), `admin` invalidates.
+    // Before the lost devices' notices, so they name the set in force after
+    // this transaction (records no event of its own).
+    if row.kind == "self" {
+        out.recovery_codes =
+            Some(crate::auth::recovery_codes::replace_tx(conn, ctx, row.user_id).await?);
+    } else {
+        let g = factors::states(conn, row.user_id)
+            .await?
+            .recovery_codes_generation;
+        factors::mark_compromised_tx(
+            conn,
+            ctx,
+            row.user_id,
+            FactorRef {
+                factor: Factor::RecoveryCodes,
+                generation: g,
+            },
+            StateCause::Admin,
+            Actor::System,
+        )
+        .await?;
+    }
     // Devices named lost are revoked, all of them before any notice is
     // written (no notice names another device this completion removes).
     let still: Vec<Uuid> = sqlx::query_scalar(
@@ -1026,27 +1049,6 @@ pub async fn complete_locked_tx(
     // The bootstrap entitlement.
     if row.purpose == "bootstrap" || activated {
         on_strong_activated(conn, ctx, row.user_id, Some(row.id)).await?;
-    }
-    // Recovery codes: `self` replaces (shown once), `admin` invalidates.
-    if row.kind == "self" {
-        out.recovery_codes =
-            Some(crate::auth::recovery_codes::replace_tx(conn, ctx, row.user_id).await?);
-    } else {
-        let g = factors::states(conn, row.user_id)
-            .await?
-            .recovery_codes_generation;
-        factors::mark_compromised_tx(
-            conn,
-            ctx,
-            row.user_id,
-            FactorRef {
-                factor: Factor::RecoveryCodes,
-                generation: g,
-            },
-            StateCause::Admin,
-            Actor::System,
-        )
-        .await?;
     }
     // Other sessions end, except those of active key devices not named lost.
     if !row.lost_device_ids.is_empty() || credentials_changed {

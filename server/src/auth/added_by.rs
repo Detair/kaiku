@@ -478,7 +478,7 @@ pub async fn named_by_removal(
     // whose step-up authorised it (same transaction). Named while that is
     // still the factor in force: the password or TOTP generation the event
     // made is the current one; the recovery codes of the current generation
-    // were written in the event's transaction.
+    // were written in the event's transaction and one of them is unused.
     let password_set_through = named_factor(
         conn,
         format!(
@@ -525,7 +525,7 @@ pub async fn named_by_removal(
                 AND {BY_TREE}
                 AND EXISTS (SELECT 1 FROM recovery_codes rc
                              WHERE rc.user_id = $1 AND rc.generation = u.recovery_codes_generation
-                               AND rc.created_at = e.created_at)
+                               AND rc.created_at = e.created_at AND rc.used_at IS NULL)
               ORDER BY e.created_at DESC, e.id DESC LIMIT 1"
         ),
         user_id,
