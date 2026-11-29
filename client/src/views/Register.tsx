@@ -14,6 +14,7 @@ import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oid
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
 import { REGISTER_ERRORS, REGISTER_STATUS_ERRORS } from "@/lib/authErrors";
+import { resolveSignInServer } from "@/lib/signInServer";
 
 /** Map icon_hint to a Lucide icon component. */
 function providerIcon(hint: string | null) {
@@ -56,8 +57,10 @@ const Register: Component = () => {
     const back = safeReturnUrl(searchParams.returnUrl);
     return back ? `/login?returnUrl=${encodeURIComponent(back)}` : "/login";
   };
-  const defaultServerUrl = import.meta.env.VITE_SERVER_URL || window.location.origin;
-  const [serverUrl] = createSignal(defaultServerUrl);
+  // The server the sign-in page talks to (on the desktop also the native
+  // override): the settings, the registration and the SSO start all go there.
+  const [serverChoice] = createResource(() => resolveSignInServer());
+  const serverUrl = () => serverChoice() ?? "";
   const [username, setUsername] = createSignal("");
   const [email, setEmail] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
@@ -67,8 +70,7 @@ const Register: Component = () => {
   const [localError, setLocalError] = createSignal("");
   const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
-  // Fetch server settings from hardcoded beta URL
-  const [settings] = createResource(() => defaultServerUrl, async (url) => {
+  const [settings] = createResource(serverChoice, async (url) => {
     if (!url.trim()) return null;
     try {
       return await fetchServerSettings(url);
@@ -112,13 +114,20 @@ const Register: Component = () => {
       return;
     }
 
+    // Nothing goes out before the server is known, or without one.
+    const server = serverUrl();
+    if (!server) {
+      setLocalError(t("auth.register.failed"));
+      return;
+    }
+
     // Registering is a choice too: a running SSO sign-up is stale now, and
     // this one is once the user picks SSO or leaves (Codex r3 M1).
     const choice = beginSignInChoice();
     const stale = () => disposed || !choice.isCurrent();
     try {
       await register(
-        serverUrl(),
+        server,
         username(),
         password(),
         email() || undefined,
@@ -152,8 +161,12 @@ const Register: Component = () => {
     // One choice at a time (Codex review M1, Argon 10 #4): the result of an
     // SSO sign-up the user left (another choice, or this page went away) is
     // never applied, and its attempt is cancelled.
-    const choice = beginSignInChoice();
     const server = serverUrl();
+    if (!server) {
+      setLocalError(t("auth.register.ssoFailed"));
+      return;
+    }
+    const choice = beginSignInChoice();
     oidcCtl?.abort();
     const ctl = new AbortController();
     oidcCtl = ctl;
@@ -286,8 +299,6 @@ const Register: Component = () => {
         <p class="text-text-secondary text-center mb-6">
           {t("auth.register.subtitle")}
         </p>
-
-        {/* Server URL input hidden during beta — hardcoded to kaiku.pmind.de */}
 
         {/* Registration closed message */}
         <Show when={isClosed()}>

@@ -60,8 +60,9 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    day (when the previous code expires).
 2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
    shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
-   user name and a password. The current desktop app shows the same field and can create the first
-   account too; older desktop versions and the Android app cannot.
+   user name and a password. The current desktop app shows the same field and creates the first
+   account on the server it signs in to; older desktop versions and the Android app cannot create
+   it.
 3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
    If you do not, the account is removed again (like every new account that binds nothing in
    30 minutes); the server then has no account, and within a minute it writes a new

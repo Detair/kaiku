@@ -14,10 +14,12 @@ vi.mock("@/stores/auth", async (orig) => ({
 }));
 
 import Register from "../Register";
+import { forgetSignInServer, setSignInServer } from "@/lib/signInServer";
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  forgetSignInServer();
   window.history.pushState({}, "", "/");
 });
 
@@ -122,6 +124,23 @@ describe("Register", () => {
     await waitFor(() => expect(mocks.register).toHaveBeenCalled());
     expect(screen.queryByTestId("register-setup-code")).toBeNull();
     expect(mocks.register.mock.calls[0][5]).toBeUndefined();
+  });
+
+  it("talks to the server the sign-in page chose (the desktop override) for the settings and the registration", async () => {
+    // What the sign-in page does with the native override.
+    setSignInServer("https://own.server.test/");
+    await registerAs("");
+    await waitFor(() => expect(mocks.register).toHaveBeenCalled());
+    expect(mocks.settings).toHaveBeenCalledWith("https://own.server.test");
+    expect(mocks.settings).not.toHaveBeenCalledWith(window.location.origin);
+    expect(mocks.register.mock.calls[0][0]).toBe("https://own.server.test");
+  });
+
+  it("without a choice of the sign-in page, settings and registration go to the default server as before", async () => {
+    await registerAs("");
+    await waitFor(() => expect(mocks.register).toHaveBeenCalled());
+    expect(mocks.settings).toHaveBeenCalledWith(window.location.origin);
+    expect(mocks.register.mock.calls[0][0]).toBe(window.location.origin);
   });
 
   it("a fresh server with local accounts switched off still shows the form with the code field", async () => {
