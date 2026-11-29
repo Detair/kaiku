@@ -281,21 +281,21 @@ pub async fn remove(
         serde_json::json!({ "key_device_id": revoked.id }),
     )
     .await?;
-    // Built before the commit: a failure here must not skip the notice and
-    // the push clean-up of a committed revocation.
-    let state = ctx.app_state()?;
-    tx.commit().await?;
     // What the removal's notice names, read back from its event (the apps
-    // released so far do not show it).
+    // released so far do not show it). Read and built before the commit: a
+    // failure here rolls the removal back instead of skipping the notice and
+    // the push clean-up of a committed revocation.
     let details: Option<serde_json::Value> = match event_ids.first() {
         Some(id) => {
             sqlx::query_scalar("SELECT details FROM security_events WHERE id = $1")
                 .bind(id)
-                .fetch_optional(&ctx.db)
+                .fetch_optional(&mut *tx)
                 .await?
         }
         None => None,
     };
+    let state = ctx.app_state()?;
+    tx.commit().await?;
     after_revoke(&state, user_id, row.device_id, event_ids).await;
     io.print(&format!(
         "Removed '{}' from {username}; its sessions have ended.",
