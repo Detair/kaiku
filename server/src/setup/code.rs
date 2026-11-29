@@ -97,6 +97,13 @@ struct Stored {
     expires_at: DateTime<Utc>,
 }
 
+/// The one predicate behind [`no_accounts`] and [`first_run_state`].
+macro_rules! no_accounts_sql {
+    () => {
+        "SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system AND NOT is_bot)"
+    };
+}
+
 /// Whether the server has no account of a person.
 ///
 /// The system account and bot accounts do not count; an unfinished
@@ -104,9 +111,39 @@ struct Stored {
 /// "no account": the registration, single sign-on, the start, the renewal,
 /// the settings answer and the CLI all use it.
 pub async fn no_accounts(conn: &mut PgConnection) -> sqlx::Result<bool> {
-    sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM users WHERE NOT is_system AND NOT is_bot)")
-        .fetch_one(conn)
-        .await
+    sqlx::query_scalar(no_accounts_sql!()).fetch_one(conn).await
+}
+
+/// Whether the server has no account and what code is stored, read in one
+/// statement, so both come from the same moment.
+pub struct FirstRunState {
+    /// As [`no_accounts`].
+    pub no_accounts: bool,
+    stored: Option<serde_json::Value>,
+}
+
+impl FirstRunState {
+    /// As [`matches`], on the stored value read with this state.
+    #[must_use]
+    pub fn code_matches(&self, key: &[u8; 32], presented: Option<&str>) -> bool {
+        stored_matches(self.stored.as_ref(), key, presented)
+    }
+}
+
+/// Read [`FirstRunState`] in one statement (one snapshot).
+pub async fn first_run_state(conn: &mut PgConnection) -> sqlx::Result<FirstRunState> {
+    let (no_accounts, stored): (bool, Option<serde_json::Value>) = sqlx::query_as(concat!(
+        "SELECT (",
+        no_accounts_sql!(),
+        "), (SELECT value FROM server_config WHERE key = $1)"
+    ))
+    .bind(CONFIG_KEY)
+    .fetch_one(conn)
+    .await?;
+    Ok(FirstRunState {
+        no_accounts,
+        stored,
+    })
 }
 
 /// Make a new code and store its hash; the previous code stops working.
@@ -138,22 +175,35 @@ pub async fn matches(
     key: &[u8; 32],
     presented: Option<&str>,
 ) -> sqlx::Result<bool> {
-    let Some(code) = presented.and_then(SetupCode::parse) else {
+    if presented.and_then(SetupCode::parse).is_none() {
         return Ok(false);
-    };
+    }
     let value: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM server_config WHERE key = $1")
             .bind(CONFIG_KEY)
             .fetch_optional(&mut *conn)
             .await?;
-    let Some(stored) = value.and_then(|v| serde_json::from_value::<Stored>(v).ok()) else {
-        return Ok(false);
+    Ok(stored_matches(value.as_ref(), key, presented))
+}
+
+/// The comparison behind [`matches`] and [`FirstRunState::code_matches`]:
+/// whether `presented` is the code stored in `value` and unexpired.
+fn stored_matches(
+    value: Option<&serde_json::Value>,
+    key: &[u8; 32],
+    presented: Option<&str>,
+) -> bool {
+    let Some(code) = presented.and_then(SetupCode::parse) else {
+        return false;
+    };
+    let Some(stored) = value.and_then(|v| Stored::deserialize(v).ok()) else {
+        return false;
     };
     let Some(expected) = b64u_decode(&stored.hash) else {
-        return Ok(false);
+        return false;
     };
     let equal = ct_eq(&code.hash(key), &expected);
-    Ok(equal && stored.expires_at > Utc::now())
+    equal && stored.expires_at > Utc::now()
 }
 
 /// Clear the stored code (inside the transaction that creates the first
@@ -305,6 +355,35 @@ mod tests {
     fn debug_never_shows_the_code() {
         let code = SetupCode::random();
         assert_eq!(format!("{code:?}"), "[REDACTED]");
+    }
+
+    #[test]
+    fn stored_matches_takes_only_the_stored_unexpired_code() {
+        let key = [7; 32];
+        let code = SetupCode::random();
+        let typed = code.display().to_lowercase();
+        let stored = |expires_at| {
+            serde_json::to_value(Stored {
+                hash: b64u_encode(&code.hash(&key)),
+                expires_at,
+            })
+            .unwrap()
+        };
+        let valid = stored(Utc::now() + Duration::hours(1));
+        assert!(stored_matches(Some(&valid), &key, Some(&typed)));
+        assert!(!stored_matches(Some(&valid), &[8; 32], Some(&typed)));
+        assert!(!stored_matches(Some(&valid), &key, None));
+        assert!(!stored_matches(Some(&valid), &key, Some("not a code")));
+        let other = SetupCode::random().display();
+        assert!(!stored_matches(Some(&valid), &key, Some(&other)));
+        let expired = stored(Utc::now() - Duration::minutes(1));
+        assert!(!stored_matches(Some(&expired), &key, Some(&typed)));
+        assert!(!stored_matches(
+            Some(&serde_json::Value::Null),
+            &key,
+            Some(&typed)
+        ));
+        assert!(!stored_matches(None, &key, Some(&typed)));
     }
 
     #[test]

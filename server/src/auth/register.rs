@@ -90,15 +90,17 @@ pub async fn register(
     // operator's proof; without it the one refusal, which tells a stranger
     // nothing about the configuration). After it, the switch and the policy
     // decide. A cheap check here keeps a wrong code away from the password
-    // hashing; the transaction below decides for good.
+    // hashing; the transaction below decides for good. Both facts come from
+    // one statement: a first account committed in between is seen with its
+    // code cleared, never one without the other.
     let key = *state.config.auth_hmac_key.as_bytes();
     let fresh = {
         let mut conn = state.db.acquire().await?;
-        let fresh = setup_code::no_accounts(&mut conn).await?;
-        if fresh && !setup_code::matches(&mut conn, &key, body.setup_code.as_deref()).await? {
+        let first_run = setup_code::first_run_state(&mut conn).await?;
+        if first_run.no_accounts && !first_run.code_matches(&key, body.setup_code.as_deref()) {
             return Err(AuthError::SetupCodeRequired);
         }
-        fresh
+        first_run.no_accounts
     };
     if !fresh {
         require_local_and_open(&state).await?;

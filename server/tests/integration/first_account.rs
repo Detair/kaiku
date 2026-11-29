@@ -297,9 +297,15 @@ async fn two_first_registrations_at_once_make_one_admin(pool: PgPool) {
     let a = register(&app, json!({"username": "erste", "setup_code": code}));
     let b = register(&app, json!({"username": "zweite", "setup_code": code}));
     let ((sa, ba), (sb, bb)) = tokio::join!(a, b);
-    let mut statuses = [sa, sb];
-    statuses.sort_unstable();
-    assert_eq!(statuses, [201, 403], "{ba} {bb}");
+    let mut answers = [refused(sa, &ba), refused(sb, &bb)];
+    answers.sort_unstable();
+    // The one that did not become the first account is decided by the
+    // policy (closed), never refused for the code.
+    assert_eq!(
+        answers,
+        [(201, None), (403, Some("REGISTRATION_DISABLED"))],
+        "{ba} {bb}"
+    );
     assert_eq!(accounts(&pool).await, 1);
     let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM system_admins")
         .fetch_one(&pool)
@@ -307,6 +313,94 @@ async fn two_first_registrations_at_once_make_one_admin(pool: PgPool) {
         .unwrap();
     assert_eq!(admins, 1);
     assert_eq!(stored_code(&pool).await, Value::Null);
+}
+
+/// A registration with the right code on an empty server, while another one
+/// becomes the first account: the other commits between this request's
+/// first look at the database and its look at the code. The request must
+/// see one state, so the policy decides it (as for any registration after
+/// the first account), never `SETUP_CODE_REQUIRED`.
+///
+/// A table lock on `server_config` (in this test's own database) holds the
+/// request at its first read of the stored code; the lock holder then
+/// commits what a first account commits. The lock is held only until the
+/// request is seen waiting (at most a few seconds, else the test fails).
+async fn a_registration_while_the_first_account_commits(
+    policy: &str,
+    pool: PgPool,
+) -> (u16, Value) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    set_policy(&pool, policy).await;
+    let code = new_code(&app).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE server_config IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let reg = register(&app, json!({"username": "zweite", "setup_code": code}));
+    let first = async {
+        // Wait until the registration waits for the lock.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                                 WHERE datname = current_database()
+                                   AND wait_event_type = 'Lock'
+                                   AND query LIKE '%server_config%')",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the registration never waited for the lock"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        // What the first account commits: the person, the admin role, the
+        // code cleared.
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (username, display_name) VALUES ('erste', 'Erste') RETURNING id",
+        )
+        .fetch_one(&mut *holder)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO system_admins (user_id, granted_by) VALUES ($1, $1)")
+            .bind(id)
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        setup_code::clear(&mut holder).await.unwrap();
+        holder.commit().await.unwrap();
+    };
+    let (answer, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(reg, first)
+    })
+    .await
+    .expect("the registration finished");
+    assert!(!is_admin(&pool, "zweite").await);
+    answer
+}
+
+#[sqlx::test]
+async fn a_registration_while_the_first_account_commits_open_is_an_ordinary_account(pool: PgPool) {
+    let (s, body) = a_registration_while_the_first_account_commits("open", pool).await;
+    assert_eq!(s, 201, "{body}");
+}
+
+#[sqlx::test]
+async fn a_registration_while_the_first_account_commits_closed_is_registration_disabled(
+    pool: PgPool,
+) {
+    let (s, body) = a_registration_while_the_first_account_commits("closed", pool).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("REGISTRATION_DISABLED")),
+        "{body}"
+    );
 }
 
 #[sqlx::test]
