@@ -680,6 +680,68 @@ async fn passkey_registered_with_device_grant_records_parent(pool: PgPool) {
     );
 }
 
+/// The statements in `text` (lower case, single spaces) that create an
+/// `approval_devices` or `passkeys` row (also schema-qualified), each with
+/// whether `added_by_type` is in its column list. A statement runs to the
+/// end of its string literal; one without a column list names nothing.
+fn creating_statements(text: &str) -> Vec<(&'static str, String, bool)> {
+    let mut found = Vec::new();
+    for table in ["approval_devices", "passkeys"] {
+        for needle in [
+            format!("insert into {table}"),
+            format!("insert into public.{table}"),
+        ] {
+            let mut rest = text;
+            while let Some(at) = rest.find(&needle) {
+                let stmt = &rest[at..];
+                let after = &stmt[needle.len()..];
+                rest = after;
+                // Another table whose name starts with this one.
+                if after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+                    continue;
+                }
+                let end = after.find('"').unwrap_or(after.len());
+                let body = after[..end].trim_start();
+                let names_origin = body.strip_prefix('(').is_some_and(|cols| {
+                    cols.split(')')
+                        .next()
+                        .is_some_and(|cols| cols.split(',').any(|c| c.trim() == "added_by_type"))
+                });
+                found.push((table, stmt[..needle.len() + end].to_string(), names_origin));
+            }
+        }
+    }
+    found
+}
+
+/// The scan reads the column list: an origin only returned does not count,
+/// and a schema-qualified table is found too.
+#[test]
+fn creating_statements_read_the_column_list() {
+    let cases = [
+        (
+            "insert into passkeys (id, user_id) values ($1, $2) returning id, added_by_type\"",
+            "passkeys",
+            false,
+        ),
+        (
+            "insert into public.approval_devices (id, user_id) select $1, $2\"",
+            "approval_devices",
+            false,
+        ),
+        (
+            "insert into passkeys (id, added_by_type, added_by_id) values ($1, $2, $3)\"",
+            "passkeys",
+            true,
+        ),
+    ];
+    for (text, table, names_origin) in cases {
+        let found = creating_statements(text);
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        assert_eq!((found[0].0, found[0].2), (table, names_origin), "{text}");
+    }
+}
+
 /// Every way a key device or passkey comes to exist records where it came
 /// from. Two parts: every statement in the server that creates such a row
 /// writes `added_by_type`, and every way in, driven through its route or
@@ -707,24 +769,13 @@ async fn every_enrolled_authenticator_has_a_parent(pool: PgPool) {
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ");
-            for table in ["approval_devices", "passkeys"] {
-                let needle = format!("insert into {table}");
-                let mut rest = text.as_str();
-                while let Some(at) = rest.find(&needle) {
-                    // The statement runs to the end of its string literal.
-                    let stmt = &rest[at..];
-                    let end = stmt[needle.len()..]
-                        .find('"')
-                        .map_or(stmt.len(), |e| e + needle.len());
-                    assert!(
-                        stmt[..end].contains("added_by_type"),
-                        "{} creates a {table} row without its origin: {}",
-                        path.display(),
-                        &stmt[..end]
-                    );
-                    sites += 1;
-                    rest = &rest[at + needle.len()..];
-                }
+            for (table, stmt, names_origin) in creating_statements(&text) {
+                assert!(
+                    names_origin,
+                    "{} creates a {table} row without its origin: {stmt}",
+                    path.display()
+                );
+                sites += 1;
             }
         }
     }
