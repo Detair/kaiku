@@ -872,8 +872,10 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
   `NO_INDEPENDENT_CANCELLER`. `check` and `count_failure` remain: `check` gives the early answer before a bootstrap OIDC code is spent
   (a running delay → the neutral 401; a Valkey error → 503, a database error → 500; the one-time
   code is not spent), and both serve the tests.
-- **Known property.** The store calls of the TOTP sign-in step and of the account-request routes
-  (the bootstrap code, both recovery factors) run inside the transaction under the account lock.
+- **Known property.** On the TOTP sign-in step and on the account-request routes, store calls run
+  inside the transaction under the account lock: those of the bootstrap code and of both recovery
+  factors, and the redemption of a one-time sign-on on the recovery request. (The bootstrap request
+  redeems its one-time sign-on and reserves its password before its transaction.)
   If Valkey hangs, each such call can hold its database connection for up to the Valkey command
   timeout (`VALKEY_COMMAND_TIMEOUT_MS`, 3 s by default), and one request can make several of them
   under the lock (the reservation, the record of used codes, the reset); a reservation that times

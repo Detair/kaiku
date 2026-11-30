@@ -553,10 +553,10 @@ falls below five. Not every failed check is given back: a database error after t
 checked, or a stored password hash that cannot be read, leaves the try counted. A try whose check
 failed with a server error does not reset the counter. A right password or code resets it before
 the sign-in or request is stored, so a server error after that point can follow a reset. If Valkey
-fails exactly when a success resets its counter, the success still stands, the try stays counted
-until the next success and the server logs a warning with the account id (`kaiku-admin throttle
-reset` clears it). If Valkey does not answer a reset in time, the reset may or may not have taken
-effect. The per-IP limits below stay in front, unchanged.
+fails exactly when a success resets its counter, the success still stands and the server logs a
+warning with the account id. The reset may or may not have taken effect; where it has not, the try
+stays counted until the next success or until `kaiku-admin throttle reset` clears it. The per-IP
+limits below stay in front, unchanged.
 
 Counters live in Valkey and expire after 24 h without failures. If Valkey is down, password and
 TOTP steps answer 503 `SERVICE_UNAVAILABLE`. Passkeys, QR sign-in, device-key sign-in and existing

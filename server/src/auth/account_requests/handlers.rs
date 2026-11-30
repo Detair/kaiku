@@ -351,7 +351,8 @@ async fn start_bootstrap(
             };
             // A right code resets the counter when the request goes on past
             // the code (bootstrap open, first factor usable), also when it is
-            // then refused with 409; any other answer counts as a failure.
+            // then refused with 409; a code on a request that is answered
+            // neutrally counts as a failure.
             crate::auth::totp_guard::settle(
                 ctx,
                 Some(state),
