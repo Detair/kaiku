@@ -42,21 +42,28 @@ def parse(tree: str) -> list[dict]:
     """aapt2 xmltree: "E: <tag>" elements and "A: <ns>:<name>(<id>)=<value>" attributes, nested by indent.
 
     Each element keeps its attributes by name ("attrs") and by namespace and name ("nsattrs"); a
-    namespace given by its prefix (an "N: <prefix>=<uri>" line) is kept as its URI.
+    namespace given by its prefix (an "N: <prefix>=<uri>" line) is kept as its URI. A prefix binding
+    holds for what is nested under its line and ends with it; a prefix no binding names is kept as
+    it is (not a URI).
     """
     nodes: list[dict] = []
     stack: list[dict] = []
-    prefixes: dict[str, str] = {}
+    bindings: list[tuple[int, str, str]] = []
     for line in tree.splitlines():
-        n = re.match(r"^\s*N: ([^\s=]+)=(\S+)", line)
+        n = re.match(r"^(\s*)N: ([^\s=]+)=(\S+)", line)
         if n:
-            prefixes[n.group(1)] = n.group(2)
+            depth = len(n.group(1))
+            while bindings and bindings[-1][0] >= depth:
+                bindings.pop()
+            bindings.append((depth, n.group(2), n.group(3)))
             continue
         m = re.match(r"^(\s*)(E|A): (.*)$", line)
         if not m:
             continue
         depth, kind, rest = len(m.group(1)), m.group(2), m.group(3)
         if kind == "E":
+            while bindings and bindings[-1][0] >= depth:
+                bindings.pop()
             node = {"tag": rest.split(" ")[0], "attrs": {}, "nsattrs": {}, "children": [], "depth": depth}
             while stack and stack[-1]["depth"] >= depth:
                 stack.pop()
@@ -66,7 +73,7 @@ def parse(tree: str) -> list[dict]:
             a = re.match(r"^(?:([^\s(=\"]*):)?([A-Za-z]+)(?:\([^)]*\))?=(.*)$", rest)
             if a:
                 ns = a.group(1) or ""
-                ns = prefixes.get(ns, ns)
+                ns = next((uri for _, prefix, uri in reversed(bindings) if prefix == ns), ns)
                 v = a.group(3)
                 raw = re.search(r"\(Raw: \"([^\"]*)\"\)", v)
                 v = raw.group(1) if raw else v.strip().strip('"')
@@ -116,15 +123,21 @@ FALSE = ("false", "0x0", "0")
 def flag(node: dict, name: str, default: bool | None) -> bool | None:
     """A boolean attribute of the Android namespace in every form aapt2 prints ("true", "0xffffffff",
     "(type 0x12)0x0", ...); default when it is absent; None when it cannot be known here (a value from
-    a resource). An attribute of the same name in another namespace, or in none, is not this one."""
+    a resource, or an attribute of that name whose namespace prefix no binding resolves, which may be
+    this one; a false Android value stays false). An attribute of the same name in another namespace,
+    or in none, is not this one."""
     v = node["nsattrs"].get((ANDROID_NS, name))
-    if v is None:
-        return default
-    v = re.sub(r"^\(type 0x[0-9a-fA-F]+\)", "", v.strip()).lower()
-    if v in TRUE:
-        return True
+    if v is not None:
+        v = re.sub(r"^\(type 0x[0-9a-fA-F]+\)", "", v.strip()).lower()
     if v in FALSE:
         return False
+    # An unresolved prefix may stand for the Android namespace: the value cannot be known here.
+    if any(n == name and ns and "://" not in ns for ns, n in node["nsattrs"]):
+        return None
+    if v is None:
+        return default
+    if v in TRUE:
+        return True
     return None
 
 
@@ -191,7 +204,7 @@ def problems(tree: str, host: str) -> list[str]:
                 exported = flag(comp, "exported", False)
                 enabled = [flag(comp, "enabled", True), *app_flags]
                 if exported is None or None in enabled:
-                    wrong.append("setup filter on a MainActivity whose exported or enabled value comes from a resource")
+                    wrong.append("setup filter on a MainActivity whose exported or enabled value cannot be read here (from a resource, or in an unresolved namespace)")
                 elif not exported:
                     wrong.append("setup filter on a MainActivity that is not exported")
                 elif not all(enabled):

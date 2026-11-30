@@ -242,6 +242,31 @@ class AppLinkCheckTest(unittest.TestCase):
         self.assertNotIn(NS, tree)
         self.assertTrue(check.problems(tree, HOST))
 
+    def test_an_unresolved_prefix_on_a_flag_fails(self):
+        # The only "enabled" of a disabled activity carries a prefix no namespace line names: it may be
+        # the Android one, so the check cannot know the activity is enabled and fails.
+        tree = manifest(setup_filter(), enabled=None)
+        exported = f"{' ' * 12}A: {NS}:exported(0x01010000)=true"
+        self.assertIn(exported, tree)
+        tree = tree.replace(exported, exported + "\n" + f"{' ' * 12}A: x:enabled(0x01010000)=false")
+        found = check.problems(tree, HOST)
+        self.assertTrue(found)
+        self.assertTrue(any("cannot be read here" in p for p in found), found)
+
+    def test_a_namespace_line_holds_only_for_what_is_nested_under_it(self):
+        # An earlier sibling redeclares "android"; the activity after it still reads "android:" as the Android namespace.
+        tree = manifest(setup_filter(), enabled="false")
+        tree = tree.replace(f"{NS}:enabled(0x01010000)=false", "android:enabled(0x01010000)=false")
+        tree = tree.replace(
+            "          E: activity (line=60)\n",
+            "          E: meta-data (line=50)\n"
+            "            N: android=http://example.com/other (line=50)\n"
+            "              E: item (line=51)\n"
+            "          E: activity (line=60)\n",
+        )
+        self.assertIn("http://example.com/other", tree)
+        self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(tree, HOST))
+
     def test_a_port_fails(self):
         tree = manifest(setup_filter(data=[("scheme", "https"), ("host", HOST), ("port", "8443"), ("path", "/setup")]))
         self.assertTrue(check.problems(tree, HOST))
