@@ -67,7 +67,13 @@ case "${1:-}" in
         printf '%s\n' "${FAKE_DOCKER_SERVER_LOG:-}"
         ;;
     volume) exit 1 ;;
-    inspect) echo "fake-container" ;;
+    inspect)
+        # Service health (check 1): every container runs and is healthy.
+        case "$*" in
+            *State.Status*) echo "running/healthy" ;;
+            *) echo "fake-container" ;;
+        esac
+        ;;
     image) echo "fake-image" ;;
     *) ;;
 esac
