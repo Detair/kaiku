@@ -133,4 +133,18 @@ describe("the sign-in page publishes its server", () => {
     renderAt("/login");
     expect(sessionStorage.getItem(KEY)).toBe(window.location.origin);
   });
+
+  it("desktop: with no server known the registration page sends nothing", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "");
+    api.getDefaultServerUrl.mockResolvedValue(null);
+    renderAt("/register");
+    fireEvent.input(await screen.findByTestId("register-username"), { target: { value: "alice" } });
+    fireEvent.input(screen.getByTestId("register-password"), { target: { value: "a-good-password" } });
+    fireEvent.input(screen.getByTestId("register-password-confirm"), { target: { value: "a-good-password" } });
+    await new Promise((r) => setTimeout(r, 20));
+    fireEvent.click(screen.getByTestId("register-submit"));
+    expect(await screen.findByText("Registration failed. Please try again.")).toBeTruthy();
+    expect(api.register).not.toHaveBeenCalled();
+    expect(api.fetchServerSettings).not.toHaveBeenCalled();
+  });
 });
