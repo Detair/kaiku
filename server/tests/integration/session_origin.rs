@@ -2284,10 +2284,13 @@ async fn step_up_action_event(pool: &PgPool, user: Uuid, sid: Uuid) -> Uuid {
     record(&mut conn, ev).await.unwrap()
 }
 
-/// A report confirmed with a recovery code about a change made from the
-/// acting session ends that session: the code keeps it only out of the
-/// cascade of a blocked factor. (With a blocked password the acting session
-/// stays: `part2_with_a_recovery_code_keeps_the_acting_session`.)
+/// Pins one code path with an event this test builds itself: a report
+/// confirmed with a recovery code about a `step_up_action` that names the
+/// acting session ends that session (the code keeps it only out of the
+/// cascade of a blocked factor). The server's own flows record no such
+/// event for a session that can confirm with a code. (With a blocked
+/// password the acting session stays:
+/// `part2_with_a_recovery_code_keeps_the_acting_session`.)
 #[sqlx::test]
 async fn recovery_code_report_of_an_own_change_ends_the_acting_session(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;

@@ -349,14 +349,13 @@ These buttons ask for a confirmation (a passkey or your screen lock). If your ac
 phone and no passkey at all, Kaiku asks instead for a fresh code from your authenticator app or one
 recovery code (*Confirm with a code*).
 
-A report you confirm with your phone or a passkey does not end the sign-in you make it from
-because a password or authenticator app is blocked. That sign-in does end when the report is about
-that very sign-in or about a change that was made from it, or when the report removes the phone or
-passkey it was made with. When you confirm with a code instead, what happens to that sign-in, when
-the password or authenticator app is marked unsafe:
+A report you confirm with your phone or a passkey is made from a phone or passkey sign-in, which
+used no password or authenticator app, so blocking one does not end it. That sign-in does end when
+the report is about that very sign-in or about a change that was made from it, or when the report
+removes the phone or passkey it was made with. When you confirm with a code instead, what happens
+to that sign-in, when the password or authenticator app is marked unsafe:
 
-- with a **recovery code**, this sign-in is not ended for that. It does end when the report is
-  about a change that was made from this very sign-in;
+- with a **recovery code**, this sign-in is not ended for that;
 - with a code from your **authenticator app**, this sign-in ends too if it used the password or
   authenticator app that is now blocked, like every other sign-in that used them. Sign-ins that
   used neither stay. To get back in, start a recovery with a recovery code (see

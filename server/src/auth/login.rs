@@ -370,7 +370,7 @@ pub async fn logout(
     // Two sessions: the account lock first (B.7 lock order: accounts before
     // sessions), as every other end of several sessions of one account. One
     // session takes no account lock. A PC that confirms an enrolment holds
-    // the enrolment row and then reads its own session row; if that same
+    // the enrolment row and then locks its own session row; if that same
     // session is signed out in the same moment, the two wait for each other
     // and the database ends one of the two requests with an error.
     if session_ids.len() > 1 {

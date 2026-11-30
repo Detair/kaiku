@@ -874,7 +874,7 @@ attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessio
 session end of an account deletion take the account lock before their sessions, and so does a logout
 that names two sessions. Refresh and a logout of one session do not take the account lock and touch
 only that session's row, its grants and enrolments. A PC's enrolment confirmation locks the
-enrolment row before it reads its own session row. A logout of that same session, or its end for a
+enrolment row before it locks its own session row. A logout of that same session, or its end for a
 reused refresh token, in the same moment can therefore wait in a cycle with it; the database then
 ends one of the two requests with an error (500) and the other completes. The cascades of a revoked
 key device and of an ended factor generation run under the account lock of their cause and lock, in
@@ -969,11 +969,10 @@ Residual risks (spec B.6, as implemented):
     report is confirmed with a TOTP code or a recovery code, and the server cannot tell the owner
     from someone else who knows them. What the owner keeps and loses: a report confirmed with a
     recovery code does not end the sign-in it is made from for a blocked password or authenticator
-    app (it does end it when the report is about a change made from that very sign-in); one
-    confirmed with an authenticator code ends that sign-in too if it used the blocked password or
-    authenticator app, like every other sign-in that used it. Sign-ins that used neither (for
-    example through the identity provider) stay. The owner gets back in with a phone or passkey,
-    through a recovery with a recovery code, or with the admin's help.
+    app; one confirmed with an authenticator code ends that sign-in too if it used the blocked
+    password or authenticator app, like every other sign-in that used it. Sign-ins that used
+    neither (for example through the identity provider) stay. The owner gets back in with a phone
+    or passkey, through a recovery with a recovery code, or with the admin's help.
 14. **Request-notice fatigue:** at most 3 self-service starts per account per delay period.
 
 Coordinator and maintainer decisions recorded in the implementation notes:
