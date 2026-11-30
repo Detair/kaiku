@@ -159,8 +159,9 @@ list:
 
 - when the phone that confirmed it is removed (by you, an admin or a recovery), every computer or
   browser that this phone let in by scanning or by confirming your password ends at once. The same
-  happens when the phone's key stops working on its own (for example after you change its screen
-  lock or fingerprints) and when you set the same phone up again;
+  happens when the phone reports to the server that its key stopped working (for example after you
+  change its screen lock or fingerprints) — until that report arrives, those sign-ins stay — and
+  when you set the same phone up again;
 - when you change or remove your password or authenticator app, or it is marked unsafe, every
   sign-in that used the old one ends at once. The sign-in you make the change from stays when it
   is a passkey or key-phone sign-in; for "That wasn't me" with a code, see
@@ -349,20 +350,23 @@ These buttons ask for a confirmation (a passkey or your screen lock). If your ac
 phone and no passkey at all, Kaiku asks instead for a fresh code from your authenticator app or one
 recovery code (*Confirm with a code*).
 
-A report you confirm with your phone or a passkey keeps the sign-in you make it from. When you
-confirm with a code instead, what happens to that sign-in, when the password or authenticator app is
-marked unsafe:
+A report you confirm with your phone or a passkey is made from a phone or passkey sign-in, which
+used no password or authenticator app, so blocking one does not end it. That sign-in does end when
+the report is about that very sign-in or about a change that was made from it, or when the report
+removes the phone or passkey it was made with. When you confirm with a code instead, what happens
+to that sign-in, when the password or authenticator app is marked unsafe:
 
-- with a **recovery code**, this sign-in stays;
+- with a **recovery code**, this sign-in is not ended for that;
 - with a code from your **authenticator app**, this sign-in ends too if it used the password or
   authenticator app that is now blocked, like every other sign-in that used them. Sign-ins that
   used neither stay. To get back in, start a recovery with a recovery code (see
   [Lost phone, forgotten password](#lost-phone-forgotten-password-recovery)), which takes at least
   the waiting period of your server (a day or more), or ask your admin.
 
-So if you have a recovery code at hand, use it to confirm the report: then you stay signed in where
-you are. Kaiku cannot tell from an authenticator code whether it is you, because anyone who signed
-in with it knows it too.
+So if you have a recovery code at hand, use it rather than an authenticator code to confirm the
+report: a blocked password or authenticator app then does not sign you out where you are. Kaiku
+cannot tell from an authenticator code whether it is you, because anyone who signed in with it
+knows it too.
 
 If "That wasn't me" would also stop your own request to secure your account, Kaiku warns you
 first: *This also stops your own request to secure your account.* Read it before you continue.

@@ -293,8 +293,10 @@ pub async fn repudiate_tx(
             compromised.push(f.factor.as_str().to_string());
         }
     }
+    // Every session end in this transaction writes its `NOW()`; a session
+    // that another request ended meanwhile carries that request's time.
     let cascaded: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM sessions WHERE id = ANY($1) AND ended_at IS NOT NULL ORDER BY id",
+        "SELECT id FROM sessions WHERE id = ANY($1) AND ended_at = NOW() ORDER BY id",
     )
     .bind(&live_before)
     .fetch_all(&mut *conn)

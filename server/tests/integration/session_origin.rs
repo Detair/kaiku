@@ -1115,20 +1115,29 @@ async fn collect_racing_revocation(pool: PgPool) {
         .await;
         let uri = format!("/auth/login-attempts/{id}/collect");
         let remove_uri = format!("/api/approval-devices/{}", phone.row_id);
-        // A varying head start for the revocation, so both commit orders
-        // occur over the rounds.
+        // A varying head start, by round for the revocation or for the
+        // collection, so both commit orders occur over the rounds.
         let delay = Duration::from_micros((round % 10) * 400);
+        let (collect_delay, revoke_delay) = if round % 2 == 0 {
+            (delay, Duration::ZERO)
+        } else {
+            (Duration::ZERO, delay)
+        };
         let collect = async {
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(collect_delay).await;
             pc_call(&app, &uri, &secret, json!({})).await
         };
-        let revoke = call(
-            &app,
-            Method::DELETE,
-            &remove_uri,
-            &keeper.access_token,
-            None,
-        );
+        let revoke = async {
+            tokio::time::sleep(revoke_delay).await;
+            call(
+                &app,
+                Method::DELETE,
+                &remove_uri,
+                &keeper.access_token,
+                None,
+            )
+            .await
+        };
         let ((cs, cb, _), (rs, rb)) = tokio::join!(collect, revoke);
         assert_eq!(rs, 200, "{rb}");
         match cs {
@@ -1567,6 +1576,71 @@ async fn part2_with_a_recovery_code_keeps_the_acting_session(pool: PgPool) {
     assert!(
         live(&pool, sid_of(&acting)).await,
         "a recovery code is not ended by this action"
+    );
+}
+
+/// A report confirmed with an older passkey that removes the passkey the
+/// reporting sign-in was made with ends that sign-in too.
+#[sqlx::test]
+async fn strong_report_removing_the_own_passkey_ends_the_reporting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let older = insert_passkey(&pool, user).await;
+    sqlx::query("UPDATE passkeys SET created_at = created_at - INTERVAL '30 days' WHERE id = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let own = insert_passkey(&pool, user).await;
+    let (reporting, token) = passkey_session(&pool, &app.config, user, own).await;
+    let (elsewhere, _) = passkey_session(&pool, &app.config, user, own).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let event = {
+        let mut conn = pool.acquire().await.unwrap();
+        let mut ev = NewSecurityEvent::new(
+            user,
+            EventType::SignIn,
+            Actor::User(user),
+            json!({"auth_methods": ["passkey"], "assurance": "full"}),
+        );
+        ev.session_id = Some(elsewhere);
+        ev.authenticator = Some(AuthenticatorRef::passkey(own));
+        record(&mut conn, ev).await.unwrap()
+    };
+    // The confirmation of the reporting sign-in, given by the older passkey.
+    sqlx::query(
+        "INSERT INTO step_up_grants (id, session_id, user_id, action, target_hash, target, via,
+                                     authenticator_type, authenticator_id, created_at, expires_at)
+         VALUES ($1, $2, $3, 'event.repudiate', $4, $5, 'device', 'passkey', $6, NOW(),
+                 NOW() + INTERVAL '300 seconds')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(reporting)
+    .bind(user)
+    .bind(vc_server::approvals::context::target_hash(&event.to_string()).to_vec())
+    .bind(event.to_string())
+    .bind(older)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, b) = call(
+        &app,
+        Method::POST,
+        &format!("/api/me/security-events/{event}/repudiate"),
+        &token,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["revoked_authenticator_ids"], json!([own]));
+    assert_eq!(
+        ended(&pool, elsewhere).await,
+        (false, Some("repudiated".into()))
+    );
+    assert_eq!(
+        ended(&pool, reporting).await,
+        (false, Some("authenticator_revoked".into())),
+        "the passkey it was made with is removed"
     );
 }
 
@@ -2125,6 +2199,170 @@ async fn report_answer_names_every_ended_session(pool: PgPool) {
         want.sort();
         assert_eq!(id_set(&r["ended_session_ids"]), want, "{proof}");
     }
+}
+
+/// A session of the account that another request ends while a report runs
+/// is not named in the report's answer: the answer names the reported
+/// sign-in and the session the blocked factor ended, not the one signed out
+/// meanwhile. A test-only trigger holds the report right after it ended the
+/// reported sign-in, until the test has ended the other session.
+#[sqlx::test]
+async fn report_answer_leaves_out_a_session_another_request_ended(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let bystander = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let other = Uuid::now_v7();
+    super::helpers::insert_session_row(&pool, other, user, false).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let reported = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = sign_in_event(&pool, user, sid_of(&reported)).await;
+    for sql in [
+        "CREATE FUNCTION test_hold_report() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(7311); RETURN NEW; END $$",
+        "CREATE TRIGGER test_hold_report AFTER UPDATE OF ended_at ON sessions
+         FOR EACH ROW WHEN (NEW.end_reason = 'repudiated') EXECUTE FUNCTION test_hold_report()",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(7311)")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ((s, r), ()) = tokio::join!(
+        part2_repudiate(
+            &app,
+            acting["access_token"].as_str().unwrap(),
+            event,
+            json!({"type": "recovery_code", "code": codes[0]}),
+        ),
+        async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            let mut tx = pool.begin().await.unwrap();
+            let gone = vc_server::auth::revocation::end_sessions_tx(
+                &mut tx,
+                &vc_server::auth::ctx::AuthCtx::from(&app.state),
+                user,
+                &[other],
+                vc_server::auth::revocation::EndReason::Logout,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(gone, vec![other]);
+            holder.commit().await.unwrap();
+        }
+    );
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(ended(&pool, other).await, (false, Some("logout".into())));
+    let mut want = vec![
+        sid_of(&reported).to_string(),
+        sid_of(&bystander).to_string(),
+    ];
+    want.sort();
+    assert_eq!(
+        id_set(&r["ended_session_ids"]),
+        want,
+        "the session signed out by another request is not named"
+    );
+}
+
+/// A step-up action event recorded from session `sid` now.
+async fn step_up_action_event(pool: &PgPool, user: Uuid, sid: Uuid) -> Uuid {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let mut ev = NewSecurityEvent::new(
+        user,
+        EventType::StepUpAction,
+        Actor::User(user),
+        json!({"action": "password.set"}),
+    );
+    ev.session_id = Some(sid);
+    record(&mut conn, ev).await.unwrap()
+}
+
+/// Pins one code path with an event this test builds itself: a report
+/// confirmed with a recovery code about a `step_up_action` that names the
+/// acting session ends that session (the code keeps it only out of the
+/// cascade of a blocked factor). The server's own flows record no such
+/// event for a session that can confirm with a code. (With a blocked
+/// password the acting session stays:
+/// `part2_with_a_recovery_code_keeps_the_acting_session`.)
+#[sqlx::test]
+async fn recovery_code_report_of_an_own_change_ends_the_acting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = step_up_action_event(&pool, user, sid_of(&acting)).await;
+    let (s, b) = part2_repudiate(
+        &app,
+        acting["access_token"].as_str().unwrap(),
+        event,
+        json!({"type": "recovery_code", "code": codes[0]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["ended_session_ids"], json!([sid_of(&acting)]));
+    assert_eq!(
+        ended(&pool, sid_of(&acting)).await,
+        (false, Some("repudiated".into()))
+    );
+}
+
+/// A report confirmed with a recovery code about the acting session's own
+/// sign-in is refused and ends nothing: the session is not older than its
+/// own sign-in.
+#[sqlx::test]
+async fn recovery_code_report_of_the_own_sign_in_is_refused(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let other = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = sign_in_event(&pool, user, sid_of(&acting)).await;
+    let (s, b) = part2_repudiate(
+        &app,
+        acting["access_token"].as_str().unwrap(),
+        event,
+        json!({"type": "recovery_code", "code": codes[0]}),
+    )
+    .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (403, Some("REPUDIATE_NOT_ALLOWED")),
+        "{b}"
+    );
+    assert!(live(&pool, sid_of(&acting)).await);
+    assert!(live(&pool, sid_of(&other)).await);
+}
+
+/// A report confirmed with a key phone about a change made from the
+/// reporting session ends that session.
+#[sqlx::test]
+async fn strong_report_of_an_own_change_ends_the_reporting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let phone = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    let sid = phone.session_id.unwrap();
+    let event = step_up_action_event(&pool, user, sid).await;
+    grant_step_up(&pool, sid, "event.repudiate", &event.to_string()).await;
+    let (s, b) = call(
+        &app,
+        Method::POST,
+        &format!("/api/me/security-events/{event}/repudiate"),
+        &phone.access_token,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["revoked_authenticator_ids"], json!([]));
+    assert_eq!(ended(&pool, sid).await, (false, Some("repudiated".into())));
 }
 
 /// A logout that names two sessions (its access token's and another
