@@ -95,8 +95,14 @@ class DeviceSignInTest {
         val invalidation = io.wolftown.kaiku.data.keydevice.KeyInvalidation(api, repo, authRepository)
         val v = FakeUserVerifier(keyStore, uv).also { verifier = it }
         val signer = DeviceSigner(keyStore, v, checks, invalidation::handle)
-        return DeviceSignIn(api, signer, repo, { appInstallId }, authRepository, KeyAnswers(repo), io.wolftown.kaiku.data.keydevice.ServerSilence(repo, io.wolftown.kaiku.testutil.FakeBootClock())) to repo
+        return DeviceSignIn(
+            api, signer, repo, { appInstallId }, authRepository, KeyAnswers(repo),
+            io.wolftown.kaiku.data.keydevice.ServerSilence(repo, io.wolftown.kaiku.testutil.FakeBootClock()), { pushDrops += it },
+        ) to repo
     }
+
+    /** The accounts whose kept push registration the sign-in asked to drop. */
+    private val pushDrops = mutableListOf<String>()
 
     /** The install id the app has now. */
     private var appInstallId = SigFixtures.DEVICE_ID
@@ -159,6 +165,28 @@ class DeviceSignInTest {
 
         api.failWith = apiError(404, "KEY_DEVICE_UNKNOWN")
         assertTrue(signIn.signIn(activity) is DeviceSignInResult.Failed)
+    }
+
+    /** A key the server removed is forgotten, and what the phone keeps of its push registration for that account goes. */
+    @Test fun `a revoked key drops the kept push registration`() = runTest {
+        val (signIn, _) = setUp()
+        api.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        assertEquals(DeviceSignInResult.Revoked, signIn.signIn(activity))
+        assertEquals(listOf(SigFixtures.USER_ID), pushDrops)
+    }
+
+    /** A "gone" the phone does not act on, and every other failure, leave the registration alone. */
+    @Test fun `a kept key leaves the push registration alone`() = runTest {
+        val (signIn, _) = setUp()
+        store.failWrites = true
+        api.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        signIn.signIn(activity)
+        store.failWrites = false
+        api.failWith = apiError(403, "ACCOUNT_BANNED")
+        signIn.signIn(activity)
+        api.failWith = java.io.IOException("offline")
+        signIn.signIn(activity)
+        assertTrue(pushDrops.isEmpty())
     }
 
     @Test fun `a removal code with another status than the server's own keeps the key`() = runTest {

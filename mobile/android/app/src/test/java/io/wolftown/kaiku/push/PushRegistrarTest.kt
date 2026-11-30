@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.push
 
+import io.wolftown.kaiku.data.auth.dropAfterKeyGone
 import io.ktor.http.HttpStatusCode
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -702,6 +703,24 @@ class PushRegistrarTest {
         assertEquals(PushStatus.Unknown, registrar.status.value)
         assertEquals(1, fcm.unregisters)
         coVerify(exactly = 0) { api.unregisterDevice(any(), any()) }
+    }
+
+    /**
+     * The phone forgot its key on the server's word, as the app does it (the drop bound for a
+     * removed phone): the same account signed in again later registers anew, instead of taking the
+     * kept registration the server no longer has for "still active".
+     */
+    @Test
+    fun `after the key went, a later sign-in of the same account registers again`() = runTest {
+        val registrar = signedOutWithRegistration()
+        val removed = io.wolftown.kaiku.data.auth.RemovedPhonePush { registrar.dropAfterRemoval(it) }
+
+        removed.dropAfterKeyGone(USER)
+        runCurrent()
+        userId = USER
+
+        assertEquals(RefreshOutcome.REGISTERED, registrar.refresh())
+        coVerify(exactly = 2) { api.register(fcmRegistration("fcm-token-1")) }
     }
 
     @Test

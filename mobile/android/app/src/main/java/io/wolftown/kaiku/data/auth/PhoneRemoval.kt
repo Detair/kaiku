@@ -49,6 +49,21 @@ fun interface RemovedPhonePush {
     suspend fun drop(userId: String)
 }
 
+/**
+ * [RemovedPhonePush.drop] for a phone that has just forgotten its key of [userId] on its server's
+ * word (removed, or not known as a key device any more). A failure is logged and never undoes
+ * what the caller did; a stop of the caller still stops it.
+ */
+suspend fun RemovedPhonePush.dropAfterKeyGone(userId: String) {
+    try {
+        drop(userId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Logger.getLogger("RemovedPhonePush").warning("Push registration not dropped after the key went: ${e.javaClass.simpleName}")
+    }
+}
+
 /** How a removal of this phone ended. */
 sealed interface RemovalResult {
     /** The server removed this phone as a key; its key and record are forgotten. */
@@ -193,13 +208,7 @@ class PhoneRemoval @Inject constructor(
             }
             // The server dropped the phone's push subscription with the removal; what the phone
             // still keeps of that registration goes too (no request, nothing of another session).
-            try {
-                removedPush.drop(userId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logger.warning("Push registration not dropped after the removal: ${e.javaClass.simpleName}")
-            }
+            removedPush.dropAfterKeyGone(userId)
             return RemovalResult.Removed
         } catch (e: CancellationException) {
             throw e
@@ -209,7 +218,11 @@ class PhoneRemoval @Inject constructor(
             // The server's own answers for a key device that is gone, asked on the key's server
             // about the captured record: the phone forgets that record (and only that one).
             val settled = answers.settle(current, origin, ask, ServerAnswer.of(e))
-            if (settled.forgotten) return RemovalResult.KeyGone(invalidated = false)
+            if (settled.forgotten) {
+                // No key device of this install any more: the server keeps no subscription for it.
+                removedPush.dropAfterKeyGone(userId)
+                return RemovalResult.KeyGone(invalidated = false)
+            }
             // As in the device sign-in: the server's word that this install is a key device was
             // about another key. The record goes back to the unfinished setup it was, never takes
             // that word again, and the phone belongs to that setup's waiting screen.

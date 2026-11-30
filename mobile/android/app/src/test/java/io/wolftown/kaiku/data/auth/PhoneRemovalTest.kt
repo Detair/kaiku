@@ -200,10 +200,33 @@ class PhoneRemovalTest {
         val cancelled = Phone(this, uv = UvResult.Cancelled)
         cancelled.removal.run(activity)
         assertTrue(cancelled.pushDrops.isEmpty())
+    }
+
+    /**
+     * The server says this install has no key device any more, and the phone forgets its key: the
+     * server keeps no subscription for it, so what the phone keeps of its push registration for
+     * that account goes too. On a first tap that finds the key already removed, and on the second
+     * tap after a removal the phone could not note.
+     */
+    @Test fun `a key forgotten on the server's word drops the kept push registration`() = runTest {
         val gone = Phone(this)
         gone.approval.failWith = apiError(404, "KEY_DEVICE_UNKNOWN")
-        gone.removal.run(activity)
-        assertTrue(gone.pushDrops.isEmpty())
+        assertEquals(RemovalResult.KeyGone(invalidated = false), gone.removal.run(activity))
+        assertEquals(listOf(SigFixtures.USER_ID), gone.pushDrops)
+        val again = Phone(this)
+        again.f.store.failWrites = true
+        assertEquals(RemovalResult.Failed("REMOVED_NOT_SAVED"), again.removal.run(activity))
+        assertTrue(again.pushDrops.isEmpty())
+        again.f.store.failWrites = false
+        again.approval.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        assertEquals(RemovalResult.KeyGone(invalidated = false), again.removal.run(activity))
+        assertEquals(listOf(SigFixtures.USER_ID), again.pushDrops)
+        // A "gone" the phone does not act on (a key it keeps) leaves the registration alone.
+        val kept = Phone(this)
+        kept.f.store.failWrites = true
+        kept.approval.failWith = apiError(404, "KEY_DEVICE_UNKNOWN")
+        kept.removal.run(activity)
+        assertTrue(kept.pushDrops.isEmpty())
     }
 
     @Test fun `a failing push clean-up does not undo a removal`() = runTest {

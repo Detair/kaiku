@@ -11,6 +11,8 @@ import io.wolftown.kaiku.data.auth.DeviceSignIn
 import io.wolftown.kaiku.data.auth.DeviceSignInResult
 import io.wolftown.kaiku.data.auth.KeyDeviceSignOut
 import io.wolftown.kaiku.data.auth.RemovalResult
+import io.wolftown.kaiku.data.auth.RemovedPhonePush
+import io.wolftown.kaiku.data.auth.dropAfterKeyGone
 import io.wolftown.kaiku.data.auth.SessionEndLog
 import io.wolftown.kaiku.data.auth.SignInPurpose
 import io.wolftown.kaiku.data.keydevice.Ask
@@ -123,6 +125,7 @@ class ConfirmItsYouViewModel @Inject constructor(
     probe: KeyDeviceProbe,
     private val answers: KeyAnswers,
     private val silence: ServerSilence,
+    private val removedPush: RemovedPhonePush,
 ) : ViewModel() {
 
     companion object {
@@ -164,6 +167,8 @@ class ConfirmItsYouViewModel @Inject constructor(
                         if (!_ui.value.working && keyDevices.current() is KeyDeviceState.Lapsed &&
                             answers.settle(rec, KaikuPayloads.canonicalOrigin(rec.device.origin), st).forgotten
                         ) {
+                            // What the phone keeps of its push registration for that account goes too.
+                            removedPush.dropAfterKeyGone(rec.device.userId)
                             _ui.update { it.copy(error = R.string.security_device_revoked, keyGone = true) }
                         }
                     }

@@ -85,6 +85,8 @@ class DeviceSignIn @Inject constructor(
     private val answers: KeyAnswers,
     /** Takes back the notes that the key's server stayed silent, whenever it answered itself. */
     private val silence: ServerSilence,
+    /** What the phone keeps of its push registration, dropped once the server says the key is gone. */
+    private val removedPush: RemovedPhonePush,
 ) {
     private companion object {
         val logger: Logger = Logger.getLogger("DeviceSignIn")
@@ -185,7 +187,12 @@ class DeviceSignIn @Inject constructor(
             // Only the server's own two answers for a removed key forget it (any other status
             // keeps it), asked on the key's server about the captured record.
             val settled = answers.settle(rec, origin, ask, ServerAnswer.of(e))
-            if (settled.forgotten) return DeviceSignInResult.Revoked
+            if (settled.forgotten) {
+                // No key device of this install any more: what the phone keeps of its push
+                // registration for that account goes (never while a session is current).
+                removedPush.dropAfterKeyGone(local.userId)
+                return DeviceSignInResult.Revoked
+            }
             // The server's word that this install is a key device was about another key: the
             // record goes back to the unfinished setup it was, and never takes that word again.
             val from = rec.provisionalFrom

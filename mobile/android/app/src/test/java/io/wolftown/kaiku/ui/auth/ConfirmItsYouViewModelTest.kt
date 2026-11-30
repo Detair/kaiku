@@ -63,7 +63,11 @@ class ConfirmItsYouViewModelTest {
 
     private fun vm(f: KeyDeviceFixture) = ConfirmItsYouViewModel(
         deviceSignIn, f.repo, signOut, SessionEndLog(), probe, f.answers, io.wolftown.kaiku.data.keydevice.ServerSilence(f.repo, clock),
+        { pushDrops += it },
     )
+
+    /** The accounts whose kept push registration the screen asked to drop. */
+    private val pushDrops = mutableListOf<String>()
 
     /**
      * An active key whose server is gone for good can do nothing on this screen: once the server
@@ -443,6 +447,20 @@ class ConfirmItsYouViewModelTest {
         assertEquals(false, f.keyStore.hasKey())
         v.acknowledgeKeyGone()
         assertEquals(ConfirmDone.SIGNED_OUT, v.ui.value.done)
+    }
+
+    /** The key the admin removed is forgotten on open, and what the phone keeps of its push registration for that account goes. */
+    @Test fun `a key found removed on open drops the kept push registration`() = runTest {
+        coEvery { probe.probe(any()) } returns gone
+        vm(lapsedFixture())
+        assertEquals(listOf(SigFixtures.USER_ID), pushDrops)
+        // A "gone" the phone does not act on (a key that is a key device only provisionally) leaves it alone.
+        pushDrops.clear()
+        val f = lapsedFixture()
+        f.repo.update(f.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }
+        vm(f)
+        assertNotNull(f.repo.local())
+        assertTrue(pushDrops.isEmpty())
     }
 
     @Test fun `the probe forgets the key only when the server says it is gone`() = runTest {
