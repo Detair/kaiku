@@ -371,10 +371,17 @@ async fn a_reset_without_the_store_changes_nothing(pool: PgPool) {
         let err = run(&broken, cmd, &mut out)
             .await
             .expect_err("a reset without the store must fail");
-        assert!(
-            err.to_string().contains("nothing was changed"),
-            "{args:?}: {err}"
-        );
+        // `throttle reset` stops at its first read; a factor reset fails at
+        // its reset, which may have taken effect all the same.
+        let expected = if args[0] == "throttle" {
+            format!("The sign-in counter store did not answer, so nothing was changed for {name}.")
+        } else {
+            format!(
+                "The sign-in counter store did not answer. Nothing was saved for {name}, but the \
+                 counter may have been reset all the same. Run the command again."
+            )
+        };
+        assert_eq!(err.to_string(), expected, "{args:?}");
         assert!(out.0.is_empty(), "{args:?}: {:?}", out.0);
     }
     let (pw, totp): (String, String) =
@@ -519,8 +526,8 @@ async fn refuse_audit_commits(pool: &PgPool) -> &'static str {
 }
 
 /// When the database commit fails after the counter was reset, both
-/// resets say that the counter was already reset, that nothing else was
-/// changed and to run the command again; the database's error stays
+/// resets say that the counter was already reset and to run the command
+/// again; the database's error stays
 /// visible. Run again, the command completes.
 #[sqlx::test]
 async fn a_failed_commit_after_the_counter_reset_says_so(pool: PgPool) {
@@ -555,8 +562,7 @@ async fn a_failed_commit_after_the_counter_reset_says_so(pool: PgPool) {
         let err = result.expect_err("the commit was refused");
         let shown = format!("{err:#}");
         let sentence = format!(
-            "The database did not save the reset, but {}; nothing else was changed. Run the \
-             command again.",
+            "The database did not confirm the reset, but {}. Run the command again.",
             counters.replace("{name}", &name)
         );
         assert!(shown.starts_with(&sentence), "{args:?}: {shown}");
@@ -586,7 +592,8 @@ async fn a_failed_commit_after_the_counter_reset_says_so(pool: PgPool) {
 
 /// When the store fails at the sign-in code's counter after the password
 /// counter was reset, the throttle reset says that the password counter
-/// was already reset and that nothing else was changed.
+/// was already reset, that the code's counter may have been reset too,
+/// that nothing else was saved and to run the command again.
 #[sqlx::test]
 async fn a_throttle_reset_that_fails_at_the_second_counter_says_so(pool: PgPool) {
     use vc_server::ratelimit::account::CounterKey;
@@ -622,8 +629,9 @@ async fn a_throttle_reset_that_fails_at_the_second_counter_says_so(pool: PgPool)
     assert_eq!(
         err.to_string(),
         format!(
-            "The sign-in counter store did not answer; the password counter of {name} was \
-             already reset, nothing else was changed."
+            "The sign-in counter store did not answer. The password counter of {name} was \
+             already reset and the code's counter may have been reset too; nothing else was \
+             saved. Run the command again."
         )
     );
     assert!(out.is_empty(), "{out:?}");

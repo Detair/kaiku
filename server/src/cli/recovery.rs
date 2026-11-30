@@ -197,9 +197,9 @@ fn store_did_not_answer(username: &str) -> anyhow::Error {
 /// so effects scheduled before it never match again. Called
 /// inside the command's transaction under the account lock; `generation`
 /// is the TOTP generation read there (no second pool connection). If the
-/// store does not answer, the command fails before its commit and says so;
-/// a counter it reset before the failure stays reset, and the message
-/// says so.
+/// store does not answer, the command fails before its commit and says so:
+/// a counter it reset before the failure stays reset, and a reset whose
+/// answer did not arrive may still have taken effect.
 async fn reset_counters(
     ctx: &CliCtx,
     username: &str,
@@ -221,11 +221,16 @@ async fn reset_counters(
             tracing::warn!(error = %e, user_id = %user, "a sign-in counter could not be reset");
             // Only the password counter comes before another one.
             return Err(if i == 0 {
-                store_did_not_answer(username)
+                anyhow::anyhow!(
+                    "The sign-in counter store did not answer. Nothing was saved for \
+                     {username}, but the counter may have been reset all the same. Run the \
+                     command again."
+                )
             } else {
                 anyhow::anyhow!(
-                    "The sign-in counter store did not answer; the password counter of \
-                     {username} was already reset, nothing else was changed."
+                    "The sign-in counter store did not answer. The password counter of \
+                     {username} was already reset and the code's counter may have been reset \
+                     too; nothing else was saved. Run the command again."
                 )
             });
         }
@@ -233,13 +238,13 @@ async fn reset_counters(
     Ok(())
 }
 
-/// The error of a commit that failed after the command had reset its
-/// counters: the database's error behind a sentence that says what is
-/// true now.
+/// The error of a commit the database did not confirm after the command
+/// had reset its counters: the database's error behind a sentence that
+/// says what the command knows.
 fn commit_failed(e: sqlx::Error, username: &str, counters: &str, were: &str) -> anyhow::Error {
     anyhow::Error::new(e).context(format!(
-        "The database did not save the reset, but the sign-in {counters} of {username} {were} \
-         already reset; nothing else was changed. Run the command again."
+        "The database did not confirm the reset, but the sign-in {counters} of {username} \
+         {were} already reset. Run the command again."
     ))
 }
 
