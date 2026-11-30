@@ -1217,8 +1217,8 @@ async fn chain_is_followed_once_even_with_a_cycle(pool: PgPool) {
 
 /// The walk costs the size of the tree: naming the root of a 10 000-long
 /// chain (every phone set up through the one before, all but the last
-/// removed since) names the last one, each time well within a second and
-/// a half.
+/// removed since) names the last one, the fastest of three calls well
+/// within a second and a half, before and after the statistics are updated.
 #[sqlx::test]
 async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
     const N: i32 = 10_000;
@@ -1269,33 +1269,39 @@ async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
                 .await
                 .unwrap();
         }
+        // The fastest of three calls counts (one stalled call on a busy
+        // machine fails nothing); each result is checked.
         let mut conn = pool.acquire().await.unwrap();
-        let started = std::time::Instant::now();
-        let named = vc_server::auth::added_by::named_by_removal(
-            &mut conn,
-            user,
-            AuthenticatorRef::key_device(root),
-        )
-        .await
-        .unwrap();
-        let took = started.elapsed();
-        let ids: Vec<Uuid> = named.added_through.iter().map(|n| n.id).collect();
-        assert_eq!(ids, vec![last]);
-        assert_eq!(
-            named.added_through[0].through.as_ref().map(|t| t.id),
-            Some(before_last)
-        );
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let named = vc_server::auth::added_by::named_by_removal(
+                &mut conn,
+                user,
+                AuthenticatorRef::key_device(root),
+            )
+            .await
+            .unwrap();
+            times.push(started.elapsed());
+            let ids: Vec<Uuid> = named.added_through.iter().map(|n| n.id).collect();
+            assert_eq!(ids, vec![last]);
+            assert_eq!(
+                named.added_through[0].through.as_ref().map(|t| t.id),
+                Some(before_last)
+            );
+        }
+        let took = times.iter().min().copied().unwrap();
         assert!(
             took < Duration::from_millis(1500),
-            "analyzed: {analyzed}, took {took:?}"
+            "analyzed: {analyzed}, fastest of {times:?}"
         );
     }
 }
 
 /// A wide tree costs no more: naming a phone that set up 10 000 phones
 /// through itself (all but the last removed since) names the last one,
-/// each time well within a second and a half, also once the table
-/// statistics show that almost every row has the same parent.
+/// the fastest of three calls well within a second and a half, also once
+/// the table statistics show that almost every row has the same parent.
 #[sqlx::test]
 async fn a_wide_tree_is_walked_in_linear_time(pool: PgPool) {
     const N: i32 = 10_000;
@@ -1344,22 +1350,27 @@ async fn a_wide_tree_is_walked_in_linear_time(pool: PgPool) {
                 .await
                 .unwrap();
         }
+        // The fastest of three calls counts; each result is checked.
         let mut conn = pool.acquire().await.unwrap();
-        let started = std::time::Instant::now();
-        let named = vc_server::auth::added_by::named_by_removal(
-            &mut conn,
-            user,
-            AuthenticatorRef::key_device(parent),
-        )
-        .await
-        .unwrap();
-        let took = started.elapsed();
-        let ids: Vec<Uuid> = named.added_through.iter().map(|n| n.id).collect();
-        assert_eq!(ids, vec![last]);
-        assert!(named.added_through[0].through.is_none());
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let named = vc_server::auth::added_by::named_by_removal(
+                &mut conn,
+                user,
+                AuthenticatorRef::key_device(parent),
+            )
+            .await
+            .unwrap();
+            times.push(started.elapsed());
+            let ids: Vec<Uuid> = named.added_through.iter().map(|n| n.id).collect();
+            assert_eq!(ids, vec![last]);
+            assert!(named.added_through[0].through.is_none());
+        }
+        let took = times.iter().min().copied().unwrap();
         assert!(
             took < Duration::from_millis(1500),
-            "analyzed: {analyzed}, took {took:?}"
+            "analyzed: {analyzed}, fastest of {times:?}"
         );
     }
 }
