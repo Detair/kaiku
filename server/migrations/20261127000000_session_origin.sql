@@ -4,8 +4,8 @@
 -- * `approved_by_type`/`approved_by_id`: a QR sign-in, or a password or OIDC
 --   sign-in confirmed on a phone. The session ends when that key device is
 --   revoked. `approved_by_type` set with `approved_by_id` NULL means "some key
---   device of the account, unknown which": such a session ends when any key
---   device of the account is revoked.
+--   device of the account, unknown which": such a session ends when a key
+--   device of the account that had been active is revoked.
 -- * `password_generation`/`totp_generation`: the factor generations the
 --   sign-in used (NULL = that factor was not used). The session ends when that
 --   generation ends (replaced, removed or marked compromised).

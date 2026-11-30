@@ -158,8 +158,9 @@ list:
 
 - when the phone that confirmed it is removed (by you, an admin or a recovery), every computer or
   browser that this phone let in by scanning or by confirming your password ends at once. The same
-  happens when the phone's key stops working on its own (for example after you change its screen
-  lock or fingerprints) and when you set the same phone up again;
+  happens when the phone reports to the server that its key stopped working (for example after you
+  change its screen lock or fingerprints) — until that report arrives, those sign-ins stay — and
+  when you set the same phone up again;
 - when you change or remove your password or authenticator app, or it is marked unsafe, every
   sign-in that used the old one ends at once. The sign-in you make the change from stays when it
   is a passkey or key-phone sign-in; for "That wasn't me" with a code, see
@@ -348,7 +349,9 @@ These buttons ask for a confirmation (a passkey or your screen lock). If your ac
 phone and no passkey at all, Kaiku asks instead for a fresh code from your authenticator app or one
 recovery code (*Confirm with a code*).
 
-A report you confirm with your phone or a passkey keeps the sign-in you make it from. When you
+A report you confirm with your phone or a passkey does not end the sign-in you make it from
+because a password or authenticator app is blocked. That sign-in does end when the report is about
+that very sign-in, or when the report removes the phone or passkey it was made with. When you
 confirm with a code instead, what happens to that sign-in, when the password or authenticator app is
 marked unsafe:
 

@@ -204,8 +204,8 @@ afterwards): besides `auth_methods` and the authenticator of a full session,
 **At the upgrade** the migration fills these columns for live sessions and ends the ones whose
 origin had already ended: an exact approver that is no longer `active` (`authenticator_revoked`);
 an unknown approver when a key device of the account that had been active (`activated_at` set) was
-revoked at or after the session's `created_at` — the rule for unknown approvers applied to the past
-(`authenticator_revoked`); or a recorded generation older than the account's current one
+revoked no earlier than one minute before the session's `created_at` — the rule for unknown
+approvers applied to the past (`authenticator_revoked`); or a recorded generation older than the account's current one
 (`factor_ended`). It writes only the
 rows (no denylist, no `NOTIFY`); the server has restarted, and every request and refresh reads the
 row, so such a session is refused from its first request. A generation in an old `sign_in` event
@@ -873,9 +873,12 @@ session → challenge → attempt; the PC side (collect, TOTP step) locks the at
 attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessions end` and the
 session end of an account deletion take the account lock before their sessions, and so does a
 logout that names two sessions. Refresh and a logout of one session do not take the account lock
-and touch only that session's row, its grants and enrolments. The cascades of a revoked key device
-and of an ended factor generation run under the account lock of their cause and lock, in this
-order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
+and touch only that session's row, its grants and enrolments. A PC's enrolment confirmation locks
+the enrolment row before it reads its own session row. A logout of that same session, or its end
+for a reused refresh token, in the same moment can therefore wait in a cycle with it; the database
+then ends one of the two requests with an error (500) and the other completes. The cascades of a
+revoked key device and of an ended factor generation run under the account lock of their cause and
+lock, in this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
 collect that holds the same account lock (account → attempt → new session) can therefore neither
 interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conflicts
 with itself, so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key
