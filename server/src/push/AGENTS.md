@@ -216,7 +216,8 @@ counts as "no longer live").
   after the last notice; any other reason in `revoke_tx`; a pending phone an
   account request withdraws or replaces in `account_requests::core`, same
   transaction) and with the account. The condition has one definition
-  (`key_phone_row!`), also used by the pre-registration check. Only a full caller may register, overwrite or delete it: a
+  (`key_phone_row!`), also used by the pre-registration check. Within the
+  account, only a full caller may register, overwrite or delete it: a
   chat-only registration naming such an install id → 403
   `FULL_SESSION_REQUIRED`, also when no row exists yet; delete-by-device skips
   it; the same-endpoint check and the pruning never take it.
@@ -260,8 +261,9 @@ counts as "no longer live").
   `db::cleanup_expired_sessions` deletes the removed sessions' rows (never a
   key phone's) in its transaction.
 - Deliveries ignore the owner. A phone whose row went with an ended sign-in
-  registers again at the released app's next registration pass if its local
-  record is older than a day or its address, account or server changed.
+  registers again at the released app's next registration pass if it has no
+  local record, the record is older than a day, or its provider, address,
+  account or server changed.
 - Residual: an address registered under an install id before that install
   became a key phone (first setup, a removed phone set up again, rows from
   before the upgrade) counts as the key phone's row; session ends and "end all
