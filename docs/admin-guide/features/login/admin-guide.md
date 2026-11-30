@@ -438,11 +438,12 @@ High: `authenticator_added` (key phone or passkey), `authenticator_removed`, `ke
 Notices of the same type for the same account within 10 minutes are coalesced into one with a
 count (up to 50 events listed); pushes for one notice go out at most once a minute. Events held
 back by that minute get one follow-up push with the count at that moment, which replaces the first
-one on the phone, one to two minutes after the first push (the server checks once a minute). There
+one on the phone. It becomes due one minute after the first push; the server looks for due
+follow-ups once a minute. There
 is no follow-up when the account owner answered the notice with "That wasn't me" after its newest
 event; this holds for the copies for admins and the recovery contact too. A push that fails (or
-is cut off by a server restart) is not sent again; the notice in the Kaiku chat always shows the
-current count. Pushes are
+is cut off by a server restart) is not sent again; the notice in the Kaiku chat shows the count of
+every event that joined. Pushes are
 always high priority, bypass notification settings, and high ones also bypass quiet hours.
 
 **Place:** v1.0 has no GeoIP lookup at all; the place field is empty. IP addresses are stored for

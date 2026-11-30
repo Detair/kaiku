@@ -668,9 +668,10 @@ pub const FOLLOW_UP_BATCH: i64 = 100;
 pub const FOLLOW_UP_PARALLEL: usize = 8;
 /// Time one recipient's follow-ups may take in a batch.
 ///
-/// All of that recipient's subscriptions are sent one after another; what
-/// is left at the limit is dropped and logged, so a recipient whose
-/// addresses never answer holds only its own slot, and only this long.
+/// That recipient's pushes are sent one after another, each to all its
+/// subscriptions at once; what is left at the limit is dropped and logged,
+/// so a recipient whose addresses never answer holds only its own slot, and
+/// at most this long.
 pub const FOLLOW_UP_RECIPIENT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The sweep step: one follow-up push for each notice whose push was held

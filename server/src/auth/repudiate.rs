@@ -276,9 +276,10 @@ pub async fn repudiate_tx(
             compromised.push(f.factor.as_str().to_string());
         }
     }
-    // The start of this transaction, on purpose: an event that joined the
-    // notice while the report was under way is news the owner had not seen,
-    // so its follow-up push is still sent (a later stamp would hide it).
+    // The start of this transaction: an event whose `delivered_at` (stamped
+    // in its delivery just before that commits) is later still gets its
+    // follow-up push; one stamped earlier does not, even if its delivery
+    // commits a moment after this report began.
     sqlx::query("UPDATE security_events SET repudiated_at = NOW() WHERE id = $1")
         .bind(ev.id)
         .execute(&mut *conn)

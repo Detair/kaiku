@@ -155,12 +155,14 @@ When you update an existing compose installation:
       check 7 reads the log of the server's last start (from the last
       `Starting Kaiku Server` line on) and tests script loading on the
       Valkey container as its default user, the one the compose file gives
-      the server. It passes only when the last start shows the limiter
-      loaded (or switched off) and the test works. It passes with a warning
-      when the log no longer reaches back to the last start but the test
-      works, and when the last start loaded the limiter but the default user
-      is refused (the server may use another Valkey user: test as that one).
-      When it cannot run the test, it does not report the limiter as
+      the server. It passes when the last start shows the limiter loaded
+      and the test works, or shows rate limiting switched off (then it runs
+      no test). It passes with a warning when the log no longer reaches back
+      to the last start but the test works, and when the last start loaded
+      the limiter but the default user is refused (no permission, no or a
+      wrong password; the server may use another Valkey user: test as that
+      one). Any other refusal of the test is a failure. When it cannot run
+      the test, it does not report the limiter as
       checked. A refused start in the log is always a failure.
    2. With a Valkey of your own, or a restricted Valkey user for the server,
       test by hand as that user: `valkey-cli SCRIPT LOAD "return 1"` must
