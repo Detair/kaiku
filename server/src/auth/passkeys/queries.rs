@@ -357,8 +357,9 @@ pub async fn revoke_all_live(
     .bind(&users)
     .fetch_all(&mut *conn)
     .await?;
+    // No notice is recorded for these revocations, so nothing is named.
     for (id, user_id) in &rows {
-        crate::approvals::cascade::on_authenticator_revoked(
+        crate::approvals::cascade::end_for_revoked(
             conn,
             ctx,
             *user_id,

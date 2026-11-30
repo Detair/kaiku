@@ -431,10 +431,10 @@ pub async fn named_by_removal(
     user_id: Uuid,
     a: AuthenticatorRef,
 ) -> sqlx::Result<Named> {
-    // One read of the account's phones and passkeys; the start set, the
-    // tree below it and each node's parent are worked out in memory
-    // (`walk`). The cost grows with the number of rows read and does not
-    // depend on query plans.
+    // The walk: one read of the account's phones and passkeys; the start
+    // set, the tree below it and each node's parent are worked out in
+    // memory (`walk`). The cost of this step grows with the number of rows
+    // read and does not depend on a query plan.
     let rows: Vec<AccountRow> = sqlx::query_as(ACCOUNT_ROWS)
         .bind(user_id)
         .fetch_all(&mut *conn)

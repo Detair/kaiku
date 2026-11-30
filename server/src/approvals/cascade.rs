@@ -135,6 +135,25 @@ pub async fn on_authenticator_revoked(
     user_id: Uuid,
     a: AuthenticatorRef,
 ) -> AuthResult<CascadeOutcome> {
+    let ended_sessions = end_for_revoked(conn, ctx, user_id, a).await?;
+    // Named in the removal notice only; their state does not change.
+    let named = crate::auth::added_by::named_by_removal(conn, user_id, a).await?;
+    Ok(CascadeOutcome {
+        ended_sessions,
+        named,
+    })
+}
+
+/// [`on_authenticator_revoked`] without working out what a removal notice
+/// would name: for a revocation that records no notice (the passkey domain
+/// changed). Returns the ended sessions.
+#[tracing::instrument(skip(conn, ctx))]
+pub async fn end_for_revoked(
+    conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
+    user_id: Uuid,
+    a: AuthenticatorRef,
+) -> AuthResult<Vec<Uuid>> {
     let sids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM sessions
           WHERE user_id = $1 AND ended_at IS NULL
@@ -166,10 +185,5 @@ pub async fn on_authenticator_revoked(
         }
     }
     crate::auth::account_requests::core::on_authenticator_revoked(conn, ctx, user_id, a).await?;
-    // Named in the removal notice only; their state does not change.
-    let named = crate::auth::added_by::named_by_removal(conn, user_id, a).await?;
-    Ok(CascadeOutcome {
-        ended_sessions,
-        named,
-    })
+    Ok(ended_sessions)
 }
