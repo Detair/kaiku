@@ -1115,20 +1115,29 @@ async fn collect_racing_revocation(pool: PgPool) {
         .await;
         let uri = format!("/auth/login-attempts/{id}/collect");
         let remove_uri = format!("/api/approval-devices/{}", phone.row_id);
-        // A varying head start for the revocation, so both commit orders
-        // occur over the rounds.
+        // A varying head start, by round for the revocation or for the
+        // collection, so both commit orders occur over the rounds.
         let delay = Duration::from_micros((round % 10) * 400);
+        let (collect_delay, revoke_delay) = if round % 2 == 0 {
+            (delay, Duration::ZERO)
+        } else {
+            (Duration::ZERO, delay)
+        };
         let collect = async {
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(collect_delay).await;
             pc_call(&app, &uri, &secret, json!({})).await
         };
-        let revoke = call(
-            &app,
-            Method::DELETE,
-            &remove_uri,
-            &keeper.access_token,
-            None,
-        );
+        let revoke = async {
+            tokio::time::sleep(revoke_delay).await;
+            call(
+                &app,
+                Method::DELETE,
+                &remove_uri,
+                &keeper.access_token,
+                None,
+            )
+            .await
+        };
         let ((cs, cb, _), (rs, rb)) = tokio::join!(collect, revoke);
         assert_eq!(rs, 200, "{rb}");
         match cs {
@@ -1567,6 +1576,71 @@ async fn part2_with_a_recovery_code_keeps_the_acting_session(pool: PgPool) {
     assert!(
         live(&pool, sid_of(&acting)).await,
         "a recovery code is not ended by this action"
+    );
+}
+
+/// A report confirmed with an older passkey that removes the passkey the
+/// reporting sign-in was made with ends that sign-in too.
+#[sqlx::test]
+async fn strong_report_removing_the_own_passkey_ends_the_reporting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let older = insert_passkey(&pool, user).await;
+    sqlx::query("UPDATE passkeys SET created_at = created_at - INTERVAL '30 days' WHERE id = $1")
+        .bind(older)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let own = insert_passkey(&pool, user).await;
+    let (reporting, token) = passkey_session(&pool, &app.config, user, own).await;
+    let (elsewhere, _) = passkey_session(&pool, &app.config, user, own).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let event = {
+        let mut conn = pool.acquire().await.unwrap();
+        let mut ev = NewSecurityEvent::new(
+            user,
+            EventType::SignIn,
+            Actor::User(user),
+            json!({"auth_methods": ["passkey"], "assurance": "full"}),
+        );
+        ev.session_id = Some(elsewhere);
+        ev.authenticator = Some(AuthenticatorRef::passkey(own));
+        record(&mut conn, ev).await.unwrap()
+    };
+    // The confirmation of the reporting sign-in, given by the older passkey.
+    sqlx::query(
+        "INSERT INTO step_up_grants (id, session_id, user_id, action, target_hash, target, via,
+                                     authenticator_type, authenticator_id, created_at, expires_at)
+         VALUES ($1, $2, $3, 'event.repudiate', $4, $5, 'device', 'passkey', $6, NOW(),
+                 NOW() + INTERVAL '300 seconds')",
+    )
+    .bind(Uuid::new_v4())
+    .bind(reporting)
+    .bind(user)
+    .bind(vc_server::approvals::context::target_hash(&event.to_string()).to_vec())
+    .bind(event.to_string())
+    .bind(older)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (s, b) = call(
+        &app,
+        Method::POST,
+        &format!("/api/me/security-events/{event}/repudiate"),
+        &token,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["revoked_authenticator_ids"], json!([own]));
+    assert_eq!(
+        ended(&pool, elsewhere).await,
+        (false, Some("repudiated".into()))
+    );
+    assert_eq!(
+        ended(&pool, reporting).await,
+        (false, Some("authenticator_revoked".into())),
+        "the passkey it was made with is removed"
     );
 }
 
