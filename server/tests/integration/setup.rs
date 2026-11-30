@@ -117,7 +117,8 @@ async fn test_server_config_operations(pool: PgPool) {
             .fetch_one(&mut *tx)
             .await
             .expect("Failed to get registration_policy");
-    assert_eq!(reg_policy.as_str(), Some("open"));
+    // A new server starts closed; the first account needs the setup code.
+    assert_eq!(reg_policy.as_str(), Some("closed"));
 
     // Create a test user for config updates (required by foreign key)
     let test_id = uuid::Uuid::new_v4().to_string()[..8].to_string();

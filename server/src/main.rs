@@ -52,6 +52,15 @@ async fn main() -> Result<()> {
     let db_pool = db::create_pool(&config.database_url).await?;
     db::run_migrations(&db_pool).await?;
 
+    // No account yet: a new server setup code for the first one, written
+    // once to standard output (each start replaces the previous code).
+    vc_server::setup::code::issue_at_start(
+        &db_pool,
+        config.auth_hmac_key.as_bytes(),
+        &mut std::io::stdout(),
+    )
+    .await?;
+
     // Register database pool observable gauges (meter provider is always active)
     vc_server::observability::metrics::register_db_pool_metrics(db_pool.clone());
 

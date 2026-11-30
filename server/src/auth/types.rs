@@ -28,7 +28,7 @@ where
 }
 
 /// Registration request.
-#[derive(Debug, Deserialize, Validate, utoipa::ToSchema)]
+#[derive(Deserialize, Validate, utoipa::ToSchema)]
 pub struct RegisterRequest {
     /// Username (3-32 lowercase alphanumeric + underscore).
     #[validate(length(min = 3, max = 32), regex(path = "USERNAME_REGEX"))]
@@ -43,6 +43,18 @@ pub struct RegisterRequest {
     /// Display name (optional, defaults to username).
     #[validate(length(max = 64))]
     pub display_name: Option<String>,
+    /// The server's one-time setup code. Needed only while the server has
+    /// no account; ignored otherwise.
+    #[serde(default)]
+    pub setup_code: Option<String>,
+}
+
+impl std::fmt::Debug for RegisterRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegisterRequest")
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 /// `POST /auth/register` answer (C27): the account and its registration

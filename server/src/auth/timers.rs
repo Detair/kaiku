@@ -94,5 +94,22 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
         }
     }
 
+    // 8. No account and no valid server setup code (the clean-up above removed an unbound first
+    //    account, every account was deleted, or the code expired): a new code and its line, as at
+    //    start.
+    match crate::setup::code::ensure_code(
+        &state.db,
+        state.config.auth_hmac_key.as_bytes(),
+        &mut std::io::stdout(),
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "sweep: server setup code check failed");
+            first_err.get_or_insert_with(|| e.into());
+        }
+    }
+
     first_err.map_or(Ok(()), Err)
 }
