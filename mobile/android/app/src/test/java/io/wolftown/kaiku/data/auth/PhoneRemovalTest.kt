@@ -553,6 +553,23 @@ class PhoneRemovalTest {
         assertNull(p.f.repo.record.value!!.unanswered)
     }
 
+    /**
+     * The record's own server answered the challenge, and it passed its checks: that is an answer,
+     * also when the first prompt is then cancelled. A challenge that fails its check takes nothing back.
+     */
+    @Test fun `a checked challenge of the removal takes the silence notes back, also when the prompt is cancelled`() = runTest {
+        val p = Phone(this, uv = UvResult.Cancelled)
+        p.f.repo.update(p.f.repo.record.value!!) { it.copy(unanswered = silent) }
+        assertEquals(RemovalResult.Cancelled, p.removal.run(activity))
+        assertNull(p.f.repo.record.value!!.unanswered)
+        val refused = Phone(this)
+        refused.f.repo.update(refused.f.repo.record.value!!) { it.copy(unanswered = silent) }
+        refused.approval.nextChallenge = SigFixtures.challengeFor(SigKind.LOGIN, 3, SigFixtures.V01_CONTEXT, "qr")
+        val r = refused.removal.run(activity)
+        assertTrue(r.toString(), r is RemovalResult.Failed && r.code.startsWith("CHALLENGE_"))
+        assertEquals(silent, refused.f.repo.record.value!!.unanswered)
+    }
+
     /** The server accepted the removal's sign-in: that is an answer, whatever the phone then refuses by itself. */
     @Test fun `an accepted sign-in of the removal takes the silence notes back`() = runTest {
         val p = Phone(this)

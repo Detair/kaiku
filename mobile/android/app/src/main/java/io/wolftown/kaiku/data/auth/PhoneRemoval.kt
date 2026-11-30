@@ -132,6 +132,8 @@ class PhoneRemoval @Inject constructor(
             if ((login.context as? DeviceLoginContext)?.clientClass != ClientClass.ANDROID) {
                 return RemovalResult.Failed("CHALLENGE_CONTEXT_MISMATCH")
             }
+            // A challenge of the record's own server that passed its checks is that server's answer.
+            silence.noteAnswered(rec)
             val first = signer.sign(
                 activity, ch, SigKind.DEVICE_LOGIN, userId, deviceId, Decision.APPROVE, ByteArray(0),
                 UvPrompt(

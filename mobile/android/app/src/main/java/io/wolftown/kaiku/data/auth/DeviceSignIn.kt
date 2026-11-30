@@ -124,6 +124,8 @@ class DeviceSignIn @Inject constructor(
             if ((verified.context as? DeviceLoginContext)?.clientClass != ClientClass.ANDROID) {
                 return DeviceSignInResult.Failed("CHALLENGE_CONTEXT_MISMATCH")
             }
+            // A challenge of the record's own server that passed its checks is that server's answer.
+            silence.noteAnswered(rec)
             val (subtitle, detail) = signInPromptText(purpose)
             val out = signer.sign(
                 activity, ch, SigKind.DEVICE_LOGIN, local.userId, deviceId, Decision.APPROVE, ByteArray(0),

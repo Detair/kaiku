@@ -528,20 +528,36 @@ class DeviceSignInTest {
     @Test fun `results the phone decides by itself keep the silence notes`() = runTest {
         val (signIn, repo) = setUp()
         repo.noteSilence()
-        api.deviceLoginFailure = java.io.IOException("offline")
+        api.failWith = java.io.IOException("offline")
         assertEquals(DeviceSignInResult.Network, signIn.signIn(activity))
         assertEquals(silent, repo.record.value!!.unanswered)
         // A page in front of the server, without the server's own code: no answer either.
-        api.deviceLoginFailure = io.wolftown.kaiku.data.api.ApiException(io.ktor.http.HttpStatusCode.BadGateway, "bad gateway")
+        api.failWith = io.wolftown.kaiku.data.api.ApiException(io.ktor.http.HttpStatusCode.BadGateway, "bad gateway")
         signIn.signIn(activity)
         assertEquals(silent, repo.record.value!!.unanswered)
-        api.deviceLoginFailure = null
+        api.failWith = null
         api.nextChallenge = SigFixtures.challengeFor(SigKind.LOGIN, 3, SigFixtures.V01_CONTEXT, "qr")
         assertTrue((signIn.signIn(activity) as DeviceSignInResult.Failed).code.startsWith("CHALLENGE_"))
         assertEquals(silent, repo.record.value!!.unanswered)
         store.stored = store.stored!!.copy(installId = null, installIdLost = true)
         repo.reload()
         assertEquals(DeviceSignInResult.Failed("INSTALL_ID_LOST"), signIn.signIn(activity))
+        assertEquals(silent, repo.record.value!!.unanswered)
+    }
+
+    /**
+     * The record's own server answered the challenge, and it passed its checks: that is an answer
+     * of the server, also when the prompt is then cancelled. A challenge that fails its check takes
+     * nothing back.
+     */
+    @Test fun `a checked challenge takes the silence notes back, also when the prompt is cancelled`() = runTest {
+        val (signIn, repo) = setUp(uv = UvResult.Cancelled)
+        repo.noteSilence()
+        assertEquals(DeviceSignInResult.Cancelled, signIn.signIn(activity))
+        assertNull(repo.record.value!!.unanswered)
+        repo.noteSilence()
+        api.nextChallenge = SigFixtures.challengeFor(SigKind.LOGIN, 3, SigFixtures.V01_CONTEXT, "qr")
+        assertTrue((signIn.signIn(activity) as DeviceSignInResult.Failed).code.startsWith("CHALLENGE_"))
         assertEquals(silent, repo.record.value!!.unanswered)
     }
 
