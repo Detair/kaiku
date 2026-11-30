@@ -351,20 +351,22 @@ recovery code (*Confirm with a code*).
 
 A report you confirm with your phone or a passkey does not end the sign-in you make it from
 because a password or authenticator app is blocked. That sign-in does end when the report is about
-that very sign-in, or when the report removes the phone or passkey it was made with. When you
-confirm with a code instead, what happens to that sign-in, when the password or authenticator app is
-marked unsafe:
+that very sign-in or about a change that was made from it, or when the report removes the phone or
+passkey it was made with. When you confirm with a code instead, what happens to that sign-in, when
+the password or authenticator app is marked unsafe:
 
-- with a **recovery code**, this sign-in stays;
+- with a **recovery code**, this sign-in is not ended for that. It does end when the report is
+  about a change that was made from this very sign-in;
 - with a code from your **authenticator app**, this sign-in ends too if it used the password or
   authenticator app that is now blocked, like every other sign-in that used them. Sign-ins that
   used neither stay. To get back in, start a recovery with a recovery code (see
   [Lost phone, forgotten password](#lost-phone-forgotten-password-recovery)), which takes at least
   the waiting period of your server (a day or more), or ask your admin.
 
-So if you have a recovery code at hand, use it to confirm the report: then you stay signed in where
-you are. Kaiku cannot tell from an authenticator code whether it is you, because anyone who signed
-in with it knows it too.
+So if you have a recovery code at hand, use it rather than an authenticator code to confirm the
+report: a blocked password or authenticator app then does not sign you out where you are. Kaiku
+cannot tell from an authenticator code whether it is you, because anyone who signed in with it
+knows it too.
 
 If "That wasn't me" would also stop your own request to secure your account, Kaiku warns you
 first: *This also stops your own request to secure your account.* Read it before you continue.

@@ -202,14 +202,14 @@ afterwards): besides `auth_methods` and the authenticator of a full session,
   the upgrade.
 
 **At the upgrade** the migration fills these columns for live sessions and ends the ones whose
-origin had already ended: an exact approver that is no longer `active` (`authenticator_revoked`);
-an unknown approver when a key device of the account that had been active (`activated_at` set) was
+origin had already ended: an exact approver that is no longer `active` (`authenticator_revoked`); an
+unknown approver when a key device of the account that had been active (`activated_at` set) was
 revoked no earlier than one minute before the session's `created_at` — the rule for unknown
-approvers applied to the past (`authenticator_revoked`); or a recorded generation older than the account's current one
-(`factor_ended`). It writes only the
-rows (no denylist, no `NOTIFY`); the server has restarted, and every request and refresh reads the
-row, so such a session is refused from its first request. A generation in an old `sign_in` event
-that is not a whole number is skipped (the account's current generation is used instead).
+approvers applied to the past (`authenticator_revoked`); or a recorded generation older than the
+account's current one (`factor_ended`). It writes only the rows (no denylist, no `NOTIFY`); the
+server has restarted, and every request and refresh reads the row, so such a session is refused from
+its first request. A generation in an old `sign_in` event that is not a whole number is skipped (the
+account's current generation is used instead).
 
 **Not reached by these rules:** a `{legacy}` session (no approver) of an account with neither a
 password nor TOTP ends only with its 30-day cap, logout, a session end or a completed request; the
@@ -867,23 +867,25 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
    the generation unchanged; grants only while session and authenticator are; enrolments only while
    the issuer is valid; requests only while a route remains.
 
-**Lock order:** accounts (one statement) → device rows → session rows → challenges and enrolments
-→ login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
+**Lock order:** accounts (one statement) → device rows → session rows → challenges and enrolments →
+login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
 session → challenge → attempt; the PC side (collect, TOTP step) locks the attempt's account →
 attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessions end` and the
-session end of an account deletion take the account lock before their sessions, and so does a
-logout that names two sessions. Refresh and a logout of one session do not take the account lock
-and touch only that session's row, its grants and enrolments. A PC's enrolment confirmation locks
-the enrolment row before it reads its own session row. A logout of that same session, or its end
-for a reused refresh token, in the same moment can therefore wait in a cycle with it; the database
-then ends one of the two requests with an error (500) and the other completes. The cascades of a
-revoked key device and of an ended factor generation run under the account lock of their cause and
-lock, in this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
+session end of an account deletion take the account lock before their sessions, and so does a logout
+that names two sessions. Refresh and a logout of one session do not take the account lock and touch
+only that session's row, its grants and enrolments. A PC's enrolment confirmation locks the
+enrolment row before it reads its own session row. A logout of that same session, or its end for a
+reused refresh token, in the same moment can therefore wait in a cycle with it; the database then
+ends one of the two requests with an error (500) and the other completes. The cascades of a revoked
+key device and of an ended factor generation run under the account lock of their cause and lock, in
+this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
 collect that holds the same account lock (account → attempt → new session) can therefore neither
-interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conflicts
-with itself, so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key
-inserts (notices, events, sessions), which removed a class of deadlocks. Every claimed deadlock
-was reproduced (`40P01`) and pinned by a test (implementation notes).
+interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conflicts with itself,
+so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key inserts (notices,
+events, sessions), which removed a class of deadlocks. Every deadlock that was fixed had been
+reproduced (`40P01`) and is pinned by a test (implementation notes); the cycle of an enrolment
+confirmation with the end of its own session, described above, is not fixed and not pinned by a
+test.
 
 ## 13. Per-account counters
 
@@ -966,11 +968,12 @@ Residual risks (spec B.6, as implemented):
 13. **Owner-rule part 2 cannot tell who reports.** On an account without a strong authenticator a
     report is confirmed with a TOTP code or a recovery code, and the server cannot tell the owner
     from someone else who knows them. What the owner keeps and loses: a report confirmed with a
-    recovery code keeps the sign-in it is made from; one confirmed with an authenticator code ends
-    that sign-in too if it used the blocked password or authenticator app, like every other sign-in
-    that used it. Sign-ins that used neither (for example through the identity provider) stay. The
-    owner gets back in with a phone or passkey, through a recovery with a recovery code, or with the
-    admin's help.
+    recovery code does not end the sign-in it is made from for a blocked password or authenticator
+    app (it does end it when the report is about a change made from that very sign-in); one
+    confirmed with an authenticator code ends that sign-in too if it used the blocked password or
+    authenticator app, like every other sign-in that used it. Sign-ins that used neither (for
+    example through the identity provider) stay. The owner gets back in with a phone or passkey,
+    through a recovery with a recovery code, or with the admin's help.
 14. **Request-notice fatigue:** at most 3 self-service starts per account per delay period.
 
 Coordinator and maintainer decisions recorded in the implementation notes:
