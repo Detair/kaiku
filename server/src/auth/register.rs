@@ -4,6 +4,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use axum_extra::extract::CookieJar;
+use sqlx::PgConnection;
 use validator::Validate;
 
 use super::client_class::ClientClass;
@@ -14,49 +15,17 @@ use super::queries;
 use super::types::{RegisterRequest, RegisterResponse};
 use crate::api::AppState;
 use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
+use crate::setup::code as setup_code;
 
-/// Register a new local user.
-///
-/// **First User Behavior:** The first user to register is automatically granted
-/// system admin permissions within the registration transaction. This is serialized
-/// by a FOR UPDATE lock on the `server_config.setup_complete` row to prevent race
-/// conditions where multiple concurrent registrations both see `user_count=0`.
-///
-/// After the first user is created, subsequent registrations will not receive admin
-/// permissions unless explicitly granted by an existing admin.
-///
-/// POST /auth/register
-#[utoipa::path(
-    post,
-    path = "/auth/register",
-    tag = "auth",
-    request_body = RegisterRequest,
-    responses(
-        (status = 201, description = "Account created; a registration ticket, never a session", body = RegisterResponse),
-        (status = 400, description = "Bad request"),
-        (status = 409, description = "Username or email already taken"),
-    ),
-    security(()),
-)]
-#[tracing::instrument(skip(state, jar, headers, body), fields(username = %body.username))]
-pub async fn register(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    jar: CookieJar,
-    Json(body): Json<RegisterRequest>,
-) -> AuthResult<(StatusCode, CookieJar, Json<RegisterResponse>)> {
-    // Validate input first
-    body.validate()
-        .map_err(|e| AuthError::Validation(crate::validation::format_validation_errors(&e)))?;
-
-    // Check if local auth is allowed
-    let auth_methods = get_auth_methods_allowed(&state.db).await?;
-    if !auth_methods.local {
+/// Fail closed unless local accounts are allowed and the registration policy
+/// is `open` (a database error denies registration). Reads through `conn`:
+/// under the setup lock that is the registration's own transaction, so the
+/// check never waits for a second connection from the pool.
+async fn require_local_and_open(conn: &mut PgConnection) -> AuthResult<()> {
+    if !get_auth_methods_allowed(&mut *conn).await?.local {
         return Err(AuthError::AuthMethodDisabled);
     }
-
-    // Check registration policy (fail-closed: deny registration if DB is unreachable)
-    let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
+    let reg_policy_value = db::get_config_value(&mut *conn, "registration_policy")
         .await
         .map_err(|e| {
             tracing::error!(
@@ -75,6 +44,70 @@ pub async fn register(
     if reg_policy != "open" {
         // Both "closed" and "invite_only" reject direct registration
         return Err(AuthError::RegistrationDisabled);
+    }
+    Ok(())
+}
+
+/// Register a new local user.
+///
+/// **First account:** while the server has no account of a person (the
+/// system account and bots do not count), a registration needs the one-time
+/// server setup code (`setup_code`); neither the policy nor the
+/// local-accounts switch applies to it. The account becomes the system admin and the
+/// code is cleared, both in the registration transaction. This is serialized
+/// by a FOR UPDATE lock on the `server_config.setup_complete` row, so of two
+/// registrations with the right code exactly one becomes the first account;
+/// the other is then decided by the policy like any later registration.
+/// A missing, wrong or expired code is `403 SETUP_CODE_REQUIRED`.
+///
+/// After the first account, the policy decides and nobody becomes admin by
+/// registering.
+///
+/// POST /auth/register
+#[utoipa::path(
+    post,
+    path = "/auth/register",
+    tag = "auth",
+    request_body = RegisterRequest,
+    responses(
+        (status = 201, description = "Account created; a registration ticket, never a session", body = RegisterResponse),
+        (status = 400, description = "Bad request"),
+        (status = 403, description = "Registration closed, or the first account without the right setup code"),
+        (status = 409, description = "Username or email already taken"),
+    ),
+    security(()),
+)]
+#[tracing::instrument(skip(state, jar, headers, body), fields(username = %body.username))]
+pub async fn register(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(body): Json<RegisterRequest>,
+) -> AuthResult<(StatusCode, CookieJar, Json<RegisterResponse>)> {
+    // Validate input first
+    body.validate()
+        .map_err(|e| AuthError::Validation(crate::validation::format_validation_errors(&e)))?;
+
+    // The first account of a server needs the server setup code, whatever
+    // the policy and the local-accounts switch say (the code is the
+    // operator's proof; without it the one refusal, which tells a stranger
+    // nothing about the configuration). After it, the switch and the policy
+    // decide. A cheap check here keeps a wrong code away from the password
+    // hashing; the transaction below decides for good. Both facts come from
+    // one statement: a first account committed in between is seen with its
+    // code cleared, never one without the other.
+    let key = *state.config.auth_hmac_key.as_bytes();
+    let fresh = {
+        let mut conn = state.db.acquire().await?;
+        let first_run = setup_code::first_run_state(&mut conn).await?;
+        if first_run.no_accounts && !first_run.code_matches(&key, body.setup_code.as_deref()) {
+            return Err(AuthError::SetupCodeRequired);
+        }
+        first_run.no_accounts
+    };
+    if !fresh {
+        let mut conn = state.db.acquire().await?;
+        require_local_and_open(&mut conn).await?;
     }
 
     // Check username uniqueness (outside transaction - UNIQUE constraint will catch races)
@@ -147,16 +180,27 @@ pub async fn register(
         e
     })?;
 
-    // Now safely count users (serialized by the lock above)
-    let user_count = queries::count_users(&mut tx).await.map_err(|e| {
+    // Now safely decide "no account" (serialized by the lock above), by the
+    // one definition in `setup::code::no_accounts`.
+    let is_first_user = setup_code::no_accounts(&mut tx).await.map_err(|e| {
         tracing::error!(
-            error = ?e,
+            error = %e,
             username = %body.username,
-            "Failed to count users during registration"
+            "Failed to count accounts during registration"
         );
         e
     })?;
-    let is_first_user = user_count == 0;
+    if is_first_user {
+        // Checked again under the lock and cleared in this transaction: one
+        // first account per code, and a registration that fails later keeps it.
+        if !setup_code::matches(&mut tx, &key, body.setup_code.as_deref()).await? {
+            return Err(AuthError::SetupCodeRequired);
+        }
+        setup_code::clear(&mut tx).await?;
+    } else if fresh {
+        // Another registration became the first account meanwhile.
+        require_local_and_open(&mut tx).await?;
+    }
 
     // Create user (inline to use transaction)
     let user = queries::insert_local_user(

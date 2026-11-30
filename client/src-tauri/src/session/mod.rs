@@ -43,6 +43,9 @@ pub struct RegisterRequest {
     pub email: Option<String>,
     pub password: String,
     pub display_name: Option<String>,
+    /// The server's one-time setup code (only for its first account).
+    #[serde(default)]
+    pub setup_code: Option<String>,
 }
 
 impl std::fmt::Debug for RegisterRequest {

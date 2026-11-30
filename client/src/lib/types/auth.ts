@@ -53,6 +53,9 @@ export interface ServerSettings {
   oidc_providers: OidcProvider[];
   auth_methods: AuthMethodsConfig;
   registration_policy: string;
+  /** True while the server has no account: the first registration needs the
+   *  one-time setup code, whatever the policy. Absent on older servers: false. */
+  setup_code_required?: boolean;
   /** Absent on older servers: treat every feature as on. */
   features?: ServerFeatures;
   /** Public server browser on (ENABLE_GUILD_DISCOVERY). Absent on older servers: on. */

@@ -838,12 +838,20 @@ export async function register(
   password: string,
   email?: string,
   displayName?: string,
+  setupCode?: string,
 ): Promise<RegistrationStarted> {
   setAuthState({ isLoading: true, error: null });
 
   try {
     await initNativeSession();
-    const result = await tauri.register(serverUrl, username, password, email, displayName);
+    const result = await tauri.register(
+      serverUrl,
+      username,
+      password,
+      email,
+      displayName,
+      setupCode,
+    );
     setAuthState({ isLoading: false, serverUrl });
     return result;
   } catch (err) {
