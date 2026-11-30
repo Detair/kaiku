@@ -160,6 +160,30 @@ class ConfirmItsYouViewModelTest {
         }
     }
 
+    /**
+     * The server's "no key device" is an answer even when the phone keeps the key (a key that is a
+     * key device only by the server's word about this install): the notes about its silence go.
+     * The next open without a connection is one occasion, and the advice does not come back.
+     */
+    @Test fun `a gone answer the phone does not act on still takes the silence notes back`() = runTest {
+        val f = lapsedFixture()
+        f.repo.update(f.repo.record.value!!) {
+            it.copy(
+                provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED,
+                unanswered = io.wolftown.kaiku.data.keydevice.Unanswered(clock.now(), 3, java.time.Duration.ofHours(25)),
+            )
+        }
+        coEvery { probe.probe(any()) } returns ServerKeyState.Gone(ServerAnswer(403, "KEY_DEVICE_REVOKED"))
+        val v = vm(f)
+        assertNotNull(f.repo.local())
+        assertEquals(false, v.ui.value.serverSilent)
+        assertNull(f.repo.record.value!!.unanswered)
+        coEvery { probe.probe(any()) } returns ServerKeyState.Unknown
+        now = now.plusSeconds(2 * 3600)
+        assertEquals(false, vm(f).ui.value.serverSilent)
+        assertEquals(1, f.repo.record.value!!.unanswered!!.occasions)
+    }
+
     /** A screen opened while the key's server has stayed silent for long: the advice is shown. */
     private fun TestScope.silentScreen(f: KeyDeviceFixture): ConfirmItsYouViewModel {
         f.repo.update(f.repo.record.value!!) {

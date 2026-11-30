@@ -87,6 +87,35 @@ class KeyDeviceProbeTest {
     }
 
     /**
+     * What comes back over HTTP: only an error status with a code of the server's own form is the
+     * server's answer. A redirect (with or without a code in its body), a gateway's text in the
+     * code field, a page and a body without a code are no answer of the server.
+     */
+    @Test fun `only an error status with a code of the server's form is an answer over HTTP`() = runTest {
+        val http = io.wolftown.kaiku.testutil.ApiRecorder()
+        val real = KeyDeviceProbe(io.wolftown.kaiku.data.api.ApprovalApiImpl(http.client)) { SigFixtures.DEVICE_ID }
+        suspend fun answer(status: Int, body: String): ServerKeyState {
+            http.status = io.ktor.http.HttpStatusCode.fromValue(status)
+            http.body = body
+            return real.probe(rec)
+        }
+        for ((status, body) in listOf(
+            302 to """{"error":""}""",
+            302 to """{"error":"unauthorized"}""",
+            502 to """{"error":"Bad Gateway"}""",
+            502 to "<html><body>Bad Gateway</body></html>",
+            503 to """{"message":"Service Unavailable"}""",
+        )) {
+            assertEquals("$status $body", ServerKeyState.Unknown, answer(status, body))
+        }
+        // The server's own refusals stay answers, in upper or (older servers) lower case.
+        assertEquals(ServerKeyState.Refused, answer(429, """{"error":"TOO_MANY_ATTEMPTS"}"""))
+        assertEquals(ServerKeyState.Refused, answer(403, """{"error":"account_banned"}"""))
+        assertEquals(ServerKeyState.Refused, answer(500, """{"error":"INTERNAL_ERROR"}"""))
+        assertEquals(ServerAnswer(404, "KEY_DEVICE_UNKNOWN"), (answer(404, """{"error":"KEY_DEVICE_UNKNOWN"}""") as ServerKeyState.Gone).answer)
+    }
+
+    /**
      * The server lists a key device by account and install id. The question names the id the
      * record was enrolled under: an id the app got later (its own file was lost and made anew)
      * would be answered "no such key device" for a key the server still lists.

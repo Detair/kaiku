@@ -1465,6 +1465,42 @@ class SetupOwnerTest {
         assertFalse(f.keyStore.hasKey())
     }
 
+    /**
+     * The probe's "active" or "pending" is an answer of the server even when the record does not
+     * take it (its key was already found not to be the one meant): the notes about the server's
+     * silence go first. One later question without an answer is then one occasion, not the fourth.
+     */
+    @Test fun `an active or pending probe answer the record does not take still counts as an answer`() = runTest {
+        for (answer in listOf("active", "pending")) {
+            val (first, f, _) = lostClaim()
+            first.onCleared()
+            val claim = f.repo.record.value!!
+            f.repo.replace(
+                claim,
+                claim.copy(
+                    notThisKey = true,
+                    unanswered = io.wolftown.kaiku.data.keydevice.Unanswered(boot.now(), 3, java.time.Duration.ofHours(25)),
+                ),
+            )
+            approval.failWith = null
+            approval.nextChallenge = activeChallenge
+            if (answer == "pending") {
+                approval.failWith = apiError(409, "KEY_DEVICE_PENDING", ApiErrorFields(readyAt = now.plusSeconds(86_400).toString()))
+            }
+            val waiting = SetupPendingViewModel(owner(f))
+            waiting.check()
+            assertEquals(answer, SetupUi.Ended(R.string.setup_not_this_key, canRetry = true), waiting.ui.value)
+            assertNull(answer, f.repo.record.value!!.unanswered)
+            // Two hours later the server cannot be reached once: that is one occasion.
+            now = now.plusSeconds(2 * 3600)
+            approval.failWith = IOException("offline")
+            waiting.check()
+            assertEquals(answer, 1, f.repo.record.value!!.unanswered!!.occasions)
+            assertFalse(answer, waiting.discardable.value)
+            waiting.onCleared()
+        }
+    }
+
     // ── One link at a time on its way to the setup screen ─────────────────────────────────────
 
     /** Two links before the first reached the setup screen: the first keeps its place, the second is noted. */

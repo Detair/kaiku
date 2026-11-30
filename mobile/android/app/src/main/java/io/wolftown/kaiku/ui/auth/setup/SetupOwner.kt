@@ -1177,8 +1177,15 @@ class SetupOwner internal constructor(
             val st = probe.probe(rec)
             live(a)
             when (st) {
-                ServerKeyState.Active -> return onDone(a, rec, "active", null, provisional = true)
-                is ServerKeyState.Pending -> return pending(a, rec, st.readyAt, provisional = true)
+                // The server answered, whatever the phone then does with that word.
+                ServerKeyState.Active -> {
+                    heard(rec)
+                    return onDone(a, rec, "active", null, provisional = true)
+                }
+                is ServerKeyState.Pending -> {
+                    heard(rec)
+                    return pending(a, rec, st.readyAt, provisional = true)
+                }
                 ServerKeyState.Unknown, ServerKeyState.Refused -> {
                     // No answer of the server itself is noted; a refusal is an answer (the server is there).
                     if (st == ServerKeyState.Unknown) couldNotAsk(rec) else heard(rec)

@@ -158,12 +158,15 @@ class ConfirmItsYouViewModel @Inject constructor(
         if (rec != null && keyDevices.current() is KeyDeviceState.Lapsed) {
             viewModelScope.launch {
                 when (val st = probe.probe(rec)) {
-                    is ServerKeyState.Gone ->
+                    is ServerKeyState.Gone -> {
+                        // The server answered, whatever the phone then does with it.
+                        silence.noteAnswered(rec)
                         if (!_ui.value.working && keyDevices.current() is KeyDeviceState.Lapsed &&
                             answers.settle(rec, KaikuPayloads.canonicalOrigin(rec.device.origin), st).forgotten
                         ) {
                             _ui.update { it.copy(error = R.string.security_device_revoked, keyGone = true) }
                         }
+                    }
                     // No answer of the server itself. Noted with the key; once that has lasted, the
                     // screen names the last resort (nothing here deletes the key).
                     ServerKeyState.Unknown -> {

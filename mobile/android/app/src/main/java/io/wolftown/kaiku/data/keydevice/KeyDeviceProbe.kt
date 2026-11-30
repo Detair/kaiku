@@ -38,13 +38,18 @@ sealed interface ServerKeyState {
 
 /**
  * Whether a failed request brought nothing the server itself said: no connection, a timeout, or a
- * body that is not the server's (no error code of its own). Any answer with the server's own error
- * code, also "too many requests" or a fault it reports, is an answer.
+ * body that is not the server's. Only an error status (400 to 599) with an error code of the
+ * server's own form (letters, digits and underscores, not empty) is an answer, also "too many
+ * requests" or a fault it reports. A redirect, an empty code or a code of another form (a page or
+ * a gateway in front of the server) is none.
  */
 fun Exception.isNoAnswer(): Boolean = when (this) {
-    is ApiException -> normalizedCode == null
+    is ApiException -> status.value !in 400..599 || code?.matches(SERVER_CODE) != true
     else -> true
 }
+
+/** The form of the server's own error codes (older servers send them in lower case). */
+private val SERVER_CODE = Regex("^[A-Za-z0-9_]+$")
 
 /**
  * Asks the server where this phone's key device stands without a claim secret
