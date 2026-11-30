@@ -853,13 +853,13 @@ a signed-out key phone whose key the server no longer has, and the waiting scree
 device gone. The signed-in removal needs no drop: the sign-out that follows it unregisters push and
 clears what the phone keeps of it (except when the phone could not save the removal; see below).
 Forgetting a setup that never became a key device drops nothing (the server held no subscription
-for it). The drop runs on the push registrar's own scope after the caller already has its result,
-and waits for a registration pass that is running. When it runs it does nothing while a session is
-current, and it matches a kept registration by the account's id alone (no server address). So a
-sign-in of the same account that completes before the drop has run, or a renewal with the key that
-finds the key removed, keeps the kept registration; that account can then be without notifications
-on this phone until the app registers again: at the first app start, sign-in or opening of the
-settings after the kept registration is a day old.
+for it). The drop runs on the push registrar's own scope: the caller's result does not wait for it,
+and it waits for a registration pass that is running. When it runs it does nothing while a session
+is current: a sign-in of the same account that completes before the drop has run, or a renewal with
+the key that finds the key removed, keeps the kept registration, and that account can then be
+without notifications on this phone until the app registers again (an app start, a sign-in or an
+opening of the settings does that once the kept registration is a day old). The drop matches a kept
+registration by the account's id alone, not by the server's address.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
@@ -880,10 +880,9 @@ is still a key, with the same text as above; the security settings show their ge
 since that text names the other screen's button. A record that changed meanwhile is not removed or
 forgotten. The removal's answer is then settled on the noted record. When the server confirmed the
 removal of this very record but the phone cannot save that, the app signs out the plain way (the key
-record and the kept push registration stay; the server has ended the session with the removal) and
-"Confirm it's you" says the phone is no longer a key; it clears both once the phone can save again.
-In the security settings the result is their general failure text, and the sign-out then takes the
-app to "Confirm it's you".
+record and the kept push registration stay; the server has ended the session with the removal),
+which takes it from the security settings to "Confirm it's you". Once the phone can save again,
+"Confirm it's you" clears both and says the phone is no longer a key.
 
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
