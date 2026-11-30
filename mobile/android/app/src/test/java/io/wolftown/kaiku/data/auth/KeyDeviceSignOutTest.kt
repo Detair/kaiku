@@ -146,7 +146,7 @@ class KeyDeviceSignOutTest {
         assertEquals(io.wolftown.kaiku.data.local.AuthSession.LoggedOut, h.authState.session.value)
     }
 
-    /** The phone cannot note that the key is one for good: nothing is asked of the server, and the record and session stay. */
+    /** The phone cannot note that the key is one for good: no removal request is sent, and the record and session stay. */
     @Test fun `a provisional key whose note cannot be written is not removed`() = runTest {
         val h = Harness(backgroundScope)
         h.repo.update(h.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }

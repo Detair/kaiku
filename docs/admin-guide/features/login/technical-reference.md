@@ -806,10 +806,11 @@ never rests on one failed request:
 - "Confirm it's you" notes the same for an active key (the probe at each open of the screen) and,
   once the silence has lasted, names the last resort in words. Nothing there deletes the key. The
   probe's "no key device" takes the notes back too, also when the phone keeps the key. The
-  device sign-in and the removal take the notes back whenever the server answered itself (an accepted
-  sign-in, or a refusal with the server's own code), and the words stay exactly while the notes
-  count: what the phone decides by itself (no connection, its own time limit, a stop, another
-  server, a lost install id, a challenge it refused) leaves them.
+  device sign-in and the removal take the notes back whenever the server answered itself (a
+  challenge of the key's server that passed its checks, also when the prompt is then cancelled; an
+  accepted sign-in; or a refusal with the server's own code), and the words stay exactly while the
+  notes count: what the phone decides by itself before such an answer (no connection, its own time
+  limit, another server, a lost install id, a challenge it refused) leaves them.
 
 The signed claim and the final device-key sign-in are not interrupted by a link, Back or Cancel. The
 claim's answer counts as not known after 30 s; the screen leaves the final sign-in after 180 s
@@ -850,11 +851,15 @@ is current. While no session is current, the same drop follows every forgetting 
 you" finding it removed when it opens, a device sign-in answered as removed, a setup link opened on
 a signed-out key phone whose key the server no longer has, and the waiting screen finding its key
 device gone. The signed-in removal needs no drop: the sign-out that follows it unregisters push and
-clears what the phone keeps of it. Forgetting a setup that never became a key device drops nothing
-(the server held no subscription for it). The drop does
-nothing while a session is current, so a sign-in of the same account that completes while a
-signed-out removal is running keeps the kept registration, and that session can be without push
-for up to 24 hours. Otherwise a later sign-in of that account registers push anew.
+clears what the phone keeps of it (except when the phone could not save the removal; see below).
+Forgetting a setup that never became a key device drops nothing (the server held no subscription
+for it). The drop runs on the push registrar's own scope after the caller already has its result,
+and waits for a registration pass that is running. When it runs it does nothing while a session is
+current, and it matches a kept registration by the account's id alone (no server address). So a
+sign-in of the same account that completes before the drop has run, or a renewal with the key that
+finds the key removed, keeps the kept registration; that account can then be without notifications
+on this phone until the app registers again: at the first app start, sign-in or opening of the
+settings after the kept registration is a day old.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
@@ -873,7 +878,12 @@ by the server's word about this install is noted as one for good before the remo
 note cannot be stored, nothing is removed (the same rule as above): "Confirm it's you" says the phone
 is still a key, with the same text as above; the security settings show their general failure text,
 since that text names the other screen's button. A record that changed meanwhile is not removed or
-forgotten. The removal's answer is then settled on the noted record.
+forgotten. The removal's answer is then settled on the noted record. When the server confirmed the
+removal of this very record but the phone cannot save that, the app signs out the plain way (the key
+record and the kept push registration stay; the server has ended the session with the removal) and
+"Confirm it's you" says the phone is no longer a key; it clears both once the phone can save again.
+In the security settings the result is their general failure text, and the sign-out then takes the
+app to "Confirm it's you".
 
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
