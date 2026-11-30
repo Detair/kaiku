@@ -232,13 +232,19 @@ counts as "no longer live").
   live. Upsert otherwise → 403 `FULL_SESSION_REQUIRED` with nothing changed;
   delete-by-device skips the row (still 204). A full caller may overwrite or
   delete any row of the account and becomes its owner.
-- Pruning: a chat-only session holds at most
-  `MAX_SUBSCRIPTIONS_PER_CHAT_ONLY_SESSION` (2) rows; the per-account cap never
-  prunes a key phone's row or another live session's row when the caller is
-  chat-only (the account may then stay over the cap for a while; it is bounded
-  by the session limit).
+- Pruning: a chat-only session's own pruning keeps the row it just registered
+  and its most recently used other row
+  (`MAX_SUBSCRIPTIONS_PER_CHAT_ONLY_SESSION` = 2; a key phone's row is neither
+  counted nor pruned). At the per-account cap a chat-only caller prunes only
+  rows that are not a key phone's and that are its own or whose owner is
+  missing or no longer live when checked (the account may then stay over the
+  cap for a while; it is bounded by the session limit); a full caller prunes
+  the oldest rows, whatever they are. The owner's liveness is read without a
+  lock: a sign-in whose refresh crosses its own inactivity instant at that
+  moment can lose its row (known limit).
 - A device-key sign-in (`approvals::device_login`) takes over the install's
-  rows that belonged to a key-device session of that install, or to none
+  rows that have no owner or whose owner is a key-device session of that
+  install still on record
   (`adopt_install_rows`); a row another session registered under that install
   id stays with it. It does not take the registration's advisory lock (that
   would invert the lock order with the superseded session's row); with the
@@ -254,9 +260,8 @@ counts as "no longer live").
   `db::cleanup_expired_sessions` deletes the removed sessions' rows (never a
   key phone's) in its transaction.
 - Deliveries ignore the owner. A phone whose row went with an ended sign-in
-  asks again when its app next starts or its address changes, not earlier than
-  a day after its last registration (the released app keeps its local record
-  24 h).
+  registers again at the released app's next registration pass if its local
+  record is older than a day or its address, account or server changed.
 - Residual: an address registered under an install id before that install
   became a key phone (first setup, a removed phone set up again, rows from
   before the upgrade) counts as the key phone's row; session ends and "end all

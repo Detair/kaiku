@@ -145,8 +145,11 @@ key device; every other registration lives as long as the sign-in that made it.
 - *A key phone's row* is a row whose install id is the install of an active or pending key device of
   the account. It belongs to the device: no session end touches it, whatever the reason; it goes when
   the device is revoked (for cause in the revoking transaction, also when an account request
-  withdraws or replaces its pending phone; otherwise after the removed phone's last notice) and with
-  the account. Only a full session may register, overwrite or delete it. A
+  withdraws or replaces its pending phone; otherwise in a second step after the push of the removal
+  notice was tried) and with the account. What removes any row removes it too: a full session's
+  delete or new registration, a full caller's pruning at the account cap, the same address
+  registered in another account, the provider reporting the address dead. Only a full session may
+  register, overwrite or delete it. A
   probation caller that names such an install id is refused (register: 403 `FULL_SESSION_REQUIRED`,
   nothing changed, also when no row exists yet; delete-by-install: skipped, 204), and neither its
   same-endpoint path nor its pruning touches such a row, whoever owns it. A revoked device's install
@@ -155,8 +158,10 @@ key device; every other registration lives as long as the sign-in that made it.
   foreign key; a missing or ended session counts as not live) and is deleted in the transaction
   that ends that session, for every end reason (`approvals::cascade::on_sessions_ended`), except
   that the rows of a key phone's own install stay with a session ended because that phone was
-  removed; the removal deletes them. A session
-  ended from another device loses its rows too; the released app on that phone registers again at its next registration pass once its record is older than a day; a phone signed out from elsewhere whose app keeps running can be without notifications for longer than a day.
+  removed; the removal deletes them. A session ended from another device loses its rows too; the
+  released app on that phone registers again at its next registration pass once its record is older
+  than a day; a phone signed out from elsewhere whose app keeps running can be without
+  notifications for longer than a day.
 - "End all other sessions" (`DELETE /auth/sessions`) also deletes, in the same transaction, every
   registration of the account that is not a key phone's and not the acting session's, whoever owns
   it (an ended, lapsed or already removed session, or none).
@@ -169,19 +174,25 @@ key device; every other registration lives as long as the sign-in that made it.
   a key phone's only if it is its own, has no owner, or its owner is no longer live; otherwise
   registering answers 403 `FULL_SESSION_REQUIRED` and changes nothing, and delete-by-install skips
   the row (still 204). Full sessions may overwrite and delete any row of the account, as before.
-- A probation session holds at most 2 rows (its most recently used are kept); the cap of 10 per
-  account never prunes a key phone's row or another live session's row when the caller is probation.
-- A device-key sign-in takes over the install's rows that belonged to a session of a key device of
-  that install, or to none (the released Android app does not register again while its local
-  record is younger than a day).
+- A probation session's own pruning keeps the row it just registered and its most recently used
+  other row; a key phone's row is neither counted nor pruned there. At the account cap of 10, a
+  probation caller prunes only rows that are not a key phone's and that are its own or whose owner
+  is missing or no longer live when the registration checks it; a full caller prunes the oldest
+  rows, whatever they are. The owner's liveness is read without a lock, so a sign-in whose refresh
+  crosses its own inactivity instant at that moment can lose its row.
+- A device-key sign-in takes over the install's rows that have no owner or whose owner is a session,
+  still on record, of a key device of that install (the released Android app does not register
+  again by itself while its local record is younger than a day and its address, account and server
+  are unchanged).
 - The upgrade gives rows of an active key device's install that device's newest live session; all
   other rows start without owner. Nothing is deleted.
 
 What stays (residual):
 
-- The registration of a sign-in that lapsed without an end keeps receiving content-free wakes until
-  "end all other sessions" or until the clean-up removes the session row (30 days after its last
-  expiry). Any session of the account may take it over meanwhile.
+- The registration of a sign-in that lapsed without an end, unless it is a key phone's, keeps
+  receiving content-free wakes until something deletes it, for example "end all other sessions",
+  the clean-up of its session row (from 30 days after its last expiry), a takeover or deletion by
+  another session of the account, the account cap, or the provider reporting the address dead.
 - A registration without an owner from before the upgrade that is not a key phone's keeps receiving
   wakes until its phone registers again, "end all other sessions" is used, another session takes it
   over or deletes it, or the provider reports its address dead. Under a key phone's install it is
@@ -851,8 +862,11 @@ contact and every admin other than the subject, each as their own notice. Coales
 recipient, subject and event type, events within 600 s of a notice's first event update that notice
 (count, up to 50 events, `events_truncated`). Push `t=security` (FCM data or UnifiedPush JSON),
 always high priority, collapse key `security-<notice_id>`, TTL 86400 s, at most one per notice per
-60 s, to every push subscription (lapsed key devices, devices named lost, and once to a device that
-"Remove device now" just removed). IP and place only in the owner's own copy and the admin log.
+60 s, to every push subscription the recipient has at that moment (lapsed key devices; devices named
+lost while the request is open; and a device just removed by its owner, an admin, `kaiku-admin` or
+because its key became invalid, whose subscription is deleted only after this push was tried — a
+device removed by a completed account request or by "That wasn't me" has lost its subscription by
+then). IP and place only in the owner's own copy and the admin log.
 
 **Actions** are computed per reader on every read and listed only where usable: `repudiate`
 (`via: step_up|part2`, with the warning), `cancel_request`, `remove_device`, `confirm_contact`.

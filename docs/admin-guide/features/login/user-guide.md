@@ -157,10 +157,12 @@ it. If that ever happens, the stranger can at most read and write chats until yo
 tells you about the new sign-in) and end it. They can never change your sign-in methods or lock
 you out, and they cannot stop your key phone from getting notifications: a key phone's notification
 registration lives as long as the phone is your key, and only a full sign-in can change it. Every
-other notification registration lives as long as the sign-in that made it: it is removed when that
-sign-in ends, also when you end it from another device. The released app on that phone registers
-again at its next registration pass once its record is older than a day; if the app keeps
-running, it can be without notifications for longer than a day. A passkey cannot be tricked this way, so it gives a full sign-in.
+other notification registration belongs to the sign-in that made it: it is removed when that
+sign-in ends, also when you end it from another device (one whose sign-in merely ran out is removed
+when the server cleans that sign-in up, about a month later). The released app on that phone
+registers again at its next registration pass once its record is older than a day; if the app
+keeps running, it can be without notifications for longer than a day. A passkey cannot be tricked
+this way, so it gives a full sign-in.
 
 **Key backup made in a chat-only sign-in.** A chat-only sign-in can create your first key backup
 (the desktop app offers it after sign-in). Replacing a backup needs a full sign-in. On a PC that
