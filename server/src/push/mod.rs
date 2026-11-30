@@ -211,10 +211,9 @@ pub struct DeliveryReport {
 
 /// [`deliver_with`], also saying which providers failed.
 ///
-/// Subscriptions are tried most recently used first (`last_used_at`, else
-/// the time of registration): one that keeps failing is never marked used
-/// and falls behind, so a time limit on the whole send reaches the working
-/// device first.
+/// All subscriptions are sent to at the same time; the call ends when the
+/// slowest one answered or timed out, so an address that never answers does
+/// not keep another device from its push.
 ///
 /// # Errors
 /// Loading the user's subscriptions failed.
@@ -235,8 +234,9 @@ pub async fn deliver_with_report<P: PushPayload>(
     .fetch_all(db)
     .await?;
 
-    for sub in subs {
-        let delivery = send_one(push, &sub, signal).await;
+    let deliveries =
+        futures::future::join_all(subs.iter().map(|sub| send_one(push, sub, signal))).await;
+    for (sub, delivery) in subs.into_iter().zip(deliveries) {
         crate::observability::metrics::record_push_delivery(
             provider_label(&sub.provider),
             match delivery {
