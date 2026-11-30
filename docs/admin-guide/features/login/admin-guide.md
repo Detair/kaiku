@@ -129,8 +129,8 @@ binds no passkey or key phone within 30 minutes:
 
 - If the server then has no account, it makes a new code within a minute (start again with it).
 - If the registration policy is `open` (a server that was set up before keeps its policy) and
-  someone else registered in the meantime, that person's account stays and the server is left
-  **without an admin**. No code is made, because the server has an account, and
+  someone else registered in the meantime and has set up their account, the server keeps that
+  account and is left **without an admin**. No code is made, because the server has an account, and
   `kaiku-admin setup-code` refuses for the same reason.
 
 Finish the first account's set-up (a passkey or a key phone) before you open registration. On a

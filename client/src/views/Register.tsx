@@ -124,7 +124,7 @@ const Register: Component = () => {
     }
 
     // Registering is a choice too: a running SSO sign-up is stale now, and
-    // this one is once the user picks SSO or leaves (Codex r3 M1).
+    // this one is once the user picks SSO or leaves.
     const choice = beginSignInChoice();
     const stale = () => disposed || !choice.isCurrent();
     try {
@@ -162,9 +162,9 @@ const Register: Component = () => {
     setLocalError("");
     clearError();
 
-    // One choice at a time (Codex review M1, Argon 10 #4): the result of an
-    // SSO sign-up the user left (another choice, or this page went away) is
-    // never applied, and its attempt is cancelled.
+    // One choice at a time: the result of an SSO sign-up the user left
+    // (another choice, or this page went away) is never applied, and its
+    // attempt is cancelled.
     const server = serverUrl();
     if (!server) {
       setLocalError(t("auth.register.ssoFailed"));

@@ -52,7 +52,7 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    First account: enter the server setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
    ```
 
-   Read the newest one with `docker compose logs server | grep "server setup code" | tail -n 1`,
+   Read the last one with `docker compose logs server | grep "server setup code" | tail -n 1`,
    or run `docker compose exec server kaiku-admin setup-code` for a new one. Only the **newest**
    code is valid, whether it came from the server's output or from `kaiku-admin`. A code made with
    `kaiku-admin` never appears in the server's output, so after running it the last line in the
@@ -69,8 +69,8 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    30 minutes); the server then has no account, and within a minute it writes a new
    `First account:` line with a new code (or run `kaiku-admin setup-code`). Start again at step 2.
    If the registration policy is already `open` (a server that was set up before keeps its policy)
-   and someone else registered in the meantime, the server keeps that account and is left without
-   an admin; no new code is made. Finish the first account's set-up before you open registration.
+   and someone else registered in the meantime and has set up their account, the server keeps that
+   account and is left without an admin; no new code is made. Finish the first account's set-up before you open registration.
    A passkey only works at the address in `PUBLIC_URL` (https, or `http://localhost` on the server
    itself); a browser refuses it at another address such as `http://192.168.1.20:8080`. Open
    `PUBLIC_URL` instead, or choose **Use the Kaiku app on your phone** to make your phone the key.
