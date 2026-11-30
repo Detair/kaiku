@@ -468,8 +468,9 @@ pub async fn repudiate_action(
     .fetch_one(&mut *conn)
     .await?;
     let via = if older {
-        // Listed only where usable: a report that would revoke a live
-        // authenticator needs a reporter that may act against it now.
+        // Decided for the account, not for this session: a report that
+        // would revoke a live authenticator is listed only when some older
+        // authenticator of the account may act against it now.
         let event_ref = ev.authenticator.as_ref().and_then(|a| {
             Some(AuthenticatorRef {
                 kind: AuthenticatorKind::parse(&a.kind)?,

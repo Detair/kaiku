@@ -250,7 +250,9 @@ async fn settled_check(
 ///
 /// Some active strong authenticator of the account created before `before`
 /// (never the target itself) passes the same rule as [`ensure_settled`]
-/// against `target` ("That wasn't me" is listed only where usable).
+/// against `target`. The security log uses it to list "That wasn't me" on an
+/// event whose report would revoke `target`: decided for the account, so the
+/// reading session may still be refused.
 pub async fn some_may_act_against(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,

@@ -366,8 +366,8 @@ password, set or turn off TOTP or replace the recovery codes (403 `AUTHENTICATOR
 `allowed_at`). This only
 applies while the account has an older active phone or passkey; a brand-new account with its first
 phone is never held back, and a new phone may always remove itself or one that is even newer. So
-someone who got a phone of their own into the account cannot throw out the owner's older devices
-before the owner sees the notice. It can still change the recovery contact and link a sign-in
+someone who got a phone of their own into the account cannot throw out the owner's older devices for
+the delay after that phone was added. It can still change the recovery contact and link a sign-in
 provider; both stay after the new phone is removed, so after removing an unknown phone, check the
 recovery contact and the linked sign-in methods in the member's security panel.
 
@@ -380,7 +380,9 @@ and remove this phone**, which works at once. From the new phone, removing the o
 delay. When the old phone is lost, remove it from another device that is older, ask an admin
 (**Remove device now**) or use `kaiku-admin devices remove`; these are not held back. A phone that is
 set up again on the same install (new key) counts as new. A phone that an admin sets up for an existing
-account counts from the start of its request, so it is settled when it becomes active. A phone added
+account counts from the start of its request, so it is settled when it becomes active as long as
+`ACCOUNT_REQUEST_DELAY_HOURS` was not raised while the request waited (the request keeps the time it
+got at its start; the rule uses the setting as it is now). A phone added
 through a request the member started themself can be set up only once the request is ready, so it counts
 as new for one delay from then, as long as an older phone or passkey that was not named lost remains.
 

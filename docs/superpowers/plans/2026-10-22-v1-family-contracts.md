@@ -685,9 +685,13 @@ label}|null, place|null, ip|null, session_id|null, authenticator: {id, type, lab
 request_id|null, details, actions: [Action], repudiated_at|null}`. `ip` and `place` appear only in
 the owner's own log and the admin log, never in a contact's copy (Part C). `Action = {action:
 "repudiate"|"cancel_request"|"remove_device"|"confirm_contact", via: "step_up"|"part2"|null,
-warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read and
-listed only where usable (Part C); `warning` is the B.6.6 (rev 5) warning the screen must show
-first.
+warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read
+(Part C). `repudiate` is listed only on the reader's own event; `via: "step_up"` is decided for the
+account (some phone or passkey of the account older than the event could carry the report out now),
+`via: "part2"` when the account has no active phone or passkey and the reading session is older than
+the event. The reading session may still be refused (a report confirmed with the event's own phone
+or passkey, a probation session, a part-2 report when the account has no usable TOTP and no recovery
+code left). `warning` is the B.6.6 (rev 5) warning the screen must show first.
 
 **Security log.** `GET /api/me/security-events?before=<event id>&limit=<1..100, default 50>` (any
 session) → `CursorPaginatedResponse<SecurityEvent>` (`{items, has_more, next_cursor}`), newest
@@ -919,11 +923,13 @@ not sign in someone else by mistake. Additive; absent means no check.
   created before it, and, for the two removals, the target was created before it. Removing itself or a younger
   one, and every action of an account whose only strong authenticators are as young or younger, stay allowed.
   The refusal changes nothing: the grant stays unused (it expires as usual after 300 s); a new confirmation after
-  `allowed_at` is carried out. A device
-  that waited as `pending` counts from when it was added: an admin's set-up of an existing account is staged
-  when its request starts and is settled on activation; a phone staged through the person's own request is
-  staged once the request is `ready` and counts as new for one delay from then, while an older authenticator
-  not named lost stays active. A key set up again on the same install is a new authenticator and young again.
+  `allowed_at` is no longer refused for the waiting time, as long as the delay was not raised in between. A
+  device that waited as `pending` counts from when it was added: an admin's set-up of an existing account is
+  staged when its request starts and is settled on activation as long as the delay was not raised while the
+  request waited (the request keeps the `ready_at` it got at its start; the rule uses the current delay); a phone
+  staged through the person's own request is staged once the request is `ready` and counts as new for one delay
+  from then, while an older authenticator not named lost stays active. A key set up again on the same install is
+  a new authenticator and young again.
 - C26 enrolment: an `own` set-up that would replace a live key device of the account replaces that key only
   when the issuing phone or passkey is settled, or the key is not older than it, or the account has no older
   active phone or passkey (so an older key that is still `pending` can be replaced then, as before); otherwise

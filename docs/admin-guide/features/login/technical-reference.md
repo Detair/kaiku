@@ -650,18 +650,22 @@ It runs on `key_device.remove`, `passkey.remove`, `recovery_codes.create`, `pass
 `password.remove`, `totp.set` (at `/auth/mfa/setup` too, so the user hears it before scanning, and at
 the peek of `/auth/mfa/verify`, before the code is spent) and `totp.remove`. When several open grants
 exist for the same session, action and target, the newest is used, so a confirmation with an older
-authenticator after a refusal counts at once. The refusal rolls the
-transaction back, so the grant is not used up. Removing itself or a younger authenticator, removing an
-old phone *on* that phone ("Sign out and remove this phone"), and an account's first authenticator are
-never refused. A producer that is not an active authenticator of the account is refused as a missing
-grant (`STEP_UP_REQUIRED`), never treated as old. Ages by origin: a phone or passkey added from a full
-session or a key phone, at registration, by an admin for a new account or by `kaiku-admin enroll` is
-active at once and young for one delay. A device that waited as `pending` (an account request, an admin
-setup of an existing account) counts from when it was staged. An admin's set-up of an existing account
-is staged when its request starts, so it is settled on activation. A phone added through a request the
-person started themself is staged only once the request is `ready` (after the wait), so it counts as new
-for one delay from then, while an older phone or passkey that was not named lost stays active. A phone
-set up again on the same install (a new key) is a new row and is young again.
+authenticator after a refusal counts at once. The refusal rolls the transaction back, so the grant
+is not used up. Removing itself or a younger authenticator, removing an old phone *on* that phone
+("Sign out and remove this phone"), and an account's first authenticator are not refused by this
+rule; `key_device.remove` and `passkey.remove` still never remove the last strong authenticator (409
+`LAST_STRONG_AUTHENTICATOR`). A producer that is not an active authenticator of the account is
+refused as a missing grant (`STEP_UP_REQUIRED`), never treated as old. Ages by origin: a phone or
+passkey added from a full session or a key phone, at registration, by an admin for a new account or
+by `kaiku-admin enroll` is active at once and young for one delay. A device that waited as `pending`
+(an account request, an admin setup of an existing account) counts from when it was staged. An
+admin's set-up of an existing account is staged when its request starts, so it is settled on
+activation as long as `ACCOUNT_REQUEST_DELAY_HOURS` was not raised while the request waited (the
+request keeps the time it got at its start; the rule uses the setting as it is now). A phone added
+through a request the person started themself is staged only once the request is `ready` (after the
+wait), so it counts as new for one delay from then, while an older phone or passkey that was not
+named lost stays active. A phone set up again on the same install (a new key) is a new row and is
+young again.
 
 "That wasn't me" (`event.repudiate`, owner-rule part 1) follows the same rule: when carrying out the
 report would revoke a key device or passkey that is not yet revoked (a `sign_in` by a passkey or key
@@ -849,8 +853,14 @@ always high priority, collapse key `security-<notice_id>`, TTL 86400 s, at most 
 60 s, to every push subscription (lapsed key devices, devices named lost, and once to a device that
 "Remove device now" just removed). IP and place only in the owner's own copy and the admin log.
 
-**Actions** are computed per reader on every read and listed only where usable: `repudiate`
-(`via: step_up|part2`, with the warning), `cancel_request`, `remove_device`, `confirm_contact`.
+**Actions** are computed per reader on every read: `repudiate` (`via: step_up|part2`, with the
+warning), `cancel_request`, `remove_device`, `confirm_contact`. `repudiate` is listed only on the
+reader's own event. `step_up` is decided for the account: it is listed when some phone or passkey of
+the account that is older than the event could carry the report out now. `part2` is listed when the
+account has no active phone or passkey and the reading session is older than the event. The reading
+session may still be refused: a report confirmed with the event's own phone or passkey, a chat-only
+(probation) session, or a report with a code when the account has no usable authenticator app and no
+recovery code left.
 
 **Recovery contact:** `PUT /api/me/recovery-contact {user_id}` (full + `recovery_contact.set`),
 `DELETE` to remove; admin `PUT /api/admin/users/{user_id}/recovery-contact` (non-admin targets).
