@@ -466,6 +466,46 @@ async fn two_with_the_code_on_a_pool_of_one_open(pool: PgPool) {
     assert_eq!(got, [201, 201], "{answers:?}");
 }
 
+/// After the first account, an ordinary registration with a password on a
+/// server whose pool has a single connection: the early policy check gives
+/// its connection back before the password hashing and the transaction, so
+/// the registration is answered by the policy, never with a server error.
+async fn an_ordinary_registration_on_a_pool_of_one(policy: &str, pool: PgPool) -> (u16, Value) {
+    set_policy(&pool, policy).await;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = TestApp::with_pool(one).await;
+    let code = new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erste", "setup_code": code})).await;
+    assert_eq!(s, 201, "{body}");
+    register(
+        &app,
+        json!({"username": "zweite", "password": "a-long-enough-pass-1"}),
+    )
+    .await
+}
+
+#[sqlx::test]
+async fn an_ordinary_registration_on_a_pool_of_one_open(pool: PgPool) {
+    let (s, body) = an_ordinary_registration_on_a_pool_of_one("open", pool.clone()).await;
+    assert_eq!(s, 201, "{body}");
+    assert!(!is_admin(&pool, "zweite").await);
+}
+
+#[sqlx::test]
+async fn an_ordinary_registration_on_a_pool_of_one_closed(pool: PgPool) {
+    let (s, body) = an_ordinary_registration_on_a_pool_of_one("closed", pool).await;
+    assert_eq!(
+        refused(s, &body),
+        (403, Some("REGISTRATION_DISABLED")),
+        "{body}"
+    );
+}
+
 #[sqlx::test]
 async fn a_failed_registration_does_not_use_the_code_up(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
