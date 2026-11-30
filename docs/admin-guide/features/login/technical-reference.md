@@ -845,11 +845,13 @@ goes back to the setup it came from, as after the device sign-in (with the same 
 phone belongs to that setup's waiting screen. The server drops the phone's push
 subscription with the removal; the operation then drops what the phone itself keeps of that
 registration, without a request to the server, only for the removed account and only while no session
-is current. The same drop follows every forgetting of a key device (active or waiting) on the
-server's word: the removal finding the key already gone, "Confirm it's you" finding it removed when
-it opens, a device sign-in answered as removed, a setup link opened on a signed-out key phone whose
-key the server no longer has, and the waiting screen finding its key device gone. Forgetting a setup
-that never became a key device drops nothing (the server held no subscription for it). The drop does
+is current. While no session is current, the same drop follows every forgetting of a key device
+(active or waiting) on the server's word: the removal finding the key already gone, "Confirm it's
+you" finding it removed when it opens, a device sign-in answered as removed, a setup link opened on
+a signed-out key phone whose key the server no longer has, and the waiting screen finding its key
+device gone. The signed-in removal needs no drop: the sign-out that follows it unregisters push and
+clears what the phone keeps of it. Forgetting a setup that never became a key device drops nothing
+(the server held no subscription for it). The drop does
 nothing while a session is current, so a sign-in of the same account that completes while a
 signed-out removal is running keeps the kept registration, and that session can be without push
 for up to 24 hours. Otherwise a later sign-in of that account registers push anew.
