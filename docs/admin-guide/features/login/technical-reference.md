@@ -744,10 +744,13 @@ stored more than 2 minutes after its expiry check, while the server still answer
 it would leave a key device on the account whose key the phone has already let go; the next setup of
 the same phone replaces it, or the phone is removed from the account. Against a server that stores
 `expired` under the enrolment's lock, a status `expired` is final and this cannot happen. The probe
-is reached in other ways too; two of them follow a final fact on the server (a status 404 comes only
-for an enrolment that ended at least 30 days ago and was deleted; `done` is already stored). For a
-claim without an answer, and for one whose code came without the server's time, it stays the claim's
-longest life: the challenge's expiry plus 10 minutes, and 25 minutes since the claim was recorded. A
+is reached in other ways too; two of them follow a final fact on the server (for the phone's own
+enrolment id and secret, a status 404 comes only for an enrolment that ended at least 30 days ago and
+was deleted; `done` is already stored). For a claim without an answer it stays the claim's longest
+life: the challenge's expiry plus 10 minutes on the server's clock, and 25 minutes since the claim was
+recorded on the phone's running time. For a code that came without the server's time the two clocks
+are counted separately: on the server's clock its expiry plus 2 minutes, on the phone's running time
+25 minutes since the claim was recorded. A
 registration that completes by itself and whose claim answer was lost, restored without its link, is
 given up after these margins with no answer about its enrolment; a claim stored later than that
 leaves a key device without its key, also against such a server (a known limit). Until then the key stays, the screen
@@ -757,8 +760,13 @@ confirmation that was stored late is taken over. A setup link for the same serve
 kept (the newest, in memory) and started once the earlier setup has ended; a code given up this way
 ends with "The setup code was not confirmed in time. Ask for a new setup code." The probe identifies account and install, not the key: "active" or
 "pending" from it is taken only provisionally, until a signature of this key was accepted by the
-device-key sign-in; if the server refuses that signature, the record goes back to the claim it was and
-never takes that word again. There is no public route to ask whether a given public key is the one
+device-key sign-in. If the server refuses that signature (its 400 `SIGNATURE_INVALID` to the signed
+sign-in; the same code at the challenge or with another status changes nothing), the record goes back
+to the claim it was and never takes that word again; the screen says the server holds a different key
+for this phone. If the server says instead that this install has no key device (404
+`KEY_DEVICE_UNKNOWN` or 403 `KEY_DEVICE_REVOKED`), the record goes back the same way, and the screen
+says that the server does not have this phone as a key (removed, or its setup never finished) and
+that it has to be set up again with a new setup link or code. There is no public route to ask whether a given public key is the one
 claimed for an enrolment.
 
 **A setup whose server cannot be asked.** A stored setup is given up only on its server's word, so a
@@ -766,12 +774,15 @@ server that is gone for good, cannot be reached from this phone, or answers with
 would leave it stored and every other link unused. What the phone does about that is graded, and
 never rests on one failed request:
 
-- A question that gets no answer of the server itself (no connection, a timeout, or a page that is
-  not the server's, without an error code of its own) is said on the screen ("Kaiku could not ask the
+- A question that gets no answer of the server itself is said on the screen ("Kaiku could not ask the
   server about this setup …", with "Try again") and noted with the key record: on how many separate
   occasions since its server last answered (failed questions less than an hour apart are one
-  occasion). Any answer with the server's own error code, a refusal, "too many requests" or "no key
-  device" without a `Date` included, deletes the note. If deleting it cannot be stored, the app keeps
+  occasion). Only an error status (400 to 599) with an error code of the server's own form (letters,
+  digits and underscores, not empty) is the server's answer; no connection, a timeout, a redirect, an
+  empty code, or a page or gateway in front of the server with a code of another form is none. Any
+  such answer, a refusal, "too many requests" or "no key device" without a `Date` included, and the
+  probe's "active" or "pending" (also when the record does not take it), deletes the note before the
+  phone acts on what it says. If deleting it cannot be stored, the app keeps
   in memory that the server answered: until then the stored notes do not count, and the next
   unanswered question starts the count anew. After the app's process has ended, the stored notes
   count again.
@@ -793,6 +804,7 @@ never rests on one failed request:
   refuses it for every other kind of record.
 - "Confirm it's you" notes the same for an active key (the probe at each open of the screen) and,
   once the silence has lasted, names the last resort in words. Nothing there deletes the key. The
+  probe's "no key device" takes the notes back too, also when the phone keeps the key. The
   device sign-in and the removal take the notes back whenever the server answered itself (an accepted
   sign-in, or a refusal with the server's own code), and the words stay exactly while the notes
   count: what the phone decides by itself (no connection, its own time limit, a stop, another
@@ -801,7 +813,10 @@ never rests on one failed request:
 The signed claim and the final device-key sign-in are not interrupted by a link, Back or Cancel. The
 claim's answer counts as not known after 30 s; the screen leaves the final sign-in after 180 s
 ("took too long"), and a sign-in stopped then finishes ending a session it made but did not install
-without the screen waiting for it.
+without the screen waiting for it. A sign-in that got through just as that limit hit counts as the
+setup's end only if the app's session is the very one that sign-in installed (the device sign-in
+reports it); a session of the same account that came in another way while the prompt was open does
+not finish the setup, and the step ends as "took too long".
 
 **Device-key sign-in on Android.** Both requests go to the server of the key record captured at the
 start, whatever server is configured. The session is installed only while that record is still the
@@ -821,12 +836,17 @@ the server's word about this install is noted as one for good once the server ac
 if that note cannot be stored, nothing is removed (no step-up, no removal request), the session ends,
 and the screen says the phone is still a key. If the server removed the phone but the phone cannot
 clear its record, the screen says the phone is no longer a key; the next "Use another account" is
-answered as for a removed key, and the phone forgets the record then. If the server says the key
-device of such a provisional key is gone (or refuses its signature), the record goes back to the
-setup it came from, as after the device sign-in, and the phone belongs to that setup's waiting
-screen. The server drops the phone's push
+answered as for a removed key, and the phone forgets the record then, once it can save again (while it
+still cannot, that tap says the same again). A record that changed after the accepted sign-in is
+another one: nothing is removed, and the screen shows the general failure, not a storage failure. If
+the server refuses the signature of such a provisional key, or says its key device is gone, the record
+goes back to the setup it came from, as after the device sign-in (with the same two texts), and the
+phone belongs to that setup's waiting screen. The server drops the phone's push
 subscription with the removal; the operation then drops what the phone itself keeps of that
-registration, without a request, only for the removed account and only while no session is current.
+registration, without a request to the server, only for the removed account and only while no session
+is current. The same drop follows every other forgetting on the server's word while signed out: the
+removal finding the key already gone, "Confirm it's you" finding it removed when it opens, and a
+device sign-in answered as removed. A later sign-in of that account then registers push anew.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
@@ -838,6 +858,14 @@ reads the left-over flag and the key record and clears the session and then the 
 tried twice. Until that step has found everything settled (a part that cannot be read, or a clear
 that did not reach storage, keeps it open) nothing restores or reads the stored session, background
 work included, and nobody can sign in, so a flag left behind can only ever clear that same left-over.
+
+**Signed-in removal ("Sign out and remove this phone", or "Use another account" while signed in).**
+After the `key_device.remove` step-up with the phone's key was granted, a key that is a key device only
+by the server's word about this install is noted as one for good before the removal request; if that
+note cannot be stored, nothing is removed (the same rule as above): "Confirm it's you" says the phone
+is still a key, with the same text as above; the security settings show their general failure text,
+since that text names the other screen's button. A record that changed meanwhile is not removed or
+forgotten. The removal's answer is then settled on the noted record.
 
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
