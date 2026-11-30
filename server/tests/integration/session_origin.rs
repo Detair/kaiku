@@ -2270,6 +2270,98 @@ async fn report_answer_leaves_out_a_session_another_request_ended(pool: PgPool) 
     );
 }
 
+/// A step-up action event recorded from session `sid` now.
+async fn step_up_action_event(pool: &PgPool, user: Uuid, sid: Uuid) -> Uuid {
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let mut conn = pool.acquire().await.unwrap();
+    let mut ev = NewSecurityEvent::new(
+        user,
+        EventType::StepUpAction,
+        Actor::User(user),
+        json!({"action": "password.set"}),
+    );
+    ev.session_id = Some(sid);
+    record(&mut conn, ev).await.unwrap()
+}
+
+/// A report confirmed with a recovery code about a change made from the
+/// acting session ends that session: the code keeps it only out of the
+/// cascade of a blocked factor. (With a blocked password the acting session
+/// stays: `part2_with_a_recovery_code_keeps_the_acting_session`.)
+#[sqlx::test]
+async fn recovery_code_report_of_an_own_change_ends_the_acting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = step_up_action_event(&pool, user, sid_of(&acting)).await;
+    let (s, b) = part2_repudiate(
+        &app,
+        acting["access_token"].as_str().unwrap(),
+        event,
+        json!({"type": "recovery_code", "code": codes[0]}),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["ended_session_ids"], json!([sid_of(&acting)]));
+    assert_eq!(
+        ended(&pool, sid_of(&acting)).await,
+        (false, Some("repudiated".into()))
+    );
+}
+
+/// A report confirmed with a recovery code about the acting session's own
+/// sign-in is refused and ends nothing: the session is not older than its
+/// own sign-in.
+#[sqlx::test]
+async fn recovery_code_report_of_the_own_sign_in_is_refused(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let other = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = sign_in_event(&pool, user, sid_of(&acting)).await;
+    let (s, b) = part2_repudiate(
+        &app,
+        acting["access_token"].as_str().unwrap(),
+        event,
+        json!({"type": "recovery_code", "code": codes[0]}),
+    )
+    .await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (403, Some("REPUDIATE_NOT_ALLOWED")),
+        "{b}"
+    );
+    assert!(live(&pool, sid_of(&acting)).await);
+    assert!(live(&pool, sid_of(&other)).await);
+}
+
+/// A report confirmed with a key phone about a change made from the
+/// reporting session ends that session.
+#[sqlx::test]
+async fn strong_report_of_an_own_change_ends_the_reporting_session(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let phone = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
+    let sid = phone.session_id.unwrap();
+    let event = step_up_action_event(&pool, user, sid).await;
+    grant_step_up(&pool, sid, "event.repudiate", &event.to_string()).await;
+    let (s, b) = call(
+        &app,
+        Method::POST,
+        &format!("/api/me/security-events/{event}/repudiate"),
+        &phone.access_token,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["revoked_authenticator_ids"], json!([]));
+    assert_eq!(ended(&pool, sid).await, (false, Some("repudiated".into())));
+}
+
 /// A logout that names two sessions (its access token's and another
 /// refresh token's) takes the account lock first, like every other end of
 /// several sessions: it waits for a holder of the lock, then ends both.
