@@ -463,6 +463,14 @@ async fn states_of(pool: &PgPool, user: Uuid) -> (String, String) {
         .unwrap()
 }
 
+async fn totp_generation(pool: &PgPool, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT totp_generation FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 /// A throttle reset that cannot read what there is to clear stops before
 /// it changes anything and says so: the factors, the counters and the
 /// events stay as they were.
@@ -486,6 +494,143 @@ async fn a_throttle_reset_that_cannot_read_the_counters_changes_nothing(pool: Pg
     let (pw, totp) = states_of(&pool, user).await;
     assert_eq!((pw.as_str(), totp.as_str()), ("active", "active"));
     assert_eq!(counter_of(&app, &key).await, (Some(7), Some(next), None));
+    assert!(audit_actions(&pool, user).await.is_empty());
+    assert_eq!(event_count(&pool, user).await, 0);
+}
+
+/// Make the next commit of a transaction that writes an audit row fail
+/// (a deferred trigger); returns the statement that removes it again.
+async fn refuse_audit_commits(pool: &PgPool) -> &'static str {
+    sqlx::query(
+        "CREATE FUNCTION test_refuse_commit() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RAISE EXCEPTION 'commit refused for the test'; END $$",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE CONSTRAINT TRIGGER test_refuse_commit AFTER INSERT ON system_audit_log
+           DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION test_refuse_commit()",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    "DROP TRIGGER test_refuse_commit ON system_audit_log"
+}
+
+/// When the database commit fails after the counter was reset, both
+/// resets say that the counter was already reset, that nothing else was
+/// changed and to run the command again; the database's error stays
+/// visible. Run again, the command completes.
+#[sqlx::test]
+async fn a_failed_commit_after_the_counter_reset_says_so(pool: PgPool) {
+    use vc_server::ratelimit::account::CounterKey;
+    let app = TestApp::with_pool(pool.clone()).await;
+    for (args, counters) in [
+        (
+            ["factor", "reset", "", "password"].as_slice(),
+            "the sign-in counter of {name} was already reset",
+        ),
+        (
+            ["throttle", "reset", ""].as_slice(),
+            "the sign-in counters of {name} were already reset",
+        ),
+    ] {
+        let (user, name) = create_test_user(&pool).await;
+        sqlx::query(
+            "UPDATE users SET password_hash = 'x', password_state = 'throttled' WHERE id = $1",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let key = CounterKey::password(&name);
+        delay_counter(&app, &key).await;
+        let args: Vec<&str> = args
+            .iter()
+            .map(|a| if a.is_empty() { name.as_str() } else { a })
+            .collect();
+        let drop_trigger = refuse_audit_commits(&pool).await;
+        let (result, out) = cli_on(&app, app.state.redis.clone(), &args).await;
+        let err = result.expect_err("the commit was refused");
+        let shown = format!("{err:#}");
+        let sentence = format!(
+            "The database did not save the reset, but {}; nothing else was changed. Run the \
+             command again.",
+            counters.replace("{name}", &name)
+        );
+        assert!(shown.starts_with(&sentence), "{args:?}: {shown}");
+        assert!(
+            shown.contains("commit refused for the test"),
+            "{args:?}: {shown}"
+        );
+        assert!(out.is_empty(), "{args:?}: {out:?}");
+        assert_eq!(states_of(&pool, user).await.0, "throttled", "{args:?}");
+        assert_eq!(
+            counter_of(&app, &key).await,
+            (Some(0), None, Some(1)),
+            "{args:?}: the counter was reset"
+        );
+        assert_eq!(event_count(&pool, user).await, 0, "{args:?}");
+        sqlx::query(drop_trigger).execute(&pool).await.unwrap();
+        sqlx::query("DROP FUNCTION test_refuse_commit()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (result, _) = cli_on(&app, app.state.redis.clone(), &args).await;
+        result.unwrap();
+        assert_eq!(states_of(&pool, user).await.0, "active", "{args:?}");
+        assert_eq!(event_count(&pool, user).await, 1, "{args:?}");
+    }
+}
+
+/// When the store fails at the sign-in code's counter after the password
+/// counter was reset, the throttle reset says that the password counter
+/// was already reset and that nothing else was changed.
+#[sqlx::test]
+async fn a_throttle_reset_that_fails_at_the_second_counter_says_so(pool: PgPool) {
+    use vc_server::ratelimit::account::CounterKey;
+
+    use super::helpers::login::restricted_valkey;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    sqlx::query(
+        "UPDATE users SET password_hash = 'x', mfa_secret = 'y', password_state = 'throttled',
+                totp_state = 'throttled'
+          WHERE id = $1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let password = CounterKey::password(&name);
+    let totp = CounterKey::totp(user, totp_generation(&pool, user).await);
+    delay_counter(&app, &password).await;
+    let next = delay_counter(&app, &totp).await;
+    // The password counter may be written; the code's counter only read.
+    let (redis, _acl) = restricted_valkey(
+        &app.config,
+        &[
+            "resetkeys",
+            "~ratelimit:acct:password:*",
+            "%R~ratelimit:acct:totp:*",
+        ],
+    )
+    .await;
+    let (result, out) = cli_on(&app, redis, &["throttle", "reset", &name]).await;
+    let err = result.expect_err("the second reset was refused");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "The sign-in counter store did not answer; the password counter of {name} was \
+             already reset, nothing else was changed."
+        )
+    );
+    assert!(out.is_empty(), "{out:?}");
+    let (pw, code) = states_of(&pool, user).await;
+    assert_eq!((pw.as_str(), code.as_str()), ("throttled", "throttled"));
+    assert_eq!(counter_of(&app, &password).await, (Some(0), None, Some(1)));
+    assert_eq!(counter_of(&app, &totp).await, (Some(7), Some(next), None));
     assert!(audit_actions(&pool, user).await.is_empty());
     assert_eq!(event_count(&pool, user).await, 0);
 }

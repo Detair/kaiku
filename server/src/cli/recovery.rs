@@ -62,7 +62,9 @@ pub async fn factor_reset(
     // held: effects of an earlier failure that wait for this lock then see
     // the new epoch and do not apply.
     reset_counters(ctx, username, user, before.totp.generation, Some(factor)).await?;
-    tx.commit().await?;
+    tx.commit()
+        .await
+        .map_err(|e| commit_failed(e, username, "counter", "was"))?;
     deliver(ctx, events).await;
     io.print(&if changed {
         format!("The {} of {username} is active again.", factor.as_str())
@@ -124,7 +126,9 @@ pub async fn throttle_reset(
     }
     // Before the commit, under the account lock (see `factor_reset`).
     reset_counters(ctx, username, user, st.totp.generation, None).await?;
-    tx.commit().await?;
+    tx.commit()
+        .await
+        .map_err(|e| commit_failed(e, username, "counters", "were"))?;
     deliver(ctx, events).await;
     io.print(&format!(
         "Cleared the sign-in delays of {username}{}.",
@@ -192,8 +196,9 @@ fn store_did_not_answer(username: &str) -> anyhow::Error {
 /// so effects scheduled before it never match again. Called
 /// inside the command's transaction under the account lock; `generation`
 /// is the TOTP generation read there (no second pool connection). If the
-/// store does not answer, the command fails before its commit: nothing is
-/// changed and it says so.
+/// store does not answer, the command fails before its commit and says so;
+/// a counter it reset before the failure stays reset, and the message
+/// says so.
 async fn reset_counters(
     ctx: &CliCtx,
     username: &str,
@@ -210,13 +215,31 @@ async fn reset_counters(
     if only.is_none_or(|f| f == Factor::Totp) {
         keys.push(CounterKey::totp(user, generation));
     }
-    for key in &keys {
+    for (i, key) in keys.iter().enumerate() {
         if let Err(e) = limiter.reset_epoch(key).await {
             tracing::warn!(error = %e, user_id = %user, "a sign-in counter could not be reset");
-            return Err(store_did_not_answer(username));
+            // Only the password counter comes before another one.
+            return Err(if i == 0 {
+                store_did_not_answer(username)
+            } else {
+                anyhow::anyhow!(
+                    "The sign-in counter store did not answer; the password counter of \
+                     {username} was already reset, nothing else was changed."
+                )
+            });
         }
     }
     Ok(())
+}
+
+/// The error of a commit that failed after the command had reset its
+/// counters: the database's error behind a sentence that says what is
+/// true now.
+fn commit_failed(e: sqlx::Error, username: &str, counters: &str, were: &str) -> anyhow::Error {
+    anyhow::Error::new(e).context(format!(
+        "The database did not save the reset, but the sign-in {counters} of {username} {were} \
+         already reset; nothing else was changed. Run the command again."
+    ))
 }
 
 /// Turn phone confirmations (`may_approve`) on or off.
