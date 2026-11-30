@@ -84,8 +84,10 @@ channel.
   sends, the sweep claims nothing), at most `FOLLOW_UP_BATCH` = 100 notices
   per run, `FOLLOW_UP_PARALLEL` = 8 recipients at a time, 30 s per recipient
   (`FOLLOW_UP_RECIPIENT_LIMIT`). The pushes of events the sweep delivers from
-  the outbox go to a background task with the same bounds (the sweep never
-  waits for a push service on any step). A recipient's subscriptions are
+  the outbox go to a sender of their own per run, with the same 8 recipients
+  at a time and 30 s per recipient but no one-batch guard: an earlier run's
+  outbox sender may still be sending (the sweep never waits for a push
+  service on any step). A recipient's subscriptions are
   sent to at the same time (`deliver_with_report`); a send ends when the
   slowest address answers or times out, so addresses that never answer do
   not keep a working phone from its push. The limit applies only to the

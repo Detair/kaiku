@@ -574,7 +574,7 @@ real client address behind your proxy.
 | `ACCOUNT_REQUEST_DELAY_HOURS must be an integer from 24 to 72` | Out of range | Fix the value. |
 | `MAX_SESSIONS_PER_USER must be an integer from 1 to 1000` | Out of range | Fix the value. |
 | a message naming `AUTH_HMAC_KEY` | Not 64 hex characters | `openssl rand -hex 32`, or unset it. |
-| `rate limiting is enabled, but the rate limiter could not load its scripts into Valkey: …` | Rate limiting is on (`RATE_LIMIT_ENABLED`, default `true`; only `false` switches it off, other spellings such as `0` or `no` keep it on and are named in the message) and Valkey did not accept the limiter's scripts: Valkey went away while the server started, or it refuses scripts (a user without `SCRIPT LOAD`/`EVALSHA`, those commands renamed or disabled, a proxy without script support) | Make Valkey reachable and allow `SCRIPT LOAD` and `EVALSHA` for the server's user, then start again. The server checks this before it changes the database. Earlier versions started without any per-address limit in this case (their log said `Rate limiter initialization failed`). Do not set `RATE_LIMIT_ENABLED=false` in production: it is meant only for tests. |
+| `rate limiting is enabled, but the rate limiter could not load its scripts into Valkey: …` | Rate limiting is on (`RATE_LIMIT_ENABLED`, default `true`; only `false` switches it off, other spellings such as `0` or `no` keep it on and are named in the message) and Valkey did not accept the limiter's scripts: Valkey went away while the server started, or it refuses to load scripts (a user without `SCRIPT LOAD`, the command renamed or disabled, a proxy without script support). A user that may load but not run scripts (`EVALSHA`) starts; see `SERVICE_UNAVAILABLE` under sign-in errors | Make Valkey reachable and allow `SCRIPT LOAD` and `EVALSHA` for the server's user, then start again. The server checks this before it changes the database. Earlier versions started without any per-address limit in this case (their log said `Rate limiter initialization failed`). Do not set `RATE_LIMIT_ENABLED=false` in production: it is meant only for tests. |
 
 The server also needs Valkey when it starts: it exits when it cannot connect, and (with rate
 limiting on) when the limiter cannot load its scripts. Both are checked before the database
@@ -628,7 +628,7 @@ only delays the start. In other set-ups start Valkey first, or let the server re
 | `CANCEL_NOT_ALLOWED` (403) / `REPUDIATE_NOT_ALLOWED` (403) | The reader may not act on this request or event | – |
 | `CLIENT_OUTDATED` / `OIDC_CLIENT_OUTDATED` (400) | An app from before v1.0 | Update the app. |
 | `PASSKEY_*` | See [Passkeys → Troubleshooting](../../ops/passkeys.md#troubleshooting). | |
-| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable | Check Valkey; signed-in requests keep working, password and TOTP steps do not. |
+| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable, or Valkey refuses to run the rate limiter's scripts (`EVALSHA` not allowed for the server's Valkey user). A limit check that fails this way lets general requests through and refuses sign-in requests, unless `RATE_LIMIT_FAIL_OPEN=true` | Check Valkey and allow `EVALSHA` for the server's user; signed-in requests keep working, password and TOTP steps do not. |
 
 ### Other symptoms
 

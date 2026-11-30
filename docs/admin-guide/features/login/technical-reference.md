@@ -802,11 +802,15 @@ one). The minute sweep never waits for a push service on any of its steps: the p
 delivers from the outbox and its follow-ups are recorded and committed first and then handed to a
 background task, so no later step waits for a push service. One run
 claims at most 100 follow-ups, and only when the previous follow-up batch has finished sending
-(otherwise they stay due for a later run). The background task sends for at most 8 recipients at a
-time, each recipient's pushes one after another for at most 30 s, so a recipient whose push
-addresses never answer delays only its own pushes, unless many such recipients fill all slots: then
-a batch can take up to 13 rounds of 30 s and other accounts' follow-ups (never an immediate push)
-wait for a later run. When more than 100 follow-ups fall due within a minute (a large server, or
+(otherwise they stay due for a later run). A sweep run can have two background senders in flight:
+one for the pushes of the events it delivered from the outbox, and the follow-up sender (one per
+process). Each sends for at most 8 recipients at a time, each recipient's pushes one after another
+for at most 30 s; an outbox sender of an earlier run that is still sending keeps its own 8. So a
+recipient whose push addresses never answer delays only its own pushes, unless many such
+recipients fill all slots of a sender: then a follow-up batch (at most 100 notices) can take up to
+13 rounds of 30 s and other accounts' follow-ups (never an immediate push) wait for a later run,
+and an outbox batch can take up to one round of 30 s per 8 of its recipients.
+When more than 100 follow-ups fall due within a minute (a large server, or
 after downtime), they queue up, oldest first, and are worked off at most 100 a minute; immediate
 pushes and the notice in the Kaiku DM are not affected. The order is deliberate: first record the
 push as sent, then send it, so the server sends each push once. A stop loses every push not yet
@@ -817,7 +821,11 @@ events or for left-over ones, sends each push right after its event and has no s
 recipient's subscriptions are sent to at the same time; a send ends when the slowest address
 answers or times out, so addresses that never answer do not keep a working phone from its push. A push recorded as sent that then fails, times out, is cut off by the limit or
 by a server stop is not sent again; this holds for the immediate push too. A refused or timed-out push leaves a WARN line with the notice id and the
-provider kind (never the address or the content). The notice in the Kaiku DM stays correct. "Push now", "due" and
+provider kind (never the address or the content). Only a push that failed has a line of its own; a
+push that went out has none. When the 30 s limit cuts a recipient off, one WARN line names the
+recipient and every notice of its pushes in that batch, those already sent included, without a
+provider kind. A stop logs nothing about pushes not yet sent.
+The notice in the Kaiku DM stays correct. "Push now", "due" and
 "dealt with" are decided on the database clock at the moment of the statement; an event's
 `delivered_at` is the moment it joined its notices. The time of the owner's report is the start of
 the report's transaction. An event whose `delivered_at` (stamped inside its delivery, just before

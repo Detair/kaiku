@@ -162,8 +162,12 @@ When you update an existing compose installation:
       the limiter but the default user is refused (no permission, no or a
       wrong password; the server may use another Valkey user: test as that
       one). Any other refusal of the test is a failure. When it cannot run
-      the test, it does not report the limiter as
-      checked. A refused start in the log is always a failure.
+      the test, it does not report the limiter as checked. A refused start
+      logged after the last `Starting Kaiku Server` line is a failure. With
+      `RUST_LOG` above `info` the server writes no such line: the check then
+      reads from the last start line it finds, if any, and a start without
+      one is not seen. When the log has no start line at all, the check
+      warns when its live test works and fails otherwise.
    2. With a Valkey of your own, or a restricted Valkey user for the server,
       test by hand as that user: `valkey-cli SCRIPT LOAD "return 1"` must
       print a hash. The log only shows the state at the last start; a Valkey
