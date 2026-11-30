@@ -179,9 +179,12 @@ pub async fn start_recovery(
             verifier,
         }) => {
             oidc = true;
-            redeem_oidc_code(ctx, oidc_code, verifier.as_deref())
-                .await
-                .is_ok_and(|f| f.user_id == user.id)
+            // A store error answers 503; the transaction is not committed,
+            // so the recovery code stays unused and no start is counted.
+            match redeem_oidc_code(ctx, oidc_code, verifier.as_deref()).await {
+                Err(AuthError::ServiceUnavailable) => return Err(AuthError::ServiceUnavailable),
+                f => f.is_ok_and(|f| f.user_id == user.id),
+            }
         }
         None => false,
     };

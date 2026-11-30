@@ -261,6 +261,10 @@ async fn start_bootstrap(
             verifier,
         }) => {
             let f = super::recovery::redeem_oidc_code(ctx, oidc_code, verifier.as_deref()).await;
+            // A store error is not a wrong sign-in: 503 for every name.
+            if let Err(AuthError::ServiceUnavailable) = &f {
+                return Err(AuthError::ServiceUnavailable);
+            }
             if let Ok(f) = &f {
                 oidc_time = Some(f.auth_time);
             }

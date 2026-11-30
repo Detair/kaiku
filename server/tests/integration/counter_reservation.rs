@@ -1326,3 +1326,130 @@ async fn bootstrap_oidc_first_valkey_down_fails_closed(pool: PgPool) {
         "{b}"
     );
 }
+
+/// A bootstrap request that starts with single sign-on, sent to a router
+/// on `redis`.
+async fn bootstrap_oidc_first(
+    app: &TestApp,
+    redis: fred::clients::Client,
+    name: &str,
+    totp: &totp_rs::TOTP,
+) -> Answer {
+    let router = vc_server::api::create_router(state_with_redis(
+        app.pool.clone(),
+        (*app.config).clone(),
+        redis,
+    ));
+    let req = peer_request(Method::POST, "/auth/account-requests")
+        .header("Content-Type", "application/json")
+        .header("X-Kaiku-Client", "android")
+        .body(Body::from(
+            json!({"username": name, "purpose": "bootstrap",
+                   "first": {"type": "oidc", "oidc_code": "an-unused-one-time-code"},
+                   "totp_code": totp.generate_current().unwrap()})
+            .to_string(),
+        ))
+        .unwrap();
+    send(&router, req).await
+}
+
+/// With the store down, a bootstrap request that starts with single
+/// sign-on answers 503 alike for an existing and an unknown name.
+#[sqlx::test]
+async fn bootstrap_oidc_first_store_down_is_503_for_every_name(pool: PgPool) {
+    use super::account_requests::{admin_with_device, bootstrap_user};
+    let app = TestApp::with_pool(pool.clone()).await;
+    admin_with_device(&app).await;
+    let (_, name, totp) = bootstrap_user(&app).await;
+    let unknown = format!("nobody-{}", &Uuid::new_v4().simple().to_string()[..12]);
+    for who in [name.as_str(), unknown.as_str()] {
+        let (s, b, _) =
+            bootstrap_oidc_first(&app, failing_valkey(&app.config).await, who, &totp).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (503, Some("SERVICE_UNAVAILABLE")),
+            "{who}: {b}"
+        );
+    }
+}
+
+/// When the store answers the early check but fails while the one-time
+/// sign-on is redeemed, the bootstrap request answers 503, not as a wrong
+/// sign-in.
+#[sqlx::test]
+async fn bootstrap_oidc_redemption_store_error_is_503(pool: PgPool) {
+    use super::account_requests::{admin_with_device, bootstrap_user};
+    use super::helpers::login::restricted_valkey;
+    let app = TestApp::with_pool(pool.clone()).await;
+    admin_with_device(&app).await;
+    let (user, name, totp) = bootstrap_user(&app).await;
+    let (redis, _acl) = restricted_valkey(&app.config, &["-getdel"]).await;
+    let (s, b, _) = bootstrap_oidc_first(&app, redis, &name, &totp).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (503, Some("SERVICE_UNAVAILABLE")),
+        "{b}"
+    );
+    let starts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM account_request_starts WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(starts, 0);
+}
+
+/// A recovery request whose second factor is single sign-on answers 503
+/// while the store is down: the recovery code stays unused and no start
+/// is counted.
+#[sqlx::test]
+async fn recovery_oidc_second_store_down_uses_up_nothing(pool: PgPool) {
+    use super::account_requests::{admin_with_device, PASSWORD};
+    use super::helpers::login::{enable_totp, password_user};
+    let app = TestApp::with_pool(pool.clone()).await;
+    admin_with_device(&app).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    enable_totp(&pool, &app.config, user, &name).await;
+    let ctx = vc_server::auth::ctx::AuthCtx::from(&app.state);
+    let mut tx = pool.begin().await.unwrap();
+    let codes = vc_server::auth::recovery_codes::replace_tx(&mut tx, &ctx, user)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let left = || async {
+        let mut conn = pool.acquire().await.unwrap();
+        vc_server::auth::recovery_codes::left_conn(&mut conn, user)
+            .await
+            .unwrap()
+    };
+    let before = left().await;
+    let broken = vc_server::api::create_router(state_with_redis(
+        pool.clone(),
+        (*app.config).clone(),
+        failing_valkey(&app.config).await,
+    ));
+    let req = peer_request(Method::POST, "/auth/account-requests")
+        .header("Content-Type", "application/json")
+        .header("X-Kaiku-Client", "android")
+        .body(Body::from(
+            json!({"username": name, "purpose": "recovery", "recovery_code": codes[0],
+                   "second": {"type": "oidc", "oidc_code": "an-unused-one-time-code"},
+                   "lost": "none"})
+            .to_string(),
+        ))
+        .unwrap();
+    let (s, b, _) = send(&broken, req).await;
+    assert_eq!(
+        (s, b["error"].as_str()),
+        (503, Some("SERVICE_UNAVAILABLE")),
+        "{b}"
+    );
+    assert_eq!(left().await, before, "a recovery code was used up");
+    let starts: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM account_request_starts WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(starts, 0, "a start was counted");
+}
