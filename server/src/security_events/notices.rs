@@ -589,7 +589,7 @@ pub fn spawn_delivery(state: &AppState, event_ids: Vec<Uuid>) {
 pub fn spawn_pending_delivery(state: &AppState) {
     let state = state.clone();
     tokio::spawn(async move {
-        if let Err(e) = deliver_pending(&state).await {
+        if let Err(e) = deliver_pending_from_request(&state).await {
             tracing::warn!(error = %e, "notice delivery failed; the sweep retries");
         }
     });
@@ -604,6 +604,13 @@ pub async fn deliver_pending(state: &AppState) -> anyhow::Result<usize> {
     deliver_pending_bounded(state, SWEEP_BATCH).await
 }
 
+/// [`deliver_pending`] started by a request, in a task of its own: each push
+/// is sent right after its event, in this task, as [`deliver`] does. Only the
+/// minute sweep hands its pushes to the background sender.
+pub async fn deliver_pending_from_request(state: &AppState) -> anyhow::Result<usize> {
+    deliver_pending_mode(state, SWEEP_BATCH, PushMode::Inline).await
+}
+
 /// [`deliver_pending`] with the batch bound given (tests).
 ///
 /// Half the batch is the oldest undelivered events; the other half continues
@@ -613,6 +620,14 @@ pub async fn deliver_pending(state: &AppState) -> anyhow::Result<usize> {
 /// (`security_events` is append-only, so there is no per-event attempt count).
 /// [`deliver`] still delivers oldest first.
 pub async fn deliver_pending_bounded(state: &AppState, batch: i64) -> anyhow::Result<usize> {
+    deliver_pending_mode(state, batch, PushMode::Detached).await
+}
+
+async fn deliver_pending_mode(
+    state: &AppState,
+    batch: i64,
+    mode: PushMode,
+) -> anyhow::Result<usize> {
     let half = (batch / 2).max(1);
     let rest = (batch - half).max(1);
     let mut ids: Vec<Uuid> = sqlx::query_scalar(
@@ -643,7 +658,7 @@ pub async fn deliver_pending_bounded(state: &AppState, batch: i64) -> anyhow::Re
         }
     }
     let n = ids.len();
-    deliver_then(state, &ids, PushMode::Detached).await?;
+    deliver_then(state, &ids, mode).await?;
     Ok(n)
 }
 

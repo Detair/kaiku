@@ -364,7 +364,9 @@ pub async fn refresh_token(
                 // Deliver the reuse notice now instead of with the sweep.
                 let state = state.clone();
                 tokio::spawn(async move {
-                    if let Err(e) = crate::security_events::notices::deliver_pending(&state).await {
+                    if let Err(e) =
+                        crate::security_events::notices::deliver_pending_from_request(&state).await
+                    {
                         tracing::warn!(error = %e, "reuse notice delivery failed; the sweep retries");
                     }
                 });

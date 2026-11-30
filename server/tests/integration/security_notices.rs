@@ -1667,3 +1667,54 @@ async fn working_phones_get_the_push_behind_newer_silent_addresses(pool: PgPool)
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
+
+#[sqlx::test]
+async fn a_delivery_a_request_starts_sends_each_push_after_its_own_event(pool: PgPool) {
+    let mock = spawn_fcm_mock(FcmMockResponse::Ok).await;
+    let app = TestApp::with_pool_and_config(pool.clone(), fcm_config(&mock)).await;
+    // A sweep run whose outbox push is still being sent: its recipient's
+    // addresses never answer.
+    let (s, _) = user_with_token(&app).await;
+    for _ in 0..3 {
+        add_silent_fcm_device(&pool, s).await;
+    }
+    record_one(&pool, event(s, EventType::SignIn, Actor::User(s))).await;
+    sweep_within(&app, Duration::from_secs(5)).await;
+
+    // Two events left for a request to deliver; the second one's account is
+    // held by another transaction, so its delivery waits.
+    let (a, _) = user_with_token(&app).await;
+    let phone_a = add_fcm_device(&pool, a).await;
+    let (b, _) = user_with_token(&app).await;
+    let phone_b = add_fcm_device(&pool, b).await;
+    record_one(&pool, event(a, EventType::SignIn, Actor::User(a))).await;
+    record_one(&pool, event(b, EventType::SignIn, Actor::User(b))).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(b)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    notices::spawn_pending_delivery(&app.state);
+    until_a_statement_waits(&pool).await;
+    let reached = |phone: &str| pushes(&mock).iter().any(|p| p["message"]["token"] == phone);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !reached(&phone_a) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the first event's push waited for the rest of the delivery"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    holder.rollback().await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !reached(&phone_b) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the second event's push never came"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
