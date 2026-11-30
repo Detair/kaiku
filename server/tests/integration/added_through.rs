@@ -680,8 +680,11 @@ async fn passkey_registered_with_device_grant_records_parent(pool: PgPool) {
     );
 }
 
-/// `text` without SQL comments (`--` to the end of the line, `/* … */`),
-/// in lower case and with single spaces (also across lines).
+/// `text` without SQL comments, in lower case and with single spaces (also
+/// across lines). `--` removes the rest of its line. `/* … */` is removed
+/// only as a comment inside one SQL literal: its `*/` must come before the
+/// next `"`; otherwise (a route pattern like `/api/x/*` in a doc comment)
+/// the two characters stay text and the scan goes on after them.
 fn normalised(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -694,11 +697,20 @@ fn normalised(text: &str) -> String {
                 rest = rest[l..].find('\n').map_or("", |e| &rest[l + e..]);
             }
             (_, Some(b)) => {
-                out.push_str(&rest[..b]);
-                out.push(' ');
-                rest = rest[b + 2..]
-                    .find("*/")
-                    .map_or("", |e| &rest[b + 2 + e + 2..]);
+                let after = &rest[b + 2..];
+                let close = after.find("*/");
+                let quote = after.find('"');
+                match close {
+                    Some(c) if quote.is_none_or(|q| c < q) => {
+                        out.push_str(&rest[..b]);
+                        out.push(' ');
+                        rest = &after[c + 2..];
+                    }
+                    _ => {
+                        out.push_str(&rest[..b + 2]);
+                        rest = after;
+                    }
+                }
             }
             _ => {
                 out.push_str(rest);
@@ -706,7 +718,12 @@ fn normalised(text: &str) -> String {
             }
         }
     }
-    out.to_lowercase()
+    plain(&out)
+}
+
+/// `text` in lower case and with single spaces, nothing removed.
+fn plain(text: &str) -> String {
+    text.to_lowercase()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -786,7 +803,24 @@ fn creating_statements_read_the_column_list() {
             "passkeys",
             true,
         ),
+        (
+            "/// `POST /api/things/*` adds a thing.\nfn add() { q(\"INSERT INTO passkeys \
+             (id, user_id) VALUES ($1, $2)\"); }\n",
+            "passkeys",
+            false,
+        ),
+        (
+            "/// `POST /api/things/*` adds a thing.\nfn add() { q(\"INSERT INTO passkeys \
+             (id, user_id) VALUES ($1, $2)\"); }\n/// Ends with */ here.\n",
+            "passkeys",
+            false,
+        ),
     ];
+    // `--` on the last line, without a newline, removes only that line.
+    assert_eq!(
+        normalised("first line\nsecond -- note"),
+        "first line second"
+    );
     for (text, table, names_origin) in cases {
         let found = scanned(text);
         assert_eq!(found.len(), 1, "{text}: {found:?}");
@@ -818,6 +852,15 @@ async fn every_enrolled_authenticator_has_a_parent(pool: PgPool) {
             // too, but only the statements before it count for the floor.
             let raw = std::fs::read_to_string(&path).unwrap();
             let (production, tests) = raw.split_at(raw.find("#[cfg(test)]").unwrap_or(raw.len()));
+            // No insert in the source tree has a comment inside, so the
+            // comment-aware scan must find exactly the statements a plain
+            // scan finds: removing comments must never hide part of a file.
+            assert_eq!(
+                scanned(&raw).len(),
+                creating_statements(&plain(&raw)).len(),
+                "{}: the comment-aware scan lost statements",
+                path.display()
+            );
             for (part, counts) in [(production, true), (tests, false)] {
                 for (table, stmt, names_origin) in scanned(part) {
                     assert!(
