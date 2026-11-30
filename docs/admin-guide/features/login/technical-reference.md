@@ -859,9 +859,10 @@ and it waits for a registration pass that is running. When it runs it does nothi
 is current: a sign-in of the same account that completes before the drop has run, or a renewal with
 the key that finds the key removed, keeps the kept registration, and that account can then be
 without notifications on this phone until the app registers again (the next registration pass after
-the kept registration is a day old does that; one runs at every sign-in and when the app's process
-starts). A drop that has not run when the app's process ends is lost, with the same effect. The drop
-matches a kept registration by the account's id alone, not by the server's address.
+the kept registration is a day old does that; one runs at every sign-in from a signed-out state and
+when the app's process starts). A drop that has not run when the app's process ends is lost, with
+the same effect. The drop matches a kept registration by the account's id alone, not by the server's
+address.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
