@@ -206,6 +206,34 @@ class AppLinkCheckTest(unittest.TestCase):
                 found = check.problems(manifest(setup_filter(), **kwargs), HOST)
                 self.assertTrue(any("resource" in p for p in found), found)
 
+    def test_every_boolean_in_the_typed_form_passes(self):
+        # A dump that prints every boolean typed, autoVerify included, is the valid filter all the same.
+        typed = "(type 0x12)0xffffffff"
+        tree = manifest(setup_filter(), exported=typed, enabled=typed, app_enabled=typed)
+        tree = tree.replace(f"{NS}:autoVerify(0x01010000)=true", f"{NS}:autoVerify(0x01010000)={typed}")
+        self.assertIn(f"autoVerify(0x01010000)={typed}", tree)
+        self.assertEqual([], check.problems(tree, HOST))
+        # Typed false is still false.
+        off = tree.replace(f"{NS}:autoVerify(0x01010000)={typed}", f"{NS}:autoVerify(0x01010000)=(type 0x12)0x0")
+        self.assertEqual(["setup filter without autoVerify"], check.problems(off, HOST))
+
+    def test_a_flag_outside_the_android_namespace_does_not_count(self):
+        # A disabled MainActivity stays disabled whatever a later "enabled" of another namespace, or of none, says.
+        disabled = manifest(setup_filter(), enabled="false")
+        own = f"{' ' * 12}A: {NS}:enabled(0x01010000)=false"
+        self.assertIn(own, disabled)
+        for later in (
+            f"{' ' * 12}A: http://example.com/other:enabled(0x01010000)=true",
+            f"{' ' * 12}A: enabled=true",
+            f"{' ' * 12}A: other:enabled=true",
+        ):
+            with self.subTest(later):
+                tree = disabled.replace(own, own + "\n" + later)
+                self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(tree, HOST))
+        # The Android namespace named by its prefix is the Android namespace.
+        prefixed = manifest(setup_filter(), enabled="false").replace(own, f"{' ' * 12}A: android:enabled(0x01010000)=false")
+        self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(prefixed, HOST))
+
     def test_a_port_fails(self):
         tree = manifest(setup_filter(data=[("scheme", "https"), ("host", HOST), ("port", "8443"), ("path", "/setup")]))
         self.assertTrue(check.problems(tree, HOST))
