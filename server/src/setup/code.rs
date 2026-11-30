@@ -273,8 +273,8 @@ pub async fn issue_at_start(
     }
     let (code, expires_at) = issue(&mut tx, key).await?;
     tx.commit().await?;
-    // Only after the commit: a printed code was stored when it is printed; a
-    // later start or kaiku-admin may have replaced it since.
+    // Only after the commit: the printed code has been stored; a later start
+    // or kaiku-admin may already have replaced it.
     write_line(out, &code, expires_at);
     Ok(true)
 }
@@ -306,8 +306,8 @@ pub async fn ensure_code(db: &PgPool, key: &[u8; 32], out: &mut impl Write) -> s
     }
     let (code, expires_at) = issue(&mut tx, key).await?;
     tx.commit().await?;
-    // Only after the commit: a printed code was stored when it is printed; a
-    // later start or kaiku-admin may have replaced it since.
+    // Only after the commit: the printed code has been stored; a later start
+    // or kaiku-admin may already have replaced it.
     write_line(out, &code, expires_at);
     Ok(true)
 }
