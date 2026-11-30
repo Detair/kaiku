@@ -938,3 +938,31 @@ behaviour and additive fields, no new code):**
   `authenticator_removed` for a key device (its own sessions and those it confirmed) and for TOTP,
   `key_invalidated`, `authenticator_added {type: totp}`, `password_set`, `password_changed`,
   `password_removed`, `password_compromised`, `totp_compromised`. Clients ignore unknown fields.
+
+**C26/C28 amendment (2026-11-22, a removal names what was added through it; additive fields, no
+new code):**
+- C26 `KeyDevice` and C29 passkeys: every key device and passkey created from now on records which
+  of the account's own strong authenticators let it in (an `own` enrolment's issuing key device, or
+  the passkey whose step-up let a PC session issue it; the producer of the `passkey.add` grant for a
+  passkey added in a full session); every other way in records none. Older rows are back-filled
+  from two sources: enrolment rows that still exist, and a key device's own row that shows a set-up
+  other than `own` (it records none); everything else stays not known. Not on the wire.
+- C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
+  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at,
+  through?}]` (still-active authenticators added through the removed one, transitively; the keys a
+  key device replaced (`replaces_id`, recorded by the server at the replacing set-up, never the
+  client-sent install id) count as the removed one; `through: {type, id, label}` = the entry's
+  direct parent when that is not the removed one itself), `replaced_keys: [{id, label, created_at,
+  revoked_at}]` (those earlier keys), `removed_was_added_through: {type, id, label, created_at,
+  active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
+  created_at}]` (still-active authenticators of unknown origin created at or after it),
+  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id,
+  label}}`
+  (the factor in force was set with the step-up of the removed one or of one added through it),
+  `recovery_contact_set_through: {user_id, username, by}` (likewise) and
+  `maybe_identities_linked_through: [{id, provider, by}]` (the still-linked identity of a provider
+  linked within twice the OIDC flow lifetime after an `identity.link` step-up for that provider by
+  one of them; every such step-up counts). The copies of the event in the recovery contact's and the
+  admins' notices carry none of these fields; the (elevated) admin log of another member carries
+  them except `maybe_identities_linked_through`. Nothing named is revoked. No event type, response shape or push
+  payload changes; clients ignore unknown fields.

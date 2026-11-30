@@ -16,6 +16,7 @@ use super::rp::VerifiedRegistration;
 use super::types::{CeremonyFinishRequest, CeremonyStart, PasskeyView, RegisterStartRequest};
 use super::{failure, rp_of, MAX_ACTIVE_PASSKEYS};
 use crate::api::AppState;
+use crate::auth::added_by::AddedBy;
 use crate::auth::guards::require_full;
 use crate::auth::step_up::{self, StepUpAction, StepUpTarget};
 use crate::auth::strong::AuthenticatorRef;
@@ -137,12 +138,15 @@ pub async fn begin(
     Ok((ceremony_id, ccr))
 }
 
-/// Store a verified registration inside the caller's transaction.
+/// Store a verified registration inside the caller's transaction, with the
+/// authenticator that let it in (`added_by`; `AddedBy::Nothing` for a
+/// ticket, a request or another way without one).
 ///
 /// The caller has already locked the account (B.7 rule 1). At most 10 active passkeys
 /// (409 `PASSKEY_LIMIT`), a duplicate credential → 409
 /// `PASSKEY_ALREADY_REGISTERED`; an `active` row marks the first activity;
 /// records `authenticator_added` (high).
+#[allow(clippy::too_many_arguments)]
 pub async fn complete(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -151,14 +155,25 @@ pub async fn complete(
     passkey_state: PasskeyState,
     ready_at: Option<DateTime<Utc>>,
     via: RegistrationVia,
+    added_by: AddedBy,
 ) -> AuthResult<PasskeyRow> {
-    complete_recorded(conn, user_id, label, verified, passkey_state, ready_at, via)
-        .await
-        .map(|(row, _)| row)
+    complete_recorded(
+        conn,
+        user_id,
+        label,
+        verified,
+        passkey_state,
+        ready_at,
+        via,
+        added_by,
+    )
+    .await
+    .map(|(row, _)| row)
 }
 
 /// [`complete`], also returning the `authenticator_added` event id for
 /// delivery after commit (`security_events::spawn_delivery`).
+#[allow(clippy::too_many_arguments)]
 pub async fn complete_recorded(
     conn: &mut PgConnection,
     user_id: Uuid,
@@ -167,6 +182,7 @@ pub async fn complete_recorded(
     passkey_state: PasskeyState,
     ready_at: Option<DateTime<Utc>>,
     via: RegistrationVia,
+    added_by: AddedBy,
 ) -> AuthResult<(PasskeyRow, Uuid)> {
     complete_recorded_by(
         conn,
@@ -177,6 +193,7 @@ pub async fn complete_recorded(
         ready_at,
         via,
         Actor::User(user_id),
+        added_by,
     )
     .await
 }
@@ -192,6 +209,7 @@ pub async fn complete_recorded_by(
     ready_at: Option<DateTime<Utc>>,
     via: RegistrationVia,
     actor: Actor,
+    added_by: AddedBy,
 ) -> AuthResult<(PasskeyRow, Uuid)> {
     if queries::active_count(&mut *conn, user_id).await? >= MAX_ACTIVE_PASSKEYS as i64 {
         return Err(AuthError::PasskeyLimit);
@@ -204,6 +222,7 @@ pub async fn complete_recorded_by(
             label,
             state: passkey_state,
             ready_at,
+            added_by,
         },
     )
     .await
@@ -324,13 +343,14 @@ pub async fn finish(
 
     let mut tx = state.db.begin().await?;
     crate::approvals::transition::lock_accounts(&mut tx, &[auth.id]).await?;
-    step_up::consume_tx(
+    let grant = step_up::consume_tx(
         &mut tx,
         &auth,
         StepUpAction::PasskeyAdd,
         &StepUpTarget::None,
     )
     .await?;
+    // The authenticator whose step-up let it in is its parent.
     let (row, added) = complete_recorded(
         &mut tx,
         auth.id,
@@ -339,6 +359,7 @@ pub async fn finish(
         PasskeyState::Active,
         None,
         RegistrationVia::StepUp,
+        AddedBy::Authenticator(grant.by),
     )
     .await?;
     let mut ids = vec![added];

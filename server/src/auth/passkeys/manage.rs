@@ -142,14 +142,17 @@ pub async fn remove(
         &StepUpTarget::Id(id),
     )
     .await?;
-    queries::revoke(&mut tx, &ctx, auth.id, id, "removed_by_owner")
+    let (_, outcome) = queries::revoke(&mut tx, &ctx, auth.id, id, "removed_by_owner")
         .await?
         .ok_or_else(|| AuthError::NotFound("passkey".into()))?;
+    let mut details = serde_json::json!({"type": "passkey", "label": row.label, "by": "self"});
+    // What was added or set through it is named, never revoked.
+    outcome.named.add_to(&mut details);
     let mut removed = NewSecurityEvent::new(
         auth.id,
         EventType::AuthenticatorRemoved,
         Actor::User(auth.id),
-        serde_json::json!({"type": "passkey", "label": row.label, "by": "self"}),
+        details,
     );
     removed.authenticator = Some(AuthenticatorRef::passkey(id));
     let mut events = vec![record(&mut tx, removed).await?];

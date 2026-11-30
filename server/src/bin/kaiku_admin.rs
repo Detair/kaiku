@@ -2,6 +2,11 @@
 //!
 //! Exit codes: 0 done, 2 usage error, 1 failure. See `vc_server::cli`.
 
+// The whole command runs as one future whose type nests every step of its
+// deepest command (a removal with everything that ends with it). Working out
+// that type's layout needs more than the compiler's default depth.
+#![recursion_limit = "256"]
+
 use std::process::ExitCode;
 
 use vc_server::cli::{run, CliCtx, Command, StdIo};
