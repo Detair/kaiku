@@ -29,6 +29,7 @@ import io.wolftown.kaiku.testutil.SigFixtures
 import io.wolftown.kaiku.testutil.apiError
 import io.wolftown.kaiku.testutil.forget
 import io.wolftown.kaiku.testutil.saveClaimed
+import io.wolftown.kaiku.testutil.seed
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -573,8 +574,8 @@ class PhoneRemovalTest {
         p.f.store.stored = p.f.store.stored!!.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED)
         p.f.repo.reload()
         p.approval.failWith = io.wolftown.kaiku.testutil.apiError(403, "KEY_DEVICE_REVOKED")
-        assertEquals(RemovalResult.Failed("NOT_THIS_KEY"), p.removal.run(activity))
-        assertEquals(io.wolftown.kaiku.R.string.setup_not_this_key, io.wolftown.kaiku.ui.auth.removalFailedText("NOT_THIS_KEY"))
+        assertEquals(RemovalResult.Failed("SETUP_KEY_GONE"), p.removal.run(activity))
+        assertEquals(io.wolftown.kaiku.R.string.setup_key_gone, io.wolftown.kaiku.ui.auth.removalFailedText("SETUP_KEY_GONE"))
         val rec = p.f.repo.record.value!!
         assertEquals(io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED, rec.phase)
         assertNull(rec.provisionalFrom)
@@ -586,6 +587,53 @@ class PhoneRemovalTest {
         val asked = p.approval.calls.size
         p.removal.run(activity)
         assertEquals(asked, p.approval.calls.size)
+    }
+
+    /**
+     * The server accepted the removal's sign-in, but meanwhile the phone was set up anew: noting
+     * the accepted key finds another record. Storage did not fail, so that is not said; nothing is
+     * removed, and the new record stays as it is.
+     */
+    @Test fun `a record replaced before the accepted key is noted is not removed`() = runTest {
+        val p = Phone(this)
+        provisional(p)
+        p.approval.deviceLoginGate = CompletableDeferred()
+        val job = async { p.removal.run(activity) }
+        testScheduler.runCurrent()
+        p.f.repo.forget()
+        p.f.keyStore.generate(ByteArray(32), UvPolicy.choose(30, true, true) as UvDecision.Use)
+        p.f.repo.saveClaimed(LocalKeyDevice(null, SigFixtures.USER_ID, SigFixtures.ORIGIN, UvClass.PER_USE, "e2", "secret"))
+        val replaced = p.f.repo.record.value
+        p.approval.deviceLoginGate!!.complete(Unit)
+        assertEquals(RemovalResult.Failed("NOT_FORGOTTEN"), job.await())
+        assertTrue(p.api.calls.isEmpty())
+        assertEquals(replaced, p.f.repo.record.value)
+    }
+
+    /**
+     * The server removed this phone, the phone could not note it, and a second tap comes while the
+     * storage is still full: the server says the key is gone, the phone still cannot forget it, so
+     * the screen says again that the phone is no longer a key and could not save that. A record that
+     * changed meanwhile is another one, and nothing is said about it.
+     */
+    @Test fun `a second tap while the storage is still full says the phone is no longer a key`() = runTest {
+        val p = Phone(this)
+        p.f.store.failWrites = true
+        assertEquals(RemovalResult.Failed("REMOVED_NOT_SAVED"), p.removal.run(activity))
+        p.approval.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        assertEquals(RemovalResult.Failed("REMOVED_NOT_SAVED"), p.removal.run(activity))
+        assertNotNull(p.f.repo.record.value)
+        // The record changed while the second tap was asking: not this record any more.
+        val changed = Phone(this)
+        changed.f.store.failWrites = true
+        changed.approval.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        changed.approval.challengeGate = CompletableDeferred()
+        val job = async { changed.removal.run(activity) }
+        testScheduler.runCurrent()
+        changed.f.repo.seed(changed.f.repo.record.value!!.copy(attemptId = "newer"))
+        changed.approval.challengeGate!!.complete(Unit)
+        assertEquals(RemovalResult.Failed("NOT_FORGOTTEN"), job.await())
+        assertEquals("newer", changed.f.repo.record.value!!.attemptId)
     }
 
     /** Makes the record of [p] a key device only by the server's word about this install. */

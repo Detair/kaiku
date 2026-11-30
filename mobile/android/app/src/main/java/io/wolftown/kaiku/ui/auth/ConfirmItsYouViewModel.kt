@@ -71,6 +71,8 @@ internal fun signInResultText(r: DeviceSignInResult): Int? = when (r) {
         "UV_LOCKED_OUT" -> R.string.security_locked_out
         // The server's word about this install was about another key; the setup is back where it was.
         "NOT_THIS_KEY" -> R.string.setup_not_this_key
+        // The server has no key device for this install; the setup is back where it was.
+        "SETUP_KEY_GONE" -> R.string.setup_key_gone
         // The install id this key was enrolled under is lost: the key is kept, nothing changed.
         "INSTALL_ID_LOST" -> R.string.confirm_install_unknown
         // Signed in, but what the phone was to note of it did not reach storage (setup: "Try again").
@@ -98,6 +100,8 @@ internal fun removalFailedText(code: String?): Int {
         "ACCOUNT_BANNED" -> R.string.auth_login_banned
         // The server's word about this install was about another key; the setup is back where it was.
         "NOT_THIS_KEY" -> R.string.setup_not_this_key
+        // The server has no key device for this install; the setup is back where it was.
+        "SETUP_KEY_GONE" -> R.string.setup_key_gone
         // The phone could not note that the server accepted its key: nothing was removed.
         "NOT_SAVED" -> R.string.confirm_removal_not_started
         // The server removed this phone, but the phone could not clear its record.

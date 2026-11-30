@@ -77,7 +77,7 @@ sealed interface SetupUi {
 @StringRes
 fun endedRetryLabel(@StringRes msg: Int): Int = when (msg) {
     R.string.setup_claim_unsure, R.string.security_network_error, R.string.errors_rate_limited,
-    R.string.setup_not_this_key, R.string.security_key_storage_not_saved -> R.string.common_try_again
+    R.string.setup_not_this_key, R.string.setup_key_gone, R.string.security_key_storage_not_saved -> R.string.common_try_again
     R.string.setup_stopped_after_code -> R.string.setup_leave_stay
     else -> R.string.setup_start_again
 }
@@ -180,7 +180,7 @@ internal fun finalSignInUi(r: DeviceSignInResult?): SetupUi = when (r) {
     DeviceSignInResult.Cancelled -> SetupUi.SignInPaused
     is DeviceSignInResult.Pending -> SetupUi.Pending(r.readyAt)
     // The setup went back to its claim: it is asked again (and gets out once the server lets it).
-    is DeviceSignInResult.Failed -> SetupUi.Ended(signInResultText(r) ?: R.string.setup_failed_generic, canRetry = r.code == "NOT_THIS_KEY" || r.code == "NOT_SAVED")
+    is DeviceSignInResult.Failed -> SetupUi.Ended(signInResultText(r) ?: R.string.setup_failed_generic, canRetry = r.code == "NOT_THIS_KEY" || r.code == "SETUP_KEY_GONE" || r.code == "NOT_SAVED")
     else -> SetupUi.Ended(signInResultText(r) ?: R.string.setup_failed_generic, canRetry = false)
 }
 

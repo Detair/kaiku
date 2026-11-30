@@ -406,6 +406,31 @@ class DeviceSignInTest {
         assertEquals(before, repo.record.value)
     }
 
+    /**
+     * A key that is a key device only by the server's word about this install, and the server says
+     * this install has no key device (removed, or the setup never finished there): the record goes
+     * back to its setup, and the text says what is true for both answers. It does not claim that
+     * the server holds another key.
+     */
+    @Test fun `a provisional key the server calls gone says the server has no key for it`() = runTest {
+        for ((where, x) in listOf("challenge" to apiError(404, "KEY_DEVICE_UNKNOWN"), "sign-in" to apiError(403, "KEY_DEVICE_REVOKED"))) {
+            val (signIn, repo) = setUp()
+            repo.update(repo.record.value!!) { it.copy(provisionalFrom = KeyDevicePhase.CLAIMED) }
+            api.failWith = null
+            api.deviceLoginFailure = null
+            if (where == "challenge") api.failWith = x else api.deviceLoginFailure = x
+            val r = signIn.signIn(activity)
+            assertEquals(where, DeviceSignInResult.Failed("SETUP_KEY_GONE"), r)
+            assertEquals(where, KeyDevicePhase.CLAIMED, repo.phase())
+            assertTrue(where, keyStore.hasKey())
+            assertEquals(where, io.wolftown.kaiku.R.string.setup_key_gone, io.wolftown.kaiku.ui.auth.signInResultText(r))
+            assertEquals(where, io.wolftown.kaiku.R.string.setup_key_gone, io.wolftown.kaiku.ui.auth.confirmSignInText(r))
+            // At the end of a setup it is asked again, as after a refused key.
+            assertEquals(where, io.wolftown.kaiku.ui.auth.setup.SetupUi.Ended(io.wolftown.kaiku.R.string.setup_key_gone, canRetry = true), io.wolftown.kaiku.ui.auth.setup.finalSignInUi(r))
+            assertEquals(where, io.wolftown.kaiku.R.string.common_try_again, io.wolftown.kaiku.ui.auth.setup.endedRetryLabel(io.wolftown.kaiku.R.string.setup_key_gone))
+        }
+    }
+
     /** The same refusal for a key device that is one for good changes nothing about the record. */
     @Test fun `a refused signature of a key device for good keeps it as it is`() = runTest {
         val (signIn, repo) = setUp()

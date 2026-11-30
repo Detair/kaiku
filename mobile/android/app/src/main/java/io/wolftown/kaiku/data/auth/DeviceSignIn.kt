@@ -195,11 +195,18 @@ class DeviceSignIn @Inject constructor(
             }
             // The server's word that this install is a key device was about another key: the
             // record goes back to the unfinished setup it was, and never takes that word again.
+            // A refused signature says the server holds another key; "gone" says it holds none for
+            // this install (removed, or the setup never finished there): each is said as it is.
             val from = rec.provisionalFrom
-            if (from != null && (settled.verdict == Verdict.KEY_GONE || refusedSignature(ask, e))) {
+            val refused = refusedSignature(ask, e)
+            if (from != null && (settled.verdict == Verdict.KEY_GONE || refused)) {
                 // Only said once the record really went back (it may have changed meanwhile).
                 val back = keyDevices.update(rec) { it.copy(phase = from, provisionalFrom = null, notThisKey = true) }
-                return if (back.done) DeviceSignInResult.Failed("NOT_THIS_KEY") else DeviceSignInResult.Failed(e.normalizedCode ?: "HTTP_${e.status.value}")
+                return when {
+                    !back.done -> DeviceSignInResult.Failed(e.normalizedCode ?: "HTTP_${e.status.value}")
+                    refused -> DeviceSignInResult.Failed("NOT_THIS_KEY")
+                    else -> DeviceSignInResult.Failed("SETUP_KEY_GONE")
+                }
             }
             // "No key device for this install" for a key whose install id is not known: kept.
             if (settled.verdict == Verdict.KEY_GONE && rec.installIdLost) return DeviceSignInResult.Failed("INSTALL_ID_LOST")

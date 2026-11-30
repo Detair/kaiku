@@ -156,8 +156,12 @@ class PhoneRemoval @Inject constructor(
             // note that, it could not take the removal's answer either: nothing is removed, and the
             // session ends like after any other early stop.
             if (rec.provisionalFrom != null) {
-                val noted = keyDevices.update(rec) { it.copy(provisionalFrom = null) }
-                current = (noted as? Change.Done)?.record ?: return RemovalResult.Failed("NOT_SAVED")
+                current = when (val noted = keyDevices.update(rec) { it.copy(provisionalFrom = null) }) {
+                    is Change.Done -> noted.record ?: return RemovalResult.Failed("NOT_FORGOTTEN")
+                    // Another record by now (storage did not fail): nothing of it is removed.
+                    Change.Mismatch -> return RemovalResult.Failed("NOT_FORGOTTEN")
+                    Change.WriteFailed, Change.Unreadable -> return RemovalResult.Failed("NOT_SAVED")
+                }
             }
             ask = Ask.STEP_UP
             val me = api.me(origin, s.accessToken)
@@ -226,12 +230,21 @@ class PhoneRemoval @Inject constructor(
             // As in the device sign-in: the server's word that this install is a key device was
             // about another key. The record goes back to the unfinished setup it was, never takes
             // that word again, and the phone belongs to that setup's waiting screen.
+            // A refused signature says the server holds another key; "gone" says it holds none for
+            // this install (removed, or the setup never finished there): each is said as it is.
             val from = current.provisionalFrom
-            if (from != null && (settled.verdict == Verdict.KEY_GONE || refusedSignature(ask, e))) {
+            val refused = refusedSignature(ask, e)
+            if (from != null && (settled.verdict == Verdict.KEY_GONE || refused)) {
                 val back = keyDevices.update(current) { it.copy(phase = from, provisionalFrom = null, notThisKey = true) }
-                return RemovalResult.Failed(if (back.done) "NOT_THIS_KEY" else "NOT_FORGOTTEN")
+                return RemovalResult.Failed(if (!back.done) "NOT_FORGOTTEN" else if (refused) "NOT_THIS_KEY" else "SETUP_KEY_GONE")
             }
-            if (settled.verdict == Verdict.KEY_GONE) return RemovalResult.Failed("NOT_FORGOTTEN")
+            if (settled.verdict == Verdict.KEY_GONE) {
+                // The server has no key device for this install, but the phone could not forget the
+                // record: still this record, so that is said (the next tap clears it once the phone
+                // can save again). A record that changed meanwhile is another one.
+                val same = keyDevices.record.value?.sameAs(current) == true
+                return RemovalResult.Failed(if (same) "REMOVED_NOT_SAVED" else "NOT_FORGOTTEN")
+            }
             return RemovalResult.Failed(e.normalizedCode ?: "HTTP_${e.status.value}")
         } catch (_: IOException) {
             return RemovalResult.Failed("NETWORK")
