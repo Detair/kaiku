@@ -161,6 +161,21 @@ class KeyDeviceSignOutTest {
         assertEquals(io.wolftown.kaiku.R.string.confirm_removal_not_started, io.wolftown.kaiku.ui.auth.removalFailedText(StepUpOutcome.Failed("NOT_SAVED")))
     }
 
+    /** The record was replaced while the step-up ran: noting the accepted key finds another record, and nothing is asked of the server. */
+    @Test fun `a provisional key replaced during the removal is not removed`() = runTest {
+        val h = Harness(backgroundScope)
+        h.repo.update(h.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }
+        coEvery { h.stepUp.stepUp(any(), StepUpAction.KEY_DEVICE_REMOVE, "kd1", any()) } answers {
+            h.repo.saveClaimed(LocalKeyDevice(null, "u1", "https://chat.example.com", UvClass.PER_USE, "e2", "secret"))
+            h.grant
+        }
+
+        assertEquals(StepUpOutcome.Failed("NOT_FORGOTTEN"), h.signOut.signOutAndRemovePhone(activity))
+
+        assertFalse(h.api.calls.any { it.startsWith("removeKeyDevice") })
+        assertEquals("e2", h.repo.local()!!.enrollmentId)
+    }
+
     @Test fun `a phone the server already removed is forgotten and signed out`() = runTest {
         val h = Harness(backgroundScope)
         // Revoked between the step-up and the DELETE (e.g. "Remove device now" by an admin).

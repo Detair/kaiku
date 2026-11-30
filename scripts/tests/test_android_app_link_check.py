@@ -234,6 +234,14 @@ class AppLinkCheckTest(unittest.TestCase):
         prefixed = manifest(setup_filter(), enabled="false").replace(own, f"{' ' * 12}A: android:enabled(0x01010000)=false")
         self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(prefixed, HOST))
 
+    def test_a_prefix_no_namespace_line_names_is_not_the_android_namespace(self):
+        # Without the "N:" line that names it, a prefix "android" is just a name: the flags are not read from it.
+        tree = manifest(setup_filter(), exported="true", enabled="true", app_enabled="true")
+        tree = "\n".join(line for line in tree.splitlines() if not line.lstrip().startswith("N:")) + "\n"
+        tree = tree.replace(f"{NS}:", "android:")
+        self.assertNotIn(NS, tree)
+        self.assertTrue(check.problems(tree, HOST))
+
     def test_a_port_fails(self):
         tree = manifest(setup_filter(data=[("scheme", "https"), ("host", HOST), ("port", "8443"), ("path", "/setup")]))
         self.assertTrue(check.problems(tree, HOST))

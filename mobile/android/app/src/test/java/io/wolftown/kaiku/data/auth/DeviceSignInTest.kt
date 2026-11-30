@@ -431,6 +431,24 @@ class DeviceSignInTest {
         }
     }
 
+    /** The sign-in tells its caller the session it installed, the one the app then has. */
+    @Test fun `the installed session is reported to the caller`() = runTest {
+        val (signIn, _) = setUp()
+        var reported: io.wolftown.kaiku.data.local.AuthSession.LoggedIn? = null
+        assertEquals(DeviceSignInResult.Success, signIn.signIn(activity, SignInPurpose.AFTER_SETUP) { reported = it })
+        assertEquals(authState.session.value, reported)
+    }
+
+    /** Another refusal of the signed sign-in (not the signature's) is no word about the key: a provisional record stays. */
+    @Test fun `another 400 code at the signed sign-in keeps a provisional key`() = runTest {
+        val (signIn, repo) = setUp()
+        repo.update(repo.record.value!!) { it.copy(provisionalFrom = KeyDevicePhase.CLAIMING) }
+        val before = repo.record.value
+        api.deviceLoginFailure = apiError(400, "VALIDATION_ERROR")
+        assertEquals(DeviceSignInResult.Failed("VALIDATION_ERROR"), signIn.signIn(activity))
+        assertEquals(before, repo.record.value)
+    }
+
     /** The same refusal for a key device that is one for good changes nothing about the record. */
     @Test fun `a refused signature of a key device for good keeps it as it is`() = runTest {
         val (signIn, repo) = setUp()

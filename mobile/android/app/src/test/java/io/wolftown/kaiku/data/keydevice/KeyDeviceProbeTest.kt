@@ -115,6 +115,14 @@ class KeyDeviceProbeTest {
         assertEquals(ServerAnswer(404, "KEY_DEVICE_UNKNOWN"), (answer(404, """{"error":"KEY_DEVICE_UNKNOWN"}""") as ServerKeyState.Gone).answer)
     }
 
+    /** An error status whose code is empty is no answer of the server either. */
+    @Test fun `an error status with an empty code is no answer`() = runTest {
+        val http = io.wolftown.kaiku.testutil.ApiRecorder(status = io.ktor.http.HttpStatusCode.BadGateway, body = """{"error":""}""")
+        val real = KeyDeviceProbe(io.wolftown.kaiku.data.api.ApprovalApiImpl(http.client)) { SigFixtures.DEVICE_ID }
+        assertEquals(ServerKeyState.Unknown, real.probe(rec))
+        assertTrue(apiError(502, "").isNoAnswer())
+    }
+
     /**
      * The server lists a key device by account and install id. The question names the id the
      * record was enrolled under: an id the app got later (its own file was lost and made anew)

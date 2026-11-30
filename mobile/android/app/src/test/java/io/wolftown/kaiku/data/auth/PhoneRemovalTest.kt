@@ -636,6 +636,34 @@ class PhoneRemovalTest {
         assertEquals("newer", changed.f.repo.record.value!!.attemptId)
     }
 
+    /** Another refusal of the signed sign-in (not the signature's) is no word about the key: a provisional record stays. */
+    @Test fun `another 400 code at the signed sign-in keeps a provisional key`() = runTest {
+        val p = Phone(this)
+        provisional(p)
+        val before = p.f.repo.record.value
+        p.approval.deviceLoginFailure = apiError(400, "VALIDATION_ERROR")
+        assertEquals(RemovalResult.Failed("VALIDATION_ERROR"), p.removal.run(activity))
+        assertEquals(before, p.f.repo.record.value)
+    }
+
+    /**
+     * The server accepted the sign-in of a provisional key (noted: a key device for good), then says
+     * at the removal that its key device is gone, and the phone cannot forget the record: the answer
+     * is about the record as it is now. It is not sent back to its setup; the screen says the phone
+     * is no longer a key and could not save that.
+     */
+    @Test fun `a gone answer after the accepted sign-in that cannot be noted keeps the key a key device`() = runTest {
+        val p = Phone(this)
+        provisional(p)
+        p.api.onCall = { if (it.startsWith("remove:")) p.f.store.failWrites = true }
+        p.api.failures["remove:$KEY_DEVICE"] = apiError(403, "KEY_DEVICE_REVOKED")
+        assertEquals(RemovalResult.Failed("REMOVED_NOT_SAVED"), p.removal.run(activity))
+        val rec = p.f.repo.record.value!!
+        assertEquals(KeyDevicePhase.ACTIVE, rec.phase)
+        assertNull(rec.provisionalFrom)
+        assertFalse(rec.notThisKey)
+    }
+
     /** Makes the record of [p] a key device only by the server's word about this install. */
     private fun provisional(p: Phone) {
         p.f.store.stored = p.f.store.stored!!.copy(provisionalFrom = KeyDevicePhase.CLAIMED)

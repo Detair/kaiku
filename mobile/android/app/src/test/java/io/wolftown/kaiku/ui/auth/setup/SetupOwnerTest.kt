@@ -1293,6 +1293,32 @@ class SetupOwnerTest {
     }
 
     /**
+     * The setup's own sign-in installed its session, but another session replaced it before the
+     * screen's limit hit: the app's session is not the setup's any more, and the step ends as timed out.
+     */
+    @Test fun `the setup's own session replaced before the limit hit is a time-out`() = runTest {
+        env.pinned = SigFixtures.ORIGIN
+        enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
+        val (owner, f) = phone()
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers {
+            delay(SetupOwner.SIGN_IN_TIMEOUT_MS - 10)
+            f.authState.setLoggedIn(FakeEnrollmentApi.SUBJECT_ID)
+            thirdArg<(io.wolftown.kaiku.data.local.AuthSession.LoggedIn) -> Unit>()(f.authState.session.value as io.wolftown.kaiku.data.local.AuthSession.LoggedIn)
+            // Another sign-in of the same account replaces it.
+            f.authState.setLoggedIn(FakeEnrollmentApi.SUBJECT_ID)
+            awaitCancellation()
+        }
+        val v = SetupFlowViewModel(owner)
+        v.start(entry)
+        v.confirmSubject(activity)
+        runCurrent()
+        v.signIn(activity)
+        advanceTimeBy(SetupOwner.SIGN_IN_TIMEOUT_MS + 1)
+        runCurrent()
+        assertEquals(SetupUi.SignInTimedOut, v.ui.value)
+    }
+
+    /**
      * The setup's own sign-in never got through, but a session of the same account came in another
      * way while its prompt was open (an older sign-in confirmed meanwhile): that is no sign-in of
      * this setup, and the step ends as timed out, to be tried again.
