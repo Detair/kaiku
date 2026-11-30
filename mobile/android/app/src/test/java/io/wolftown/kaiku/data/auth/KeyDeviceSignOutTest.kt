@@ -109,7 +109,8 @@ class KeyDeviceSignOutTest {
         val keyStore = SoftwareApprovalKeyStore().apply { generate(ByteArray(32), UvPolicy.choose(30, true, true) as UvDecision.Use) }
         val authState = AuthState(scope)
         val tokenStorage = TokenStorage(InMemorySharedPreferences()).apply { saveServerUrl("https://chat.example.com") }
-        val repo = KeyDeviceRepository(InMemoryKeyDeviceStore(), keyStore, authState, scope)
+        val store = InMemoryKeyDeviceStore()
+        val repo = KeyDeviceRepository(store, keyStore, authState, scope)
         val pushRegistrar: PushRegistrar = mockk(relaxed = true)
         val authRepository = AuthRepository(mockk<AuthApi>(relaxed = true), tokenStorage, authState, pushRegistrar, noTeardown(authState))
             .also { it.keyDevicePolicy = repo }
@@ -126,6 +127,38 @@ class KeyDeviceSignOutTest {
             repo.markActive("u1", "kd1")
             coEvery { stepUp.stepUp(any(), StepUpAction.KEY_DEVICE_REMOVE, "kd1", any()) } returns grant
         }
+    }
+
+    /**
+     * A key that is a key device only by the server's word about this install: the step-up the
+     * server granted for this key's signature makes it one for good, so the removal the server
+     * confirms is made on the phone too, and the phone signs out.
+     */
+    @Test fun `a provisional key is removed, forgotten and signed out`() = runTest {
+        val h = Harness(backgroundScope)
+        h.repo.update(h.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }
+
+        assertEquals(h.grant, h.signOut.signOutAndRemovePhone(activity))
+
+        assertTrue("removeKeyDevice:kd1" in h.api.calls)
+        assertEquals(KeyDeviceState.None, h.repo.current())
+        assertFalse(h.keyStore.hasKey())
+        assertEquals(io.wolftown.kaiku.data.local.AuthSession.LoggedOut, h.authState.session.value)
+    }
+
+    /** The phone cannot note that the key is one for good: nothing is asked of the server, and the record and session stay. */
+    @Test fun `a provisional key whose note cannot be written is not removed`() = runTest {
+        val h = Harness(backgroundScope)
+        h.repo.update(h.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }
+        h.store.failWrites = true
+
+        assertEquals(StepUpOutcome.Failed("NOT_SAVED"), h.signOut.signOutAndRemovePhone(activity))
+
+        assertFalse(h.api.calls.any { it.startsWith("removeKeyDevice") })
+        assertEquals(io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED, h.repo.record.value!!.provisionalFrom)
+        assertTrue(h.keyStore.hasKey())
+        assertTrue(h.authState.session.value is io.wolftown.kaiku.data.local.AuthSession.LoggedIn)
+        assertEquals(io.wolftown.kaiku.R.string.confirm_removal_not_started, io.wolftown.kaiku.ui.auth.removalFailedText(StepUpOutcome.Failed("NOT_SAVED")))
     }
 
     @Test fun `a phone the server already removed is forgotten and signed out`() = runTest {

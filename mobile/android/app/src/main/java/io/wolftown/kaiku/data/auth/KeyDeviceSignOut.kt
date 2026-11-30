@@ -49,6 +49,17 @@ class KeyDeviceSignOut @Inject constructor(
             ?: return StepUpOutcome.Failed("NO_KEY_DEVICE_ID")
         val out = stepUp.stepUp(activity, StepUpAction.KEY_DEVICE_REMOVE, id, "")
         if (out !is StepUpOutcome.Granted) return out
+        // The server granted the step-up for a signature of this very key: a key that was a key
+        // device only by the server's word about this install is one for good now. If the phone
+        // cannot note that, it could not take the removal's answer either: nothing is removed.
+        if (rec.provisionalFrom != null) {
+            rec = when (val noted = keyDevices.update(rec) { it.copy(provisionalFrom = null) }) {
+                is Change.Done -> noted.record ?: return StepUpOutcome.Failed("NOT_FORGOTTEN")
+                // Another record by now: nothing of it is removed or forgotten.
+                Change.Mismatch -> return StepUpOutcome.Failed("NOT_FORGOTTEN")
+                Change.WriteFailed, Change.Unreadable -> return StepUpOutcome.Failed("NOT_SAVED")
+            }
+        }
         val answer = try {
             val removed = approvalApi.removeKeyDevice(id)
             // Only the contract's own answer counts as "removed": this very key device, now revoked.
