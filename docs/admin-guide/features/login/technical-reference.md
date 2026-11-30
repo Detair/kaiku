@@ -867,15 +867,17 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
   account is no exception (`password_next_step` does not look at bans): `/auth/login` resets and
   answers 403 `ACCOUNT_BANNED`, the bootstrap request resets and answers neutrally. A TOTP
   code resets when it is right, on the bootstrap request only when the request goes on past the
-  code (`bootstrap_open`, active password): settled before `insert_tx`, so also when the request is
-  then refused with 409 `ACCOUNT_REQUEST_OPEN` / `NO_INDEPENDENT_CANCELLER`. `check` and
-  `count_failure` remain: `check` gives the early answer before a bootstrap OIDC code is spent
+  code (`bootstrap_open`, and an active password when the first factor is the password): settled
+  before `insert_tx`, so also when the request is then refused with 409 `ACCOUNT_REQUEST_OPEN` /
+  `NO_INDEPENDENT_CANCELLER`. `check` and `count_failure` remain: `check` gives the early answer before a bootstrap OIDC code is spent
   (a running delay → the neutral 401; a Valkey error → 503, a database error → 500; the one-time
   code is not spent), and both serve the tests.
 - **Known property.** The store calls of the TOTP sign-in step and of the account-request routes
   (the bootstrap code, both recovery factors) run inside the transaction under the account lock.
-  If Valkey hangs, each such call holds its database connection for up to the Valkey command
-  timeout (`VALKEY_COMMAND_TIMEOUT_MS`, 3 s by default) before it answers 503.
+  If Valkey hangs, each such call can hold its database connection for up to the Valkey command
+  timeout (`VALKEY_COMMAND_TIMEOUT_MS`, 3 s by default), and one request can make several of them
+  under the lock (the reservation, the record of used codes, the reset); a reservation that times
+  out answers 503, a success reset that times out is logged and the answer stands.
 - From the 5th consecutive failure the next try waits `30 s · 2^(n−5)`, at most 3600 s (from the
   12th failure on); 429 `TOO_MANY_ATTEMPTS` + `Retry-After`.
 - Every 20th failure records `guessing` (coalesced).
@@ -894,8 +896,12 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
 - The CLI resets (`throttle reset`, `factor reset`) call `reset_epoch` on their counters inside
   their transaction, under the account lock and before the commit, so effects of an earlier
   failure that wait for that lock see the new epoch and do not apply. If Valkey does not answer,
-  the command stops before its commit, changes nothing, says that the store did not answer and
-  exits with 1.
+  the command stops before its commit and says so; a counter it had already reset stays reset,
+  and the message says so. If the database commit fails after the counter reset, the counter stays
+  reset and nothing else is changed; the message says so, and running the command again completes
+  it. `throttle reset` makes up to four calls to Valkey while it holds the account lock (it reads
+  both counters, then resets both), `factor reset` one; a Valkey that hangs holds that lock for up
+  to the command timeout per call. A failed command exits with 1.
 
 ## 14. What is deliberately not a security signal
 

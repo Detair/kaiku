@@ -514,6 +514,11 @@ use is notified to the account, its recovery contact and all admins.
 | every 20th | `guessing` notice to the account (coalesced) |
 | 100 | the factor becomes `throttled` (once per counter epoch). 100 wrong TOTP codes after a correct password also mark that password generation `compromised` |
 
+When the 100th failed password finds the password already blocked or marked unsafe, or when a
+block of the password is lifted by a QR sign-in, an administrator or a completed request, later
+failed passwords do not block it again until a right password signs in with a next step or
+`kaiku-admin` resets the counter; until then each try waits one hour.
+
 A try is counted **before** it is checked: the counter is raised in the same atomic step that
 looks at the delay. So tries sent in parallel, from one address or from many, never share a count:
 after the 5th try of a burst every further one is refused without being checked, with 429 and a
@@ -536,19 +541,22 @@ When a try resets its counter:
   is refused with 409 because a request is already open or no canceller is left.
 
 The effects of the 20th and the 100th failure (the notice, the block) apply only while the counter
-is still in the epoch that failure was counted in: if the owner signs in or an administrator
-resets the counter while those effects are still pending, they no longer apply.
+is still in the epoch that failure was counted in. If a right password with a next step or
+`kaiku-admin` resets the counter before those effects have read it under the account lock, they
+do not apply. A passkey, phone or QR sign-in does not reset the password counter.
 
 If the server cannot complete a check, it answers with a server error: 503 when Valkey is
 unavailable, 500 for a database or other internal error. A try whose check could not run because
 the user lookup, the stored secret or the record of used codes failed is given back (only while
 nothing else has touched the counter since); a wait time that try started stays unless the count
 falls below five. Not every failed check is given back: a database error after the password was
-checked, or a stored password hash that cannot be read, leaves the try counted. A try that hit a
-server error never resets the counter. If Valkey fails exactly when a success resets its counter,
-the success still stands, the try stays counted until the next success and the server logs a
-warning with the account id (`kaiku-admin throttle reset` clears it). The per-IP limits below stay
-in front, unchanged.
+checked, or a stored password hash that cannot be read, leaves the try counted. A try whose check
+failed with a server error does not reset the counter. A right password or code resets it before
+the sign-in or request is stored, so a server error after that point can follow a reset. If Valkey
+fails exactly when a success resets its counter, the success still stands, the try stays counted
+until the next success and the server logs a warning with the account id (`kaiku-admin throttle
+reset` clears it). If Valkey does not answer a reset in time, the reset may or may not have taken
+effect. The per-IP limits below stay in front, unchanged.
 
 Counters live in Valkey and expire after 24 h without failures. If Valkey is down, password and
 TOTP steps answer 503 `SERVICE_UNAVAILABLE`. Passkeys, QR sign-in, device-key sign-in and existing

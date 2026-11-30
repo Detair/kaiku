@@ -459,11 +459,8 @@ async fn recovery_totp_burst(_: PgPoolOptions, db: PgConnectOptions) {
 }
 
 /// A burst of owner-rule part-2 codes on one request: exactly the free
-/// tries are checked, the rest are refused, none fails with a server error
-/// (a check that took a second pool connection while the burst held the
-/// pool waiting for the account lock answered 500). On one request the
-/// account lock serialises this route; the reservation's atomicity itself
-/// is pinned by the unit burst in `ratelimit::account`.
+/// tries are checked, the rest are refused, and none fails with a server
+/// error.
 #[sqlx::test]
 async fn part2_totp_burst(_: PgPoolOptions, db: PgConnectOptions) {
     use super::account_requests::{admin_with_device, bootstrap_user, start_bootstrap};

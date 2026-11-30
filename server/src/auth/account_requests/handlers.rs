@@ -349,8 +349,9 @@ async fn start_bootstrap(
                 Err(AuthError::TooManyAttempts { .. }) => return Err(neutral()),
                 Err(e) => return Err(e),
             };
-            // A right code resets the counter only when the request is
-            // accepted; a neutral answer counts as a failure.
+            // A right code resets the counter when the request goes on past
+            // the code (bootstrap open, first factor usable), also when it is
+            // then refused with 409; any other answer counts as a failure.
             crate::auth::totp_guard::settle(
                 ctx,
                 Some(state),

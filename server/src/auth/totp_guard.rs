@@ -75,8 +75,8 @@ pub async fn reserve(ctx: &AuthCtx<'_>, user: Uuid, generation: i64) -> AuthResu
 /// Returns `(valid, the reserved try)`; settle it with [`settle`]. The
 /// list of used codes is only written after the code matched; if writing it
 /// or reading the account's code setup fails, the answer is that error
-/// (503), the try is given back (see [`AccountLimiter::give_back`]) and the
-/// counter is not reset.
+/// (503 for the store, 500 for an unreadable code setup), the try is given
+/// back (see [`AccountLimiter::give_back`]) and the counter is not reset.
 pub async fn check_reserved(
     ctx: &AuthCtx<'_>,
     user: Uuid,
