@@ -402,3 +402,90 @@ async fn a_reset_without_the_store_changes_nothing(pool: PgPool) {
             .unwrap();
     assert_eq!(events, 0);
 }
+
+/// Run `args` on a command-line context with the given Valkey client.
+async fn cli_on(
+    app: &TestApp,
+    redis: fred::clients::Client,
+    args: &[&str],
+) -> (anyhow::Result<()>, Vec<String>) {
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+    let cmd = Command::parse(&owned).unwrap();
+    let ctx = CliCtx {
+        db: app.pool.clone(),
+        redis,
+        config: (*app.config).clone(),
+    };
+    let mut out = Out::default();
+    let result = run(&ctx, cmd, &mut out).await;
+    (result, out.0)
+}
+
+/// `(count, next, epoch)` of a counter.
+async fn counter_of(
+    app: &TestApp,
+    key: &vc_server::ratelimit::account::CounterKey,
+) -> (Option<i64>, Option<i64>, Option<i64>) {
+    use fred::interfaces::HashesInterface;
+    app.state
+        .redis
+        .hmget(key.redis_key(), vec!["count", "next", "epoch"])
+        .await
+        .unwrap()
+}
+
+async fn delay_counter(app: &TestApp, key: &vc_server::ratelimit::account::CounterKey) -> i64 {
+    use fred::interfaces::{HashesInterface, KeysInterface};
+    let next = chrono::Utc::now().timestamp() + 3600;
+    let _: () = app.state.redis.del(key.redis_key()).await.unwrap();
+    let _: () = app
+        .state
+        .redis
+        .hset(key.redis_key(), [("count", 7), ("next", next)])
+        .await
+        .unwrap();
+    next
+}
+
+async fn event_count(pool: &PgPool, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM security_events WHERE subject_id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn states_of(pool: &PgPool, user: Uuid) -> (String, String) {
+    sqlx::query_as("SELECT password_state, totp_state FROM users WHERE id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// A throttle reset that cannot read what there is to clear stops before
+/// it changes anything and says so: the factors, the counters and the
+/// events stay as they were.
+#[sqlx::test]
+async fn a_throttle_reset_that_cannot_read_the_counters_changes_nothing(pool: PgPool) {
+    use vc_server::ratelimit::account::CounterKey;
+
+    use super::helpers::login::restricted_valkey;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = create_test_user(&pool).await;
+    let key = CounterKey::password(&name);
+    let next = delay_counter(&app, &key).await;
+    let (redis, _acl) = restricted_valkey(&app.config, &["-hmget"]).await;
+    let (result, out) = cli_on(&app, redis, &["throttle", "reset", &name]).await;
+    let err = result.expect_err("a reset that cannot read the counters must fail");
+    assert_eq!(
+        err.to_string(),
+        format!("The sign-in counter store did not answer, so nothing was changed for {name}.")
+    );
+    assert!(out.is_empty(), "{out:?}");
+    let (pw, totp) = states_of(&pool, user).await;
+    assert_eq!((pw.as_str(), totp.as_str()), ("active", "active"));
+    assert_eq!(counter_of(&app, &key).await, (Some(7), Some(next), None));
+    assert!(audit_actions(&pool, user).await.is_empty());
+    assert_eq!(event_count(&pool, user).await, 0);
+}
