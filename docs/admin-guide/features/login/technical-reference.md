@@ -808,9 +808,10 @@ never rests on one failed request:
   probe's "no key device" takes the notes back too, also when the phone keeps the key. The
   device sign-in and the removal take the notes back whenever the server answered itself (a
   challenge of the key's server that passed its checks, also when the prompt is then cancelled; an
-  accepted sign-in; or a refusal with the server's own code), and the words stay exactly while the
-  notes count: what the phone decides by itself before such an answer (no connection, its own time
-  limit, another server, a lost install id, a challenge it refused) leaves them.
+  accepted sign-in; or a refusal with the server's own code), and the words go once the notes no
+  longer count, at the end of the sign-in or the removal: what the phone decides by itself before
+  such an answer (no connection, its own time limit, another server, a lost install id, a challenge
+  it refused) leaves them.
 
 The signed claim and the final device-key sign-in are not interrupted by a link, Back or Cancel. The
 claim's answer counts as not known after 30 s; the screen leaves the final sign-in after 180 s
@@ -857,9 +858,10 @@ for it). The drop runs on the push registrar's own scope: the caller's result do
 and it waits for a registration pass that is running. When it runs it does nothing while a session
 is current: a sign-in of the same account that completes before the drop has run, or a renewal with
 the key that finds the key removed, keeps the kept registration, and that account can then be
-without notifications on this phone until the app registers again (an app start, a sign-in or an
-opening of the settings does that once the kept registration is a day old). The drop matches a kept
-registration by the account's id alone, not by the server's address.
+without notifications on this phone until the app registers again (the next registration pass after
+the kept registration is a day old does that; one runs at every sign-in and when the app's process
+starts). A drop that has not run when the app's process ends is lost, with the same effect. The drop
+matches a kept registration by the account's id alone, not by the server's address.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
@@ -880,9 +882,9 @@ is still a key, with the same text as above; the security settings show their ge
 since that text names the other screen's button. A record that changed meanwhile is not removed or
 forgotten. The removal's answer is then settled on the noted record. When the server confirmed the
 removal of this very record but the phone cannot save that, the app signs out the plain way (the key
-record and the kept push registration stay; the server has ended the session with the removal),
-which takes it from the security settings to "Confirm it's you". Once the phone can save again,
-"Confirm it's you" clears both and says the phone is no longer a key.
+record and the kept push registration stay), which takes it from the security settings to "Confirm
+it's you". Once the phone can save again, the next opening or use of "Confirm it's you" clears both
+and says the phone is no longer a key.
 
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
