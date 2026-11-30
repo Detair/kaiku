@@ -375,16 +375,18 @@ This also holds for an admin on **their own** account: "Remove device now" and t
 on the admin's own account from a phone or passkey added less than the delay ago, are refused like the
 owner's own routes. On other members' accounts admin actions are not held back.
 
-What to tell a member who replaces a phone: remove the old phone **on the old phone** with **Sign out
-and remove this phone**, which works at once. From the new phone, removing the old one works after the
-delay. When the old phone is lost, remove it from another device that is older, ask an admin
-(**Remove device now**) or use `kaiku-admin devices remove`; these are not held back. A phone that is
-set up again on the same install (new key) counts as new. A phone that an admin sets up for an existing
-account counts from the start of its request, so it is settled when it becomes active as long as
+What to tell a member who replaces a phone: remove the old phone **on the old phone** with
+**Sign out and remove this phone**, which works at once. From the new phone, removing the old one is
+no longer held back once the delay has passed since the new phone was added; the delay as it is set
+at that moment counts, so raising it makes the wait longer. When the old phone is lost, remove it
+from another device that is older, ask an admin (**Remove device now**) or use
+`kaiku-admin devices remove`; these are not held back. A phone that is set up again on the same
+install (new key) counts as new. A phone that an admin sets up for an existing account counts from
+the start of its request, so it is settled when it becomes active as long as
 `ACCOUNT_REQUEST_DELAY_HOURS` was not raised while the request waited (the request keeps the time it
-got at its start; the rule uses the setting as it is now). A phone added
-through a request the member started themself can be set up only once the request is ready, so it counts
-as new for one delay from then, as long as an older phone or passkey that was not named lost remains.
+got at its start; the rule uses the setting as it is now). A phone added through a request the
+member started themself can be set up only once the request is ready, so it counts as new for one
+delay from then, as long as an older phone or passkey that was not named lost remains.
 
 **Order for a stolen phone:** remove it **first**, then start the recovery. A thief who knows the
 screen lock holds a full key and could cancel the recovery. Removing a request's only recorded
