@@ -516,8 +516,9 @@ use is notified to the account, its recovery contact and all admins.
 
 When the 100th failed password finds the password already blocked or marked unsafe, or when a
 block of the password is lifted by a QR sign-in, an administrator or a completed request, later
-failed passwords do not block it again until a right password signs in with a next step or
-`kaiku-admin` resets the counter; until then each try waits one hour.
+failed passwords do not block it again until a right password signs in with a next step,
+`kaiku-admin` resets the counter, or 24 hours pass without a counted password try (the counter
+then starts afresh); until then each try waits one hour.
 
 A try is counted **before** it is checked: the counter is raised in the same atomic step that
 looks at the delay. So tries sent in parallel, from one address or from many, never share a count:
@@ -541,9 +542,9 @@ When a try resets its counter:
   is refused with 409 because a request is already open or no canceller is left.
 
 The effects of the 20th and the 100th failure (the notice, the block) apply only while the counter
-is still in the epoch that failure was counted in. If a right password with a next step or
-`kaiku-admin` resets the counter before those effects have read it under the account lock, they
-do not apply. A passkey, phone or QR sign-in does not reset the password counter.
+is still in the epoch that failure was counted in. If a success (a right password with a next
+step, or a right code) or `kaiku-admin` resets the counter before those effects have read it under
+the account lock, they do not apply. A passkey, phone or QR sign-in does not reset the password counter.
 
 If the server cannot complete a check, it answers with a server error: 503 when Valkey is
 unavailable, 500 for a database or other internal error. A try whose check could not run because
@@ -551,8 +552,10 @@ the user lookup, the stored secret or the record of used codes failed is given b
 nothing else has touched the counter since); a wait time that try started stays unless the count
 falls below five. Not every failed check is given back: a database error after the password was
 checked, or a stored password hash that cannot be read, leaves the try counted. A try whose check
-failed with a server error does not reset the counter. A right password or code resets it before
-the sign-in or request is stored, so a server error after that point can follow a reset. If Valkey
+failed with a server error does not reset the counter. A right password, or a right code on an
+account request or an action that needs a fresh code, resets it before the sign-in or request is
+stored, so a server error after that point can follow a reset; a right code on the sign-in step
+resets it only after the sign-in is stored. If Valkey
 fails exactly when a success resets its counter, the success still stands and the server logs a
 warning with the account id. The reset may or may not have taken effect; where it has not, the try
 stays counted until the next success or until `kaiku-admin throttle reset` clears it. The per-IP

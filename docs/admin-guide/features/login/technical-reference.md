@@ -875,11 +875,13 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
 - **Known property.** On the TOTP sign-in step and on the account-request routes, store calls run
   inside the transaction under the account lock: those of the bootstrap code and of both recovery
   factors, and the redemption of a one-time sign-on on the recovery request. (The bootstrap request
-  redeems its one-time sign-on and reserves its password before its transaction.)
+  checks the code's delay, redeems its one-time sign-on and reserves its password before its
+  transaction.)
   If Valkey hangs, each such call can hold its database connection for up to the Valkey command
   timeout (`VALKEY_COMMAND_TIMEOUT_MS`, 3 s by default), and one request can make several of them
-  under the lock (the reservation, the record of used codes, the reset); a reservation that times
-  out answers 503, a success reset that times out is logged and the answer stands.
+  under the lock (the reservation, the record of used codes, a give-back, and on the account
+  requests the reset); a reservation that times out answers 503, a success reset that times out
+  is logged and the answer stands.
 - From the 5th consecutive failure the next try waits `30 s · 2^(n−5)`, at most 3600 s (from the
   12th failure on); 429 `TOO_MANY_ATTEMPTS` + `Retry-After`.
 - Every 20th failure records `guessing` (coalesced).
@@ -897,11 +899,13 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
 - Counters expire after 24 h without failures. Valkey down → 503.
 - The CLI resets (`throttle reset`, `factor reset`) call `reset_epoch` on their counters inside
   their transaction, under the account lock and before the commit, so effects of an earlier
-  failure that wait for that lock see the new epoch and do not apply. If Valkey does not answer,
-  the command stops before its commit and says so; a counter it had already reset stays reset,
-  and the message says so. If the database commit fails after the counter reset, the counter stays
-  reset and nothing else is changed; the message says so, and running the command again completes
-  it. `throttle reset` makes up to four calls to Valkey while it holds the account lock (it reads
+  failure that wait for that lock see the new epoch and do not apply. If Valkey does not answer a
+  read, the command stops before it changes anything. If Valkey does not answer a reset, the
+  command stops before its commit and says so; a counter it had already reset stays reset, and a
+  reset whose answer did not arrive may still have taken effect. If the database does not confirm
+  the commit after the counter reset, the counter stays reset. In each case the message says so,
+  and running the command again completes the change; the account gets no notice for a wait time
+  that the failed run had already cleared. `throttle reset` makes up to four calls to Valkey while it holds the account lock (it reads
   both counters, then resets both), `factor reset` one; a Valkey that hangs holds that lock for up
   to the command timeout per call. A failed command exits with 1.
 
