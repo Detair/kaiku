@@ -52,6 +52,97 @@ pub async fn failing_valkey(config: &Config) -> fred::clients::Client {
     redis
 }
 
+/// Run one `ACL` subcommand on the test Valkey as the default user.
+async fn valkey_acl(redis_url: &str, args: Vec<String>) -> Result<(), fred::error::Error> {
+    use fred::prelude::ClientLike;
+    let admin = vc_server::db::create_redis_client(redis_url)
+        .await
+        .expect("Valkey");
+    let result: Result<(), _> = admin
+        .custom(
+            fred::types::CustomCommand::new_static("ACL", None, false),
+            args,
+        )
+        .await;
+    let _ = admin.quit().await;
+    result
+}
+
+/// Removes its Valkey ACL user when dropped, also when the test panics
+/// (best effort, on a thread with its own runtime: `Drop` cannot await).
+pub struct AclUser {
+    redis_url: String,
+    user: String,
+}
+
+impl Drop for AclUser {
+    fn drop(&mut self) {
+        let redis_url = self.redis_url.clone();
+        let user = self.user.clone();
+        let _ = std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                if let Err(e) = valkey_acl(&redis_url, vec!["DELUSER".into(), user]).await {
+                    eprintln!("ACL DELUSER failed (ignored): {e}");
+                }
+            });
+        })
+        .join();
+    }
+}
+
+/// A Valkey client on the test's Valkey that answers like the store but
+/// refuses what `rules` take away: an ACL user unique to this call, with
+/// all commands except the dangerous ones, then `rules` (for example
+/// `-getdel`, or `resetkeys` and key patterns). Keep the returned guard
+/// alive for the test; it deletes the user afterwards.
+pub async fn restricted_valkey(
+    config: &Config,
+    rules: &[&str],
+) -> (fred::clients::Client, AclUser) {
+    use fred::prelude::{ClientLike, Config as ValkeyConfig};
+    let user = format!("kaiku-test-restricted-{}", Uuid::new_v4().simple());
+    let password = Uuid::new_v4().simple().to_string();
+    let guard = AclUser {
+        redis_url: config.redis_url.clone(),
+        user: user.clone(),
+    };
+    let pass = format!(">{password}");
+    let mut args = vec![
+        "SETUSER",
+        user.as_str(),
+        "reset",
+        "on",
+        pass.as_str(),
+        "~*",
+        "&*",
+        "+@all",
+        "-@dangerous",
+    ];
+    args.extend_from_slice(rules);
+    valkey_acl(
+        &config.redis_url,
+        args.into_iter().map(String::from).collect(),
+    )
+    .await
+    .expect("ACL SETUSER");
+    let mut valkey_config = ValkeyConfig::from_url(&config.redis_url).expect("Valkey URL");
+    valkey_config.username = Some(user);
+    valkey_config.password = Some(password);
+    let redis = fred::clients::Client::new(valkey_config, None, None, None);
+    redis.connect();
+    redis
+        .wait_for_connect()
+        .await
+        .expect("connect Valkey as the restricted ACL user");
+    (redis, guard)
+}
+
 /// An `AppState` on `pool` with the given Valkey client (no S3, no limiter).
 pub fn state_with_redis(
     pool: PgPool,
