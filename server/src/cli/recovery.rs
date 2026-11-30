@@ -144,8 +144,9 @@ pub async fn throttle_reset(
 /// The factors whose per-account counter holds failures or a delay (a
 /// counter a success cleared is none, Fable r4 c).
 /// The TOTP generation comes from the caller's transaction: no second pool
-/// connection while it holds the account lock (Flash r5). If the store
-/// does not answer, the command fails before it changes anything.
+/// connection while it holds the account lock (Flash r5).
+/// If the store does not answer, the command fails before it changes
+/// anything.
 async fn counters_present(
     ctx: &CliCtx,
     username: &str,
