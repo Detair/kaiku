@@ -2258,7 +2258,10 @@ async fn report_answer_leaves_out_a_session_another_request_ended(pool: PgPool) 
     );
     assert_eq!(s, 200, "{r}");
     assert_eq!(ended(&pool, other).await, (false, Some("logout".into())));
-    let mut want = vec![sid_of(&reported).to_string(), sid_of(&bystander).to_string()];
+    let mut want = vec![
+        sid_of(&reported).to_string(),
+        sid_of(&bystander).to_string(),
+    ];
     want.sort();
     assert_eq!(
         id_set(&r["ended_session_ids"]),
