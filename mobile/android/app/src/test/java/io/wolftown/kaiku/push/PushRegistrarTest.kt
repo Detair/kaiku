@@ -696,7 +696,7 @@ class PushRegistrarTest {
     fun `a removed key phone drops what it keeps of its registration, without a request`() = runTest {
         val registrar = signedOutWithRegistration()
 
-        assertTrue(registrar.dropAfterRemoval(USER))
+        registrar.dropAfterRemoval(USER)
         runCurrent()
 
         assertNull(store.record)
@@ -723,12 +723,75 @@ class PushRegistrarTest {
         coVerify(exactly = 2) { api.register(fcmRegistration("fcm-token-1")) }
     }
 
+    /**
+     * A registration pass that started while signed in still holds the registrar when the phone,
+     * signed out by then, learns that its key is gone: the drop waits for the pass to let go instead
+     * of giving up, so the kept registration goes and a later sign-in of the account registers.
+     */
+    @Test
+    fun `a drop asked while a pass runs waits for it and then drops`() = runTest {
+        val registrar = newRegistrar()
+        registrar.refresh()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { api.getConfig() } coAnswers { gate.await(); throw java.io.IOException("slow") }
+        backgroundScope.launch { registrar.refresh() }
+        runCurrent()
+        userId = null
+
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        gate.complete(Unit)
+        runCurrent()
+
+        assertNull(store.record)
+        coEvery { api.getConfig() } returns fcmConfig
+        userId = USER
+        assertEquals(RefreshOutcome.REGISTERED, registrar.refresh())
+    }
+
+    /** A sign-in of the same account that completes before the pass lets go: the registration is that session's, nothing is dropped. */
+    @Test
+    fun `a sign-in completing before the drop runs keeps the registration`() = runTest {
+        val registrar = newRegistrar()
+        registrar.refresh()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { api.getConfig() } coAnswers { gate.await(); throw java.io.IOException("slow") }
+        backgroundScope.launch { registrar.refresh() }
+        runCurrent()
+        userId = null
+
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        userId = USER
+        gate.complete(Unit)
+        runCurrent()
+
+        assertNotNull(store.record)
+        assertEquals(0, fcm.unregisters)
+    }
+
+    /** A drop that fails on the phone's own storage is logged on the registrar's scope; it reaches neither the caller nor the app. */
+    @Test
+    fun `a failing drop is caught on the registrar's scope`() = runTest {
+        userId = null
+        val broken = object : PushRegistrationStore {
+            override fun load(): PushRegistrationRecord? = throw IllegalStateException("unreadable")
+            override fun save(record: PushRegistrationRecord) = Unit
+            override fun clear() = Unit
+        }
+        val registrar = PushRegistrar(
+            pushApi = api, authState = AuthState(backgroundScope), tokenStorage = tokenStorage, deviceIdStore = deviceIdStore,
+            platform = platform, transports = setOf(fcm, up), store = broken, scheduler = scheduler, scope = backgroundScope,
+        )
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        runCurrent()
+        assertEquals(0, fcm.unregisters)
+    }
+
     @Test
     fun `while a session is current nothing of its registration is dropped`() = runTest {
         val registrar = newRegistrar()
         registrar.refresh()
 
-        assertEquals(false, registrar.dropAfterRemoval(USER))
+        registrar.dropAfterRemoval(USER)
         runCurrent()
 
         assertNotNull(store.record)
@@ -741,7 +804,7 @@ class PushRegistrarTest {
     fun `the registration of another account is not dropped`() = runTest {
         val registrar = signedOutWithRegistration()
 
-        assertEquals(false, registrar.dropAfterRemoval("99999999-9999-4999-8999-999999999999"))
+        registrar.dropAfterRemoval("99999999-9999-4999-8999-999999999999")
         runCurrent()
 
         assertNotNull(store.record)
@@ -751,7 +814,9 @@ class PushRegistrarTest {
     @Test
     fun `without a kept registration there is nothing to drop`() = runTest {
         userId = null
-        assertEquals(false, newRegistrar().dropAfterRemoval(USER))
+        newRegistrar().dropAfterRemoval(USER)
+        runCurrent()
+        assertNull(store.record)
         assertEquals(0, fcm.unregisters)
         assertEquals(0, scheduler.cancelled)
     }

@@ -4,6 +4,7 @@ import io.wolftown.kaiku.data.keydevice.KeyAnswers
 import io.wolftown.kaiku.testutil.forget
 import io.wolftown.kaiku.approval.keyId
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import io.wolftown.kaiku.testutil.saveClaimed
 import io.wolftown.kaiku.testutil.markActive
 import androidx.fragment.app.FragmentActivity
@@ -63,7 +64,11 @@ class DeviceSignInTest {
 
     private lateinit var authState: AuthState
 
-    private fun TestScope.setUp(uv: UvResult? = null, loggedIn: Boolean = false): Pair<DeviceSignIn, KeyDeviceRepository> {
+    private fun TestScope.setUp(
+        uv: UvResult? = null,
+        loggedIn: Boolean = false,
+        removedPush: RemovedPhonePush = RemovedPhonePush { pushDrops += it },
+    ): Pair<DeviceSignIn, KeyDeviceRepository> {
         authState = AuthState(backgroundScope)
         val repo = KeyDeviceRepository(store, keyStore, authState, backgroundScope)
         repo.saveClaimed(
@@ -97,7 +102,7 @@ class DeviceSignInTest {
         val signer = DeviceSigner(keyStore, v, checks, invalidation::handle)
         return DeviceSignIn(
             api, signer, repo, { appInstallId }, authRepository, KeyAnswers(repo),
-            io.wolftown.kaiku.data.keydevice.ServerSilence(repo, io.wolftown.kaiku.testutil.FakeBootClock()), { pushDrops += it },
+            io.wolftown.kaiku.data.keydevice.ServerSilence(repo, io.wolftown.kaiku.testutil.FakeBootClock()), removedPush,
         ) to repo
     }
 
@@ -173,6 +178,48 @@ class DeviceSignInTest {
         api.failWith = apiError(403, "KEY_DEVICE_REVOKED")
         assertEquals(DeviceSignInResult.Revoked, signIn.signIn(activity))
         assertEquals(listOf(SigFixtures.USER_ID), pushDrops)
+    }
+
+    /**
+     * The push registrar is busy (a registration pass still runs) when the server says the key is
+     * gone: the sign-in's result does not wait for the drop of the kept registration, also under a
+     * short deadline.
+     */
+    @Test fun `a busy push registrar does not hold up the result of a revoked key`() = runTest {
+        var pushUser: String? = SigFixtures.USER_ID
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pushApi: io.wolftown.kaiku.data.api.PushApi = mockk(relaxed = true) {
+            coEvery { getConfig() } coAnswers { gate.await(); throw java.io.IOException("slow") }
+        }
+        val pushTokens: io.wolftown.kaiku.data.local.TokenStorage = mockk(relaxed = true) {
+            io.mockk.every { getUserId() } answers { pushUser }
+            io.mockk.every { getAccessToken() } returns "access"
+            io.mockk.every { getRefreshToken() } returns "refresh"
+            io.mockk.every { getServerUrl() } returns SigFixtures.ORIGIN
+        }
+        val platform: io.wolftown.kaiku.push.PushPlatform = mockk(relaxed = true) {
+            io.mockk.every { notificationsAllowed() } returns true
+        }
+        val store = object : io.wolftown.kaiku.push.PushRegistrationStore {
+            override fun load(): io.wolftown.kaiku.push.PushRegistrationRecord? = null
+            override fun save(record: io.wolftown.kaiku.push.PushRegistrationRecord) = Unit
+            override fun clear() = Unit
+        }
+        val scheduler = object : io.wolftown.kaiku.push.PushRegistrationScheduler {
+            override fun schedule() = Unit
+            override fun cancel() = Unit
+        }
+        val registrar = io.wolftown.kaiku.push.PushRegistrar(
+            pushApi, AuthState(backgroundScope), pushTokens, mockk(relaxed = true), platform, emptySet(), store, scheduler, backgroundScope,
+        )
+        // A pass started while signed in holds the registrar; then the session ended.
+        backgroundScope.launch { registrar.refresh() }
+        testScheduler.runCurrent()
+        pushUser = null
+        val (signIn, _) = setUp(removedPush = io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar))
+        api.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        assertEquals(DeviceSignInResult.Revoked, kotlinx.coroutines.withTimeoutOrNull(500) { signIn.signIn(activity) })
+        gate.complete(Unit)
     }
 
     /** A "gone" the phone does not act on, and every other failure, leave the registration alone. */
