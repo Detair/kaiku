@@ -114,6 +114,18 @@ impl RevokeReason {
         }
     }
 
+    /// Whether the revoking path tells the removed phone last
+    /// ([`after_revoke`]: deliver the notice, then delete the install's push
+    /// subscriptions). Only for these reasons; for every other one the
+    /// subscriptions go in the revoking transaction.
+    #[must_use]
+    pub const fn sends_last_notice(self) -> bool {
+        matches!(
+            self,
+            Self::Owner | Self::Admin | Self::Cli | Self::KeyInvalidated
+        )
+    }
+
     /// `authenticator_removed.details.by` (C28).
     const fn removed_by(self) -> &'static str {
         match self {
@@ -358,6 +370,12 @@ async fn finish_revoke_tx(
     let a = AuthenticatorRef::key_device(row.id);
     let outcome =
         crate::approvals::cascade::on_authenticator_revoked(conn, ctx, row.user_id, a).await?;
+    if !reason.sends_last_notice() {
+        // Revoked for cause: the install's push subscriptions go with it, in
+        // this transaction. Otherwise `after_revoke` deletes them once the
+        // removed phone got its last notice.
+        crate::push::delete_device_subscriptions_tx(conn, row.user_id, row.device_id).await?;
+    }
     // `ended_sessions`: the device's own sessions and those it confirmed.
     let ended = outcome.ended_sessions.len();
     let (event_type, mut details) = if reason == RevokeReason::KeyInvalidated {
