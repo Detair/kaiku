@@ -92,7 +92,15 @@ class DeviceSignIn @Inject constructor(
         val logger: Logger = Logger.getLogger("DeviceSignIn")
     }
 
-    suspend fun signIn(activity: FragmentActivity, purpose: SignInPurpose = SignInPurpose.SIGN_IN): DeviceSignInResult {
+    /**
+     * [onInstalled]: told the session this sign-in installed, right when it is installed (before the
+     * record notes the sign-in), so a caller can tell it from a session that came in another way.
+     */
+    suspend fun signIn(
+        activity: FragmentActivity,
+        purpose: SignInPurpose = SignInPurpose.SIGN_IN,
+        onInstalled: ((AuthSession.LoggedIn) -> Unit)? = null,
+    ): DeviceSignInResult {
         val rec = keyDevices.record.value?.takeIf { it.phase == KeyDevicePhase.ACTIVE }
             ?: return DeviceSignInResult.Failed("NO_KEY_DEVICE")
         val local = rec.device
@@ -134,7 +142,10 @@ class DeviceSignIn @Inject constructor(
                     val user = authRepository.installDeviceSession(
                         auth, local.userId, start,
                         stillThisKey = { keyDevices.record.value sameAsRecord rec },
-                        installedAs = { installed = it },
+                        installedAs = {
+                            installed = it
+                            onInstalled?.invoke(it)
+                        },
                     )
                         .getOrElse {
                             logger.warning("Device session not installed: ${it.javaClass.simpleName}")

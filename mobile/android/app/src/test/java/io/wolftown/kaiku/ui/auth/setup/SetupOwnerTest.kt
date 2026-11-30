@@ -108,7 +108,7 @@ class SetupOwnerTest {
         val f = KeyDeviceFixture(backgroundScope, active = false)
         f.keyStore.delete()
         f.authState.setLoggedOut()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         env.hasRecord = { f.repo.record.value != null }
         return owner(f) to f
     }
@@ -287,7 +287,7 @@ class SetupOwnerTest {
         val waiting = SetupPendingViewModel(owner)
         assertEquals(SetupUi.SigningIn, waiting.ui.value)
         // The final sign-in fails for good: the waiting screen says why and holds nothing any more.
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Banned
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Banned
         waiting.signIn(activity)
         assertTrue(waiting.ui.value is SetupUi.Ended)
         assertFalse(owner.held())
@@ -1038,7 +1038,7 @@ class SetupOwnerTest {
         enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
         var revoked = false
         val (owner, _) = phone()
-        coEvery { deviceSignIn.signIn(any(), any()) } coAnswers {
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers {
             try {
                 awaitCancellation()
             } finally {
@@ -1231,9 +1231,11 @@ class SetupOwnerTest {
         env.pinned = SigFixtures.ORIGIN
         enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
         val (owner, f) = phone()
-        coEvery { deviceSignIn.signIn(any(), any()) } coAnswers {
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers {
             delay(SetupOwner.SIGN_IN_TIMEOUT_MS - 1)
             f.authState.setLoggedIn(FakeEnrollmentApi.SUBJECT_ID)
+            // As the real sign-in does: it reports the session it installed.
+            thirdArg<(io.wolftown.kaiku.data.local.AuthSession.LoggedIn) -> Unit>()(f.authState.session.value as io.wolftown.kaiku.data.local.AuthSession.LoggedIn)
             awaitCancellation()
         }
         val v = SetupFlowViewModel(owner)
@@ -1246,13 +1248,38 @@ class SetupOwnerTest {
         assertEquals(SetupUi.Done, v.ui.value)
     }
 
+    /**
+     * The setup's own sign-in never got through, but a session of the same account came in another
+     * way while its prompt was open (an older sign-in confirmed meanwhile): that is no sign-in of
+     * this setup, and the step ends as timed out, to be tried again.
+     */
+    @Test fun `a session that came in another way does not finish the setup's last step`() = runTest {
+        env.pinned = SigFixtures.ORIGIN
+        enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
+        val (owner, f) = phone()
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers {
+            delay(SetupOwner.SIGN_IN_TIMEOUT_MS - 1)
+            f.authState.setLoggedIn(FakeEnrollmentApi.SUBJECT_ID)
+            awaitCancellation()
+        }
+        val v = SetupFlowViewModel(owner)
+        v.start(entry)
+        v.confirmSubject(activity)
+        runCurrent()
+        v.signIn(activity)
+        advanceTimeBy(SetupOwner.SIGN_IN_TIMEOUT_MS + 1)
+        runCurrent()
+        assertTrue(f.authState.session.value is io.wolftown.kaiku.data.local.AuthSession.LoggedIn)
+        assertEquals(SetupUi.SignInTimedOut, v.ui.value)
+    }
+
     // ── Where a phone with an unfinished setup belongs ───────────────────────────────────────
 
     /** A phone whose stored setup in [phase] was made by an earlier run of the app (cold start: nothing opened yet). */
     private fun TestScope.storedSetup(phase: KeyDevicePhase): Pair<SetupOwner, KeyDeviceFixture> {
         val f = KeyDeviceFixture(backgroundScope, active = false)
         f.authState.setLoggedOut()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         f.repo.seed(
             io.wolftown.kaiku.data.keydevice.StoredKeyDevice(
                 LocalKeyDevice(null, SigFixtures.USER_ID, SigFixtures.ORIGIN, UvClass.PER_USE, "e1", if (phase == KeyDevicePhase.CLAIMED) "secret" else null),
@@ -1694,7 +1721,7 @@ class SetupOwnerTest {
     @Test fun `a 'done' whose key device was removed ends at once as a removed key`() = runTest {
         env.pinned = SigFixtures.ORIGIN
         val (owner, _) = phone()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Revoked
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Revoked
         val v = SetupFlowViewModel(owner)
         v.start(entry)
         enroll.statuses += ClaimStatus(EnrollmentState.DONE, "revoked")
@@ -1820,7 +1847,7 @@ class SetupOwnerTest {
         val (owner, f) = phone()
         f.authState.setLoggedIn(FakeEnrollmentApi.SUBJECT_ID)
         env.signedInUser = FakeEnrollmentApi.SUBJECT_ID
-        coEvery { deviceSignIn.signIn(any(), any()) } coAnswers { awaitCancellation() }
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers { awaitCancellation() }
         val v = SetupFlowViewModel(owner)
         v.start(entry)
         v.confirmSubject(activity)
@@ -1878,7 +1905,7 @@ class SetupOwnerTest {
                 provisionalFrom = KeyDevicePhase.CLAIMED,
             ),
         )
-        coEvery { deviceSignIn.signIn(any(), any()) } coAnswers {
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers {
             delay(SetupOwner.SIGN_IN_TIMEOUT_MS - 1)
             f.authState.setLoggedIn(SigFixtures.USER_ID)
             awaitCancellation()

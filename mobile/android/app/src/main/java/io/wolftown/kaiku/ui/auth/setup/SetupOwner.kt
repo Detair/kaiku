@@ -37,6 +37,7 @@ import io.wolftown.kaiku.data.keydevice.ServerKeyState
 import io.wolftown.kaiku.data.keydevice.SetupDiscard
 import io.wolftown.kaiku.data.keydevice.StoredKeyDevice
 import io.wolftown.kaiku.data.keydevice.Verdict
+import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.keydevice.isNoAnswer
 import io.wolftown.kaiku.data.keydevice.setupOwnsEntry
 import io.wolftown.kaiku.di.SetupCoroutineScope
@@ -1456,11 +1457,11 @@ class SetupOwner internal constructor(
         if ((now != SetupUi.SigningIn && now != SetupUi.SignInPaused && now != SetupUi.SignInTimedOut) || signingIn) return
         signingIn = true
         _ui.value = SetupUi.SigningIn
-        // A session that runs already (the same account, signed in another way) is no proof of
-        // this sign-in: only a session installed from now on is.
-        val before = env.sessionGeneration()
+        // A session that came in another way (the same account, signed in another way, before or
+        // during this step) is no proof of this sign-in: only the session it installed itself is.
+        val mine = java.util.concurrent.atomic.AtomicReference<AuthSession.LoggedIn?>(null)
         // Its own fresh challenge, so a second screen-lock prompt; its text says why.
-        val work = scope.async { deviceSignIn.signIn(activity, SignInPurpose.AFTER_SETUP) }
+        val work = scope.async { deviceSignIn.signIn(activity, SignInPurpose.AFTER_SETUP) { mine.set(it) } }
         signInJob = scope.launch {
             val r = try {
                 withTimeoutOrNull(SIGN_IN_TIMEOUT_MS) { work.await() }
@@ -1468,18 +1469,16 @@ class SetupOwner internal constructor(
                 signingIn = false
                 work.cancel()
             }
-            // A sign-in that got through just as the limit hit is a sign-in: a session was
-            // installed meanwhile, and the key is a key device by its own signature.
-            _ui.value = if (r == null && installedSince(before)) SetupUi.Done else finalSignInUi(r)
+            // A sign-in that got through just as the limit hit is a sign-in: the session it
+            // installed is the app's, and the key is a key device by its own signature.
+            _ui.value = if (r == null && installedBy(mine.get())) SetupUi.Done else finalSignInUi(r)
         }
     }
 
-    /** A session was installed since [before], and the stored key is a key device by its own accepted signature. */
-    private fun installedSince(before: Long?): Boolean {
-        val now = env.sessionGeneration()
-        return now != null && now != before && keyDevices.current() is KeyDeviceState.Active &&
+    /** The app's session is [mine] (the one this setup's own sign-in installed), and the stored key is a key device by its own accepted signature. */
+    private fun installedBy(mine: AuthSession.LoggedIn?): Boolean =
+        mine != null && env.sessionGeneration() == mine.sessionId && keyDevices.current() is KeyDeviceState.Active &&
             keyDevices.record.value?.provisionalFrom == null
-    }
 
     /**
      * "Cancel" (or Back): before the claim nothing was sent that binds anything and the new key

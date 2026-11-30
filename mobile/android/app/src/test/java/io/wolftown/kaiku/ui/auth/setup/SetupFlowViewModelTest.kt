@@ -109,7 +109,7 @@ class SetupFlowViewModelTest {
         val f = KeyDeviceFixture(backgroundScope, active = false)
         f.keyStore.delete()
         f.authState.setLoggedOut()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         val v = SetupFlowViewModel(owner(f))
         return v to f
     }
@@ -212,7 +212,7 @@ class SetupFlowViewModelTest {
         runCurrent()
         assertEquals(SetupUi.SigningIn, v.ui.value)
         v.signIn(activity)
-        coVerify { deviceSignIn.signIn(activity, io.wolftown.kaiku.data.auth.SignInPurpose.AFTER_SETUP) }
+        coVerify { deviceSignIn.signIn(activity, io.wolftown.kaiku.data.auth.SignInPurpose.AFTER_SETUP, any()) }
         assertEquals(SetupUi.Done, v.ui.value)
     }
 
@@ -705,7 +705,7 @@ class SetupFlowViewModelTest {
         val f = KeyDeviceFixture(backgroundScope, active = false)
         f.keyStore.delete()
         f.authState.setLoggedOut()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         val one = owner(f)
         val below = SetupFlowViewModel(one)
         val onTop = SetupFlowViewModel(one)
@@ -785,7 +785,7 @@ class SetupFlowViewModelTest {
         env.pinned = null
         env.pinFrom = { f.repo.pinnedOrigin() }
         f.authState.setLoggedOut() // a key without its session: "Confirm it's you"
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         val v = SetupFlowViewModel(owner(f))
         return v to f
     }
@@ -934,7 +934,7 @@ class SetupFlowViewModelTest {
         approval.failWith = apiError(404, "KEY_DEVICE_UNKNOWN")
         val f = KeyDeviceFixture(backgroundScope)
         env.pinFrom = { f.repo.pinnedOrigin() }
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         val v = SetupFlowViewModel(owner(f))
         v.start(entry)
         runCurrent()
@@ -959,13 +959,13 @@ class SetupFlowViewModelTest {
         env.pinned = SigFixtures.ORIGIN
         enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
         val (v, _) = vm()
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Expired
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Expired
         v.start(entry)
         v.confirmSubject(activity)
         runCurrent()
         v.signIn(activity)
         assertEquals(SetupUi.SignInTimedOut, v.ui.value)
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         v.signIn(activity)
         assertEquals(SetupUi.Done, v.ui.value)
     }
@@ -1047,7 +1047,7 @@ class SetupFlowViewModelTest {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>().also { approval.challengeGate = it }
         val f = KeyDeviceFixture(backgroundScope)
         env.pinFrom = { f.repo.pinnedOrigin() }
-        coEvery { deviceSignIn.signIn(any(), any()) } returns DeviceSignInResult.Success
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
         val v = SetupFlowViewModel(owner(f))
         backgroundScope.launch(kotlinx.coroutines.Dispatchers.Main) {
             v.ui.collect { if (it == SetupUi.Ended(R.string.setup_already_key, canRetry = false)) f.authState.setLoggedOut() }
@@ -1131,7 +1131,7 @@ class SetupFlowViewModelTest {
         env.pinned = SigFixtures.ORIGIN
         enroll.statuses += ClaimStatus(EnrollmentState.DONE, "active")
         val (v, _) = vm()
-        coEvery { deviceSignIn.signIn(any(), any()) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } coAnswers { kotlinx.coroutines.awaitCancellation() }
         v.start(entry)
         v.confirmSubject(activity)
         runCurrent()
