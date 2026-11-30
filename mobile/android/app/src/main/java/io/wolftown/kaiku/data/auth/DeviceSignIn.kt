@@ -189,7 +189,7 @@ class DeviceSignIn @Inject constructor(
             // The server's word that this install is a key device was about another key: the
             // record goes back to the unfinished setup it was, and never takes that word again.
             val from = rec.provisionalFrom
-            if (from != null && (settled.verdict == Verdict.KEY_GONE || e.normalizedCode == "SIGNATURE_INVALID")) {
+            if (from != null && (settled.verdict == Verdict.KEY_GONE || refusedSignature(ask, e))) {
                 // Only said once the record really went back (it may have changed meanwhile).
                 val back = keyDevices.update(rec) { it.copy(phase = from, provisionalFrom = null, notThisKey = true) }
                 return if (back.done) DeviceSignInResult.Failed("NOT_THIS_KEY") else DeviceSignInResult.Failed(e.normalizedCode ?: "HTTP_${e.status.value}")
@@ -232,6 +232,14 @@ class DeviceSignIn @Inject constructor(
         UvResult.KeyInvalidated -> DeviceSignInResult.KeyInvalidated
     }
 }
+
+/**
+ * The server refused the signature it was given: only its answer to the signed device-login request,
+ * with the status the contract names for it (400 `SIGNATURE_INVALID`). The same code at any other step
+ * (nothing was signed yet at the challenge) or with any other status is no such refusal.
+ */
+internal fun refusedSignature(ask: Ask, e: ApiException): Boolean =
+    ask == Ask.DEVICE_LOGIN && e.status.value == 400 && e.normalizedCode == "SIGNATURE_INVALID"
 
 /**
  * B.4 renewal (coordinator call 5): at a normal app open within the last 7 days

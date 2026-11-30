@@ -360,6 +360,24 @@ class DeviceSignInTest {
         coVerify(exactly = 0) { authRepository.installDeviceSession(any(), any(), any(), any(), any()) }
     }
 
+    /**
+     * The refusal code before anything was signed (at the challenge), or with another status than
+     * the contract's, is no refusal of a signature: the provisional record stays as it was.
+     */
+    @Test fun `the refusal code at the challenge or with another status keeps a provisional key`() = runTest {
+        val (signIn, repo) = setUp()
+        repo.update(repo.record.value!!) { it.copy(provisionalFrom = KeyDevicePhase.CLAIMING) }
+        val before = repo.record.value
+        api.failWith = apiError(400, "SIGNATURE_INVALID")
+        assertEquals(DeviceSignInResult.Failed("SIGNATURE_INVALID"), signIn.signIn(activity))
+        assertTrue(verifier!!.prompts.isEmpty())
+        assertEquals(before, repo.record.value)
+        api.failWith = null
+        api.deviceLoginFailure = apiError(500, "SIGNATURE_INVALID")
+        assertEquals(DeviceSignInResult.Failed("SIGNATURE_INVALID"), signIn.signIn(activity))
+        assertEquals(before, repo.record.value)
+    }
+
     /** The same refusal for a key device that is one for good changes nothing about the record. */
     @Test fun `a refused signature of a key device for good keeps it as it is`() = runTest {
         val (signIn, repo) = setUp()

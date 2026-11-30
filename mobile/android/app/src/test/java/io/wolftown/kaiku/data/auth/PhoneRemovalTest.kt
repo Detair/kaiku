@@ -565,6 +565,82 @@ class PhoneRemovalTest {
         assertEquals(asked, p.approval.calls.size)
     }
 
+    /** Makes the record of [p] a key device only by the server's word about this install. */
+    private fun provisional(p: Phone) {
+        p.f.store.stored = p.f.store.stored!!.copy(provisionalFrom = KeyDevicePhase.CLAIMED)
+        p.f.repo.reload()
+    }
+
+    /** The server refused this key's signature at the sign-in: that word was about another key, and the record goes back. */
+    @Test fun `a refused signature at the sign-in sends a provisional key back to its setup`() = runTest {
+        val p = Phone(this)
+        provisional(p)
+        p.approval.deviceLoginFailure = apiError(400, "SIGNATURE_INVALID")
+        assertEquals(RemovalResult.Failed("NOT_THIS_KEY"), p.removal.run(activity))
+        val rec = p.f.repo.record.value!!
+        assertEquals(KeyDevicePhase.CLAIMED, rec.phase)
+        assertNull(rec.provisionalFrom)
+        assertTrue(rec.notThisKey)
+        assertTrue(p.f.keyStore.hasKey())
+        assertTrue(p.api.calls.isEmpty())
+    }
+
+    /**
+     * The same code before anything was signed (at the challenge), or with another status than the
+     * contract's: no refusal of a signature. The record stays as it was, and the code is shown as the
+     * failure it is.
+     */
+    @Test fun `the refusal code at the challenge or with another status changes nothing`() = runTest {
+        val atChallenge = Phone(this)
+        provisional(atChallenge)
+        val before = atChallenge.f.repo.record.value
+        atChallenge.approval.failWith = apiError(400, "SIGNATURE_INVALID")
+        assertEquals(RemovalResult.Failed("SIGNATURE_INVALID"), atChallenge.removal.run(activity))
+        assertTrue(atChallenge.f.verifier.prompts.isEmpty())
+        assertEquals(before, atChallenge.f.repo.record.value)
+        val otherStatus = Phone(this)
+        provisional(otherStatus)
+        otherStatus.approval.deviceLoginFailure = apiError(500, "SIGNATURE_INVALID")
+        assertEquals(RemovalResult.Failed("SIGNATURE_INVALID"), otherStatus.removal.run(activity))
+        val rec = otherStatus.f.repo.record.value!!
+        assertEquals(KeyDevicePhase.ACTIVE, rec.phase)
+        assertEquals(KeyDevicePhase.CLAIMED, rec.provisionalFrom)
+        assertFalse(rec.notThisKey)
+    }
+
+    /** After the server accepted this key's sign-in, a refusal code at the confirmation leaves the record a key device. */
+    @Test fun `a refused signature after the accepted sign-in leaves the key a key device`() = runTest {
+        for (where in listOf("stepUp:key_device.remove:$KEY_DEVICE", "answer")) {
+            val p = Phone(this)
+            provisional(p)
+            p.api.failures[where] = apiError(400, "SIGNATURE_INVALID")
+            assertEquals(where, RemovalResult.Failed("SIGNATURE_INVALID"), p.removal.run(activity))
+            val rec = p.f.repo.record.value!!
+            assertEquals(where, KeyDevicePhase.ACTIVE, rec.phase)
+            assertNull(where, rec.provisionalFrom)
+            assertFalse(where, rec.notThisKey)
+            assertTrue(where, p.f.keyStore.hasKey())
+        }
+    }
+
+    /** The record was replaced while the sign-in was under way: the refusal sends nothing back, and the new record stays. */
+    @Test fun `a refused signature for a record replaced meanwhile sends nothing back`() = runTest {
+        val p = Phone(this)
+        provisional(p)
+        p.approval.deviceLoginGate = CompletableDeferred()
+        p.approval.deviceLoginFailure = apiError(400, "SIGNATURE_INVALID")
+        val job = async { p.removal.run(activity) }
+        testScheduler.runCurrent()
+        p.f.repo.forget()
+        p.f.keyStore.generate(ByteArray(32), UvPolicy.choose(30, true, true) as UvDecision.Use)
+        p.f.repo.saveClaimed(LocalKeyDevice(null, SigFixtures.USER_ID, SigFixtures.ORIGIN, UvClass.PER_USE, "e2", "secret"))
+        val replaced = p.f.repo.record.value
+        p.approval.deviceLoginGate!!.complete(Unit)
+        assertEquals(RemovalResult.Failed("NOT_FORGOTTEN"), job.await())
+        assertEquals(replaced, p.f.repo.record.value)
+        assertFalse(p.f.repo.record.value!!.notThisKey)
+    }
+
     /**
      * The server accepted this provisional key's sign-in (so it is a key device for good now) and
      * then says its key device is gone during the removal: that answer is about this record as it is

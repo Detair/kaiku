@@ -214,7 +214,7 @@ class PhoneRemoval @Inject constructor(
             // about another key. The record goes back to the unfinished setup it was, never takes
             // that word again, and the phone belongs to that setup's waiting screen.
             val from = current.provisionalFrom
-            if (from != null && (settled.verdict == Verdict.KEY_GONE || e.normalizedCode == "SIGNATURE_INVALID")) {
+            if (from != null && (settled.verdict == Verdict.KEY_GONE || refusedSignature(ask, e))) {
                 val back = keyDevices.update(current) { it.copy(phase = from, provisionalFrom = null, notThisKey = true) }
                 return RemovalResult.Failed(if (back.done) "NOT_THIS_KEY" else "NOT_FORGOTTEN")
             }
