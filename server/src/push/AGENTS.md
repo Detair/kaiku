@@ -206,16 +206,16 @@ counts as "no longer live").
   two advisory locks) and refuses with 401 `INVALID_TOKEN` when it is no
   longer live. Lock order with the session-end cascade: session row, then
   push rows, on both sides.
-- Two kinds of rows. A key phone's notification registration lives as long
-  as its key device; every other registration lives as long as the sign-in
-  that made it.
+- Two kinds of rows. A key phone's notification registration belongs to its
+  key device and to no sign-in; every other registration belongs to the
+  sign-in that made it.
 - *Key phone's row* (`key_phone_row!`): its install id is the install of an
   active or pending key device of the account. No session end touches it
   (`delete_for_ended_sessions` skips it for every reason); it goes with the
   device's revocation (`RevokeReason::sends_last_notice` → `after_revoke`
-  after the last notice; any other reason in `revoke_tx`; a pending phone an
-  account request withdraws or replaces in `account_requests::core`, same
-  transaction) and with the account. The condition has one definition
+  after the removal notice's delivery; any other reason in `revoke_tx`; a
+  pending phone an account request withdraws or replaces in
+  `account_requests::core`, same transaction) and with the account. The condition has one definition
   (`key_phone_row!`), also used by the pre-registration check. Within the
   account, only a full caller may register, overwrite or delete it: a
   chat-only registration naming such an install id → 403

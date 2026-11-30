@@ -139,8 +139,8 @@ the committed `sessions` row, read by primary key:
 | full + step-up | every action of the step-up table (section 9) |
 | unchanged | every other route keeps its own permission checks and is open to probation |
 
-**Who a push subscription belongs to.** A key phone's notification registration lives as long as its
-key device; every other registration lives as long as the sign-in that made it.
+**Who a push subscription belongs to.** A key phone's notification registration belongs to its key
+device and to no sign-in; every other registration belongs to the sign-in that made it.
 
 - *A key phone's row* is a row whose install id is the install of an active or pending key device of
   the account. It belongs to the device: no session end touches it, whatever the reason; it goes when
@@ -865,10 +865,11 @@ recipient, subject and event type, events within 600 s of a notice's first event
 always high priority, collapse key `security-<notice_id>`, TTL 86400 s, at most one per notice per
 60 s, to every push subscription the recipient has at that moment (lapsed key devices; devices named
 lost while the request is open; and a device just removed by its owner, an admin, `kaiku-admin` or
-because its key became invalid, whose subscription is deleted only after the notice's delivery, with
-a push unless the notice was pushed less than 60 s earlier — a device removed by a completed account
-request or by "That wasn't me" has lost its subscription by then). IP and place only in the owner's
-own copy and the admin log.
+because its key became invalid, whose subscription is deleted only after the notice's delivery —
+without a push of its own when the notice was pushed less than 60 s earlier, and possibly without
+one while the minute sweep is delivering it; a device removed by a completed account request or by
+"That wasn't me" has lost its subscription by then). IP and place only in the owner's own copy and
+the admin log.
 
 **Actions** are computed per reader on every read and listed only where usable: `repudiate`
 (`via: step_up|part2`, with the warning), `cancel_request`, `remove_device`, `confirm_contact`.

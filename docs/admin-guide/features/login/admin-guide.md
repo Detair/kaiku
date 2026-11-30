@@ -358,10 +358,10 @@ Removing an authenticator ends its sessions at once, voids its open challenges, 
 the setup codes it issued and the admin requests it started, and records `authenticator_removed`
 (high). For a phone removed by its owner, an admin, with `kaiku-admin` or because its key became
 invalid, the server tries once to push the removal notice to that phone and then deletes its push
-subscription (there is no push when that notice was already pushed less than a minute earlier, also
-not when the minute sweep is delivering it at that moment or the server stops in between). A phone
-removed by a completed account request or by "That wasn't me" loses its subscription in the same
-step, without that push.
+subscription (there is no push when that notice was already pushed less than a minute earlier, and
+possibly none while the minute sweep is delivering it at that moment; if the server stops between
+the two steps, the subscription is not deleted then). A phone removed by a completed account request
+or by "That wasn't me" loses its subscription in the same step, without that push.
 
 **Order for a stolen phone:** remove it **first**, then start the recovery. A thief who knows the
 screen lock holds a full key and could cancel the recovery. Removing a request's only recorded
