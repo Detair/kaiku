@@ -778,7 +778,8 @@ never rests on one failed request:
   server about this setup …", with "Try again") and noted with the key record: on how many separate
   occasions since its server last answered (failed questions less than an hour apart are one
   occasion). Only an error status (400 to 599) with an error code of the server's own form (letters,
-  digits and underscores, not empty) is the server's answer; no connection, a timeout, a redirect, an
+  digits and underscores, not empty) is the server's answer (the probe takes `KEY_DEVICE_PENDING`
+  with a ready time as "pending" under any status); no connection, a timeout, a redirect, an
   empty code, or a page or gateway in front of the server with a code of another form is none. Any
   such answer, a refusal, "too many requests" or "no key device" without a `Date` included, and the
   probe's "active" or "pending" (also when the record does not take it), deletes the note before the
@@ -844,9 +845,14 @@ goes back to the setup it came from, as after the device sign-in (with the same 
 phone belongs to that setup's waiting screen. The server drops the phone's push
 subscription with the removal; the operation then drops what the phone itself keeps of that
 registration, without a request to the server, only for the removed account and only while no session
-is current. The same drop follows every other forgetting on the server's word while signed out: the
-removal finding the key already gone, "Confirm it's you" finding it removed when it opens, and a
-device sign-in answered as removed. A later sign-in of that account then registers push anew.
+is current. The same drop follows every forgetting of a key device (active or waiting) on the
+server's word: the removal finding the key already gone, "Confirm it's you" finding it removed when
+it opens, a device sign-in answered as removed, a setup link opened on a signed-out key phone whose
+key the server no longer has, and the waiting screen finding its key device gone. Forgetting a setup
+that never became a key device drops nothing (the server held no subscription for it). The drop does
+nothing while a session is current, so a sign-in of the same account that completes while a
+signed-out removal is running keeps the kept registration, and that session can be without push
+for up to 24 hours. Otherwise a later sign-in of that account registers push anew.
 However it ends (removed, refused, cancelled, its screen gone), nothing of it is stored, so there is
 nothing to clean up at the next start and an ordinary sign-in made meanwhile is not affected. Unless
 the server ended that session with the removal, the operation revokes it best effort (10 s) on the
