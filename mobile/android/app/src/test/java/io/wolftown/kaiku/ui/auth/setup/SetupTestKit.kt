@@ -60,7 +60,9 @@ internal fun setupOwner(
     boot: io.wolftown.kaiku.data.keydevice.BootClock = io.wolftown.kaiku.testutil.FakeBootClock(),
     /** The install id the app has now. */
     installId: () -> String = { SigFixtures.DEVICE_ID },
+    /** What the setup asks to drop of the kept push registration. */
+    removedPush: io.wolftown.kaiku.data.auth.RemovedPhonePush = io.wolftown.kaiku.data.auth.RemovedPhonePush { },
 ): SetupOwner = SetupOwner(
     enroll, suitability, signer, repo, installId, deviceSignIn, env, probe, KeyAnswers(repo, boot),
-    SetupDiscard(repo, ServerSilence(repo, boot)), scope, keyDispatcher, clock, boot,
+    SetupDiscard(repo, ServerSilence(repo, boot)), scope, keyDispatcher, clock, boot, removedPush,
 )

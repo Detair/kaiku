@@ -21,6 +21,8 @@ import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.EnrollmentApi
 import io.wolftown.kaiku.data.api.LongPoll
 import io.wolftown.kaiku.data.auth.DeviceSignIn
+import io.wolftown.kaiku.data.auth.RemovedPhonePush
+import io.wolftown.kaiku.data.auth.dropAfterKeyGone
 import io.wolftown.kaiku.data.auth.SignInPurpose
 import io.wolftown.kaiku.data.keydevice.Ask
 import io.wolftown.kaiku.data.keydevice.BootClock
@@ -191,6 +193,8 @@ class SetupOwner internal constructor(
     private val clock: () -> Instant = Instant::now,
     /** The phone's running time: how long ago a claim was sent is measured by it. */
     private val boot: BootClock = discards.silence.clock,
+    /** What the phone keeps of its push registration, dropped once the server says a key device is gone. */
+    private val removedPush: RemovedPhonePush = RemovedPhonePush { },
 ) {
 
     @Inject
@@ -206,7 +210,8 @@ class SetupOwner internal constructor(
         answers: KeyAnswers,
         discards: SetupDiscard,
         @SetupCoroutineScope scope: CoroutineScope,
-    ) : this(enrollmentApi, suitability, signer, keyDevices, deviceIds, deviceSignIn, env, probe, answers, discards, scope, Dispatchers.Default, Instant::now, discards.silence.clock)
+        removedPush: RemovedPhonePush,
+    ) : this(enrollmentApi, suitability, signer, keyDevices, deviceIds, deviceSignIn, env, probe, answers, discards, scope, Dispatchers.Default, Instant::now, discards.silence.clock, removedPush)
 
     companion object {
         /** The longest the signed claim may take before its answer counts as not known. */
@@ -650,6 +655,9 @@ class SetupOwner internal constructor(
                 ) {
                     return@step show(a, SetupUi.Ended(R.string.setup_already_key, canRetry = false))
                 }
+                // No key device of this install any more: what the phone keeps of its push
+                // registration for that account goes too (signed out here).
+                removedPush.dropAfterKeyGone(rec.device.userId)
             }
             open(a)
         }
@@ -1200,6 +1208,12 @@ class SetupOwner internal constructor(
                 is ServerKeyState.Gone -> {
                     val settled = answers.settle(rec, originOf(rec), st, taken = taken, over = over)
                     if (settled.forgotten) {
+                        // A key device the server no longer has for this install (not a setup that
+                        // never became one): what the phone keeps of its push registration goes too.
+                        val phase = rec.provisionalFrom ?: rec.phase
+                        if (phase == KeyDevicePhase.ACTIVE || phase == KeyDevicePhase.PENDING) {
+                            removedPush.dropAfterKeyGone(rec.device.userId)
+                        }
                         a?.key = null
                         a?.rec = null
                         claimKeeper = null

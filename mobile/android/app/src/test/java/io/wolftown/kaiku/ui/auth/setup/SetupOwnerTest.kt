@@ -119,7 +119,51 @@ class SetupOwnerTest {
         return setupOwner(
             enroll.api, f.repo, f.signer, deviceSignIn, probe, env, clock = { now }, boot = boot, installId = { check(!installIdNotStored) { "push device id not stored" }; appInstallId },
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate).also { ownerScopes += it },
+            removedPush = { pushDrops += it },
         )
+    }
+
+    /** The accounts whose kept push registration a setup asked to drop. */
+    private val pushDrops = mutableListOf<String>()
+
+    /**
+     * A signed-out key phone opens a setup link, and its server says the key device is gone (an
+     * admin removed it): the key is forgotten and the setup goes on. What the phone keeps of its
+     * push registration for that account goes too, so the account set up again registers anew.
+     */
+    @Test fun `a setup link that finds the key removed drops the kept push registration`() = runTest {
+        val f = KeyDeviceFixture(backgroundScope)
+        env.pinned = null
+        env.pinFrom = { f.repo.pinnedOrigin() }
+        f.authState.setLoggedOut()
+        coEvery { deviceSignIn.signIn(any(), any(), any()) } returns DeviceSignInResult.Success
+        approval.failWith = apiError(403, "KEY_DEVICE_REVOKED")
+        val v = SetupFlowViewModel(owner(f))
+        v.start(entry)
+        assertNull(f.repo.local())
+        assertEquals(listOf(SigFixtures.USER_ID), pushDrops)
+    }
+
+    /**
+     * The waiting screen's question finds a waiting key device gone: it is forgotten, and the kept
+     * push registration goes too. A setup that never became a key device and is given up drops
+     * nothing (the server held no subscription for it).
+     */
+    @Test fun `a waiting key device found gone drops the kept push registration, a claim does not`() = runTest {
+        val (owner, f) = storedSetup(KeyDevicePhase.PENDING)
+        approval.failWith = apiError(404, "KEY_DEVICE_UNKNOWN")
+        val waiting = SetupPendingViewModel(owner)
+        waiting.check()
+        runCurrent()
+        assertNull(f.repo.local())
+        assertEquals(listOf(SigFixtures.USER_ID), pushDrops)
+        waiting.onCleared()
+        pushDrops.clear()
+        val (v, claim, _) = lostClaim()
+        serverHoldsTheClaim()
+        v.retry()
+        assertNull(claim.repo.local())
+        assertTrue(pushDrops.isEmpty())
     }
 
     private fun noKeyDeviceAt(t: Instant?) = apiError(404, "KEY_DEVICE_UNKNOWN", ApiErrorFields(serverTime = t))
