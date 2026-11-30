@@ -1367,8 +1367,8 @@ async fn totp_verify_checks_again_when_the_step_up_is_used(pool: PgPool) {
     .generate_current()
     .unwrap();
 
-    // Hold the step-up row: the request passes the early check and the code,
-    // then waits where it uses the step-up.
+    // Hold the step-up row: the request passes the early check, then waits
+    // where it uses the step-up (before the code is checked).
     let mut hold = app.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM step_up_grants WHERE session_id = $1 FOR UPDATE")
         .bind(sid)
