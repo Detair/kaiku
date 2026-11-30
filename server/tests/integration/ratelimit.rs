@@ -1008,9 +1008,12 @@ async fn the_server_refuses_to_start_before_it_changes_the_database(pool: sqlx::
         .fetch_one(&pool)
         .await
         .unwrap();
+    // The test's own database on the same server: only the database name of
+    // the URL changes, its query (if any) is kept as it is.
     let base = std::env::var("DATABASE_URL").expect("DATABASE_URL is set for the tests");
-    let (server_part, _) = base.rsplit_once('/').expect("a database URL with a path");
-    let database_url = format!("{server_part}/{db_name}");
+    let mut database_url = url::Url::parse(&base).expect("DATABASE_URL is a URL");
+    database_url.set_path(&db_name);
+    let database_url = database_url.to_string();
     let (admin, user, redis_url) = valkey_user_without_scripts().await;
     let config = Config::default_for_test();
 
@@ -1028,11 +1031,9 @@ async fn the_server_refuses_to_start_before_it_changes_the_database(pool: sqlx::
         // No `.env` file of a checkout may add settings.
         .current_dir(std::env::temp_dir())
         .kill_on_drop(true);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output())
-        .await
-        .expect("the server exits instead of starting")
-        .expect("the server binary runs");
+    let output = tokio::time::timeout(std::time::Duration::from_secs(60), command.output()).await;
 
+    // The test user goes on every outcome, before anything is asserted.
     let _: fred::types::Value = admin
         .custom(
             fred::types::CustomCommand::new_static("ACL", None::<u16>, false),
@@ -1041,6 +1042,9 @@ async fn the_server_refuses_to_start_before_it_changes_the_database(pool: sqlx::
         .await
         .unwrap();
     let _ = admin.quit().await;
+    let output = output
+        .expect("the server exits instead of starting")
+        .expect("the server binary runs");
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
