@@ -2127,6 +2127,72 @@ async fn report_answer_names_every_ended_session(pool: PgPool) {
     }
 }
 
+/// A session of the account that another request ends while a report runs
+/// is not named in the report's answer: the answer names the reported
+/// sign-in and the session the blocked factor ended, not the one signed out
+/// meanwhile. A test-only trigger holds the report right after it ended the
+/// reported sign-in, until the test has ended the other session.
+#[sqlx::test]
+async fn report_answer_leaves_out_a_session_another_request_ended(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let codes = recovery_codes(&app, user).await;
+    let acting = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let bystander = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let other = Uuid::now_v7();
+    super::helpers::insert_session_row(&pool, other, user, false).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let reported = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+    let event = sign_in_event(&pool, user, sid_of(&reported)).await;
+    for sql in [
+        "CREATE FUNCTION test_hold_report() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(7311); RETURN NEW; END $$",
+        "CREATE TRIGGER test_hold_report AFTER UPDATE OF ended_at ON sessions
+         FOR EACH ROW WHEN (NEW.end_reason = 'repudiated') EXECUTE FUNCTION test_hold_report()",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(7311)")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let ((s, r), ()) = tokio::join!(
+        part2_repudiate(
+            &app,
+            acting["access_token"].as_str().unwrap(),
+            event,
+            json!({"type": "recovery_code", "code": codes[0]}),
+        ),
+        async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            let mut tx = pool.begin().await.unwrap();
+            let gone = vc_server::auth::revocation::end_sessions_tx(
+                &mut tx,
+                &vc_server::auth::ctx::AuthCtx::from(&app.state),
+                user,
+                &[other],
+                vc_server::auth::revocation::EndReason::Logout,
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(gone, vec![other]);
+            holder.commit().await.unwrap();
+        }
+    );
+    assert_eq!(s, 200, "{r}");
+    assert_eq!(ended(&pool, other).await, (false, Some("logout".into())));
+    let mut want = vec![sid_of(&reported).to_string(), sid_of(&bystander).to_string()];
+    want.sort();
+    assert_eq!(
+        id_set(&r["ended_session_ids"]),
+        want,
+        "the session signed out by another request is not named"
+    );
+}
+
 /// A logout that names two sessions (its access token's and another
 /// refresh token's) takes the account lock first, like every other end of
 /// several sessions: it waits for a holder of the lock, then ends both.
