@@ -9,7 +9,7 @@ import { Github, Chrome } from "@/components/icons/BrandIcons";
 import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
-import { isTauri } from "@/lib/tauri/common";
+import { HttpError, isTauri } from "@/lib/tauri/common";
 import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
@@ -67,6 +67,8 @@ const Register: Component = () => {
   const [password, setPassword] = createSignal("");
   const [confirmPassword, setConfirmPassword] = createSignal("");
   const [setupCode, setSetupCode] = createSignal("");
+  /** The server refused a registration for the missing setup code. */
+  const [codeAsked, setCodeAsked] = createSignal(false);
   const [localError, setLocalError] = createSignal("");
   const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
@@ -141,6 +143,8 @@ const Register: Component = () => {
       navigate(back ? `/register/bind?returnUrl=${encodeURIComponent(back)}` : "/register/bind", { replace: true });
     } catch (err) {
       if (stale()) return;
+      const cause = err instanceof Error && err.cause !== undefined ? err.cause : err;
+      if (cause instanceof HttpError && cause.code === "SETUP_CODE_REQUIRED") setCodeAsked(true);
       if (!authState.error) {
         setLocalError(
           errorText(
@@ -257,10 +261,11 @@ const Register: Component = () => {
     }
   };
 
-  /** The server has no account yet: the first one needs the server setup
-   *  code, whatever the policy and the local-accounts switch (and never comes
-   *  from SSO). */
-  const needsSetupCode = () => settings()?.setup_code_required === true;
+  /** The server has no account yet (its settings say so, or it refused a
+   *  registration for the code, also when the settings could not be read):
+   *  the first one needs the server setup code, whatever the policy and the
+   *  local-accounts switch (and never comes from SSO). */
+  const needsSetupCode = () => settings()?.setup_code_required === true || codeAsked();
 
   const isClosed = () => {
     const s = settings();

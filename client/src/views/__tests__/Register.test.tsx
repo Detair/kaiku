@@ -16,6 +16,7 @@ vi.mock("@/stores/auth", async (orig) => ({
 import Register from "../Register";
 import { forgetSignInServer, setSignInServer } from "@/lib/signInServer";
 import { oidcAuthorize } from "@/lib/tauri";
+import { HttpError } from "@/lib/tauri/common";
 
 afterEach(() => {
   cleanup();
@@ -214,5 +215,39 @@ describe("Register: the server before a sign-in (browser)", () => {
     vi.stubEnv("VITE_SERVER_URL", "");
     await startSso();
     expect(vi.mocked(oidcAuthorize).mock.calls[0][0]).toBe(window.location.origin);
+  });
+});
+
+describe("Register: the server asks for the setup code", () => {
+  it("after a refusal for the code the field is there, also when the settings could not be read", async () => {
+    mocks.settings.mockRejectedValue(new Error("offline"));
+    // What the auth store throws for the server's refusal.
+    mocks.register.mockRejectedValueOnce(
+      new Error("refused", {
+        cause: new HttpError(403, "The first account needs the server setup code", "SETUP_CODE_REQUIRED"),
+      }),
+    );
+    mocks.register.mockResolvedValueOnce({ user_id: "u1", username: "erster", ticket_expires_at: "t" });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+        <Route path="*" component={Landing} />
+      </Router>
+    ));
+    fireEvent.input(await screen.findByTestId("register-username"), { target: { value: "erster" } });
+    fireEvent.input(screen.getByTestId("register-password"), { target: { value: "longenough1" } });
+    fireEvent.input(screen.getByTestId("register-password-confirm"), {
+      target: { value: "longenough1" },
+    });
+    expect(screen.queryByTestId("register-setup-code")).toBeNull();
+    fireEvent.click(screen.getByTestId("register-submit"));
+    await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(1));
+    expect(mocks.register.mock.calls[0][5]).toBeUndefined();
+    const code = await screen.findByTestId("register-setup-code");
+    fireEvent.input(code, { target: { value: "ABCD-EFGH-JKLM-NPQR-STUV" } });
+    fireEvent.click(screen.getByTestId("register-submit"));
+    await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(2));
+    expect(mocks.register.mock.calls[1][5]).toBe("ABCD-EFGH-JKLM-NPQR-STUV");
   });
 });
