@@ -153,8 +153,10 @@ key device; every other registration lives as long as the sign-in that made it.
   is not protected.
 - *Every other row* belongs to the session that registered it (`push_subscriptions.session_id`, no
   foreign key; a missing or ended session counts as not live) and is deleted in the transaction
-  that ends that session, for every end reason (`approvals::cascade::on_sessions_ended`). A session
-  ended from another device loses its rows too; that phone asks again for notifications when its app next starts or its push address changes, and not earlier than a day after its last registration (the released Android app keeps its local record for 24 hours); a phone signed out from elsewhere whose app keeps running can be without notifications for longer than a day.
+  that ends that session, for every end reason (`approvals::cascade::on_sessions_ended`), except
+  that the rows of a key phone's own install stay with a session ended because that phone was
+  removed; the removal deletes them. A session
+  ended from another device loses its rows too; the released app on that phone registers again at its next registration pass once its record is older than a day; a phone signed out from elsewhere whose app keeps running can be without notifications for longer than a day.
 - "End all other sessions" (`DELETE /auth/sessions`) also deletes, in the same transaction, every
   registration of the account that is not a key phone's and not the acting session's, whoever owns
   it (an ended, lapsed or already removed session, or none).
@@ -180,19 +182,20 @@ What stays (residual):
 - The registration of a sign-in that lapsed without an end keeps receiving content-free wakes until
   "end all other sessions" or until the clean-up removes the session row (30 days after its last
   expiry). Any session of the account may take it over meanwhile.
-- A registration without an owner from before the upgrade keeps receiving wakes until its phone
-  registers again, "end all other sessions" is used, or the provider reports its address dead. Any
-  session of the account may take it over meanwhile.
+- A registration without an owner from before the upgrade that is not a key phone's keeps receiving
+  wakes until its phone registers again, "end all other sessions" is used, another session takes it
+  over or deletes it, or the provider reports its address dead. Under a key phone's install it is
+  that phone's registration (see below).
 - Whoever holds a phone's exact endpoint (FCM token or UnifiedPush URL) can move it to another
   account by registering it there, as before.
 - Any address registered under an install id before that install became a key phone counts as the
   key phone's registration once it is one: at a first setup, when a removed phone is set up again,
   and for rows that existed before the upgrade. Normally that is the phone's own address. If it is
   another, the phone gets no notifications through it and that address receives the account's
-  content-free wakes, without a fixed time limit, until the phone's next own registration (from its
-  full session; the app registers again when it next starts, not earlier than a day after its last
-  registration) replaces it, or until the phone is removed as a key. Session ends and "end all other
-  sessions" do not remove it.
+  content-free wakes, without a fixed time limit. The phone's next own registration from its full
+  session replaces it, removing the phone as a key deletes it, and a full session can also replace
+  or delete it; the provider reporting that address dead deletes it too. Session ends, "end all
+  other sessions" and setting the same install up again do not remove it.
 
 ## 4. Sessions: refresh rotation and caps
 

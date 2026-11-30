@@ -243,8 +243,11 @@ counts as "no longer live").
   id stays with it. It does not take the registration's advisory lock (that
   would invert the lock order with the superseded session's row); with the
   rules above the owner of a key phone's row only matters once the device is
-  revoked, and every revocation path removes the install's rows regardless of
-  the owner.
+  revoked. Removing the phone deletes the install's rows regardless of the
+  owner: for cause in the revoking transaction, otherwise in `after_revoke`
+  after the notice delivery, a second step that does not run if the server
+  stops before it. A re-enrolment of the same install revokes the old key and
+  keeps the rows (they belong to the new key).
 - "End all other sessions" (`auth::sessions::revoke_all_other_sessions` →
   `delete_all_but_session_tx`) deletes every row of the account that is not a
   key phone's and not the acting session's, whoever owns it.

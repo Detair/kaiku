@@ -139,7 +139,7 @@ Every sign-in is one of two kinds, decided when you sign in. It never changes af
 | Add or remove phones and passkeys, change password, authenticator app or recovery codes | yes, after a confirmation | no |
 | End your other sessions (this also removes every notification registration except your key phones' and this sign-in's), delete your account | yes, after a confirmation | no |
 | Delete a server you own | yes | no |
-| See or remove the devices that get your notifications | yes | no; it cannot list them, and it can remove only a registration of its own, one from before the update without an owner, or one of a sign-in that has ended, never a key phone's |
+| See or remove the devices that get your notifications | yes | no; it cannot list them. By install id it can remove a registration of its own, one without an owner, or one of a sign-in that has ended or lapsed, never a key phone's; a registration made without an install id goes when its sign-in ends |
 | Add an encryption key for a new device, replace your key backup | yes | no |
 | Create your first key backup | yes | yes; a full sign-in can replace it later (in the desktop app that needs a passkey) |
 | Admin area | yes (admins only) | no |
@@ -158,8 +158,8 @@ tells you about the new sign-in) and end it. They can never change your sign-in 
 you out, and they cannot stop your key phone from getting notifications: a key phone's notification
 registration lives as long as the phone is your key, and only a full sign-in can change it. Every
 other notification registration lives as long as the sign-in that made it: it is removed when that
-sign-in ends, also when you end it from another device. That phone asks for notifications again
-when its app next starts, but not earlier than a day after its last registration; if the app keeps
+sign-in ends, also when you end it from another device. The released app on that phone registers
+again at its next registration pass once its record is older than a day; if the app keeps
 running, it can be without notifications for longer than a day. A passkey cannot be tricked this way, so it gives a full sign-in.
 
 **Key backup made in a chat-only sign-in.** A chat-only sign-in can create your first key backup
