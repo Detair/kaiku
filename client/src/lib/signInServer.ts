@@ -86,15 +86,20 @@ function buildDefault(): string {
 
 /**
  * The server for a pre-session flow now: the session's own server when
- * `signedIn`, else the sign-in page's choice, else the transport's or the
- * build default. Never the desktop app's own origin; `""` when nothing is
- * known (the pages then send nothing).
+ * `signedIn`, else the sign-in page's choice; then in the browser the build
+ * default (what the sign-in page starts with), on the desktop the
+ * transport's server or the build default. Never the desktop app's own
+ * origin; `""` when nothing is known (the pages then send nothing).
  */
 export function signInServer(signedIn = false): string {
   const session = getServerUrl();
   if (signedIn && isHttpUrl(session)) return baseOf(session);
   const choice = chosen ?? stored();
   if (choice) return choice;
+  if (!isTauri()) {
+    const fallback = buildDefault();
+    if (fallback) return fallback;
+  }
   if (isHttpUrl(session)) return baseOf(session);
   return buildDefault();
 }

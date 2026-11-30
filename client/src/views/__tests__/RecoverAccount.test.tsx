@@ -88,4 +88,13 @@ describe("RecoverAccount review round", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(api.startAccountRequest).not.toHaveBeenCalled();
   });
+
+  it("before a sign-in the page asks the build default, like the sign-in page", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "https://default.example");
+    const auth = await import("@/lib/tauri/auth");
+    render(routed(RecoverAccount, "/recover"));
+    await waitFor(() => expect(auth.fetchServerSettings).toHaveBeenCalled());
+    expect(auth.fetchServerSettings).toHaveBeenCalledWith("https://default.example");
+    vi.unstubAllEnvs();
+  });
 });

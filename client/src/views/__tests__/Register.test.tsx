@@ -15,6 +15,7 @@ vi.mock("@/stores/auth", async (orig) => ({
 
 import Register from "../Register";
 import { forgetSignInServer, setSignInServer } from "@/lib/signInServer";
+import { oidcAuthorize } from "@/lib/tauri";
 
 afterEach(() => {
   cleanup();
@@ -159,5 +160,59 @@ describe("Register", () => {
     ));
     expect(await screen.findByTestId("register-setup-code")).toBeTruthy();
     expect(screen.getByTestId("register-username")).toBeTruthy();
+  });
+});
+
+describe("Register: the server before a sign-in (browser)", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  /** Start a single sign-on sign-up; the provider never answers. */
+  async function startSso(): Promise<void> {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: true,
+      oidc_providers: [{ slug: "sso", display_name: "SSO", icon_hint: null }],
+      auth_methods: { local: true },
+      registration_policy: "open",
+      setup_code_required: false,
+    });
+    vi.mocked(oidcAuthorize).mockReturnValue(new Promise(() => {}));
+    vi.spyOn(window, "open").mockReturnValue({
+      close: vi.fn(),
+      closed: false,
+      location: { href: "" },
+    } as unknown as Window);
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    fireEvent.click(await screen.findByText("Sign up with SSO"));
+    await waitFor(() => expect(oidcAuthorize).toHaveBeenCalled());
+  }
+
+  it("with a build default and nothing remembered, settings and registration go to the build default", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "https://default.example");
+    await registerAs("");
+    await waitFor(() => expect(mocks.register).toHaveBeenCalled());
+    expect(mocks.settings).toHaveBeenCalledWith("https://default.example");
+    expect(mocks.settings).not.toHaveBeenCalledWith(window.location.origin);
+    expect(mocks.register.mock.calls[0][0]).toBe("https://default.example");
+  });
+
+  it("with a build default and nothing remembered, the single sign-on start goes to the build default", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "https://default.example");
+    await startSso();
+    expect(mocks.settings).toHaveBeenCalledWith("https://default.example");
+    expect(vi.mocked(oidcAuthorize).mock.calls[0][0]).toBe("https://default.example");
+  });
+
+  it("without a build default, the single sign-on start goes to the page's own address", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "");
+    await startSso();
+    expect(vi.mocked(oidcAuthorize).mock.calls[0][0]).toBe(window.location.origin);
   });
 });
