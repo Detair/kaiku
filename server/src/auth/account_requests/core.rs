@@ -1025,7 +1025,8 @@ pub async fn complete_locked_tx(
         .await?;
     }
     // Devices named lost are revoked, all of them before any notice is
-    // written (no notice names another device this completion removes).
+    // written (no notice lists another device this completion removes as
+    // still active).
     let still: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM approval_devices
           WHERE id = ANY($1) AND user_id = $2 AND state = 'active'

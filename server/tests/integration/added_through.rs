@@ -2810,7 +2810,7 @@ async fn command_line_shows_origin_and_what_a_removal_names(pool: PgPool) {
 
 /// A completed request with two lost phones (L2 added through L1, C through
 /// L2): every lost phone is revoked before any notice is written, so L1's
-/// notice does not name L2 as still active; C is named once in each.
+/// notice does not list L2 as still active; C is named once in each.
 #[sqlx::test]
 async fn request_with_several_lost_phones_names_none_of_them(pool: PgPool) {
     let app = TestApp::with_passkeys(pool.clone()).await;
@@ -2878,6 +2878,33 @@ async fn request_with_several_lost_phones_names_none_of_them(pool: PgPool) {
         let d = removal_details(&pool, lost.row_id).await;
         assert_eq!(d["added_through"], child, "{d}");
     }
+    // Another lost phone is never listed as still active, but it can be
+    // named as the way a remaining one came in (L1's notice: C through L2)
+    // and as what the removed one was itself added through (L2's: L1).
+    let d1 = removal_details_full(&pool, l1.row_id).await;
+    assert_eq!(
+        d1["added_through"][0]["through"],
+        through("key_device", l2.row_id, "Lost 2"),
+        "{d1}"
+    );
+    let d2 = removal_details_full(&pool, l2.row_id).await;
+    assert!(d2["added_through"][0].get("through").is_none(), "{d2}");
+    let parent = &d2["removed_was_added_through"];
+    assert_eq!(
+        (
+            &parent["type"],
+            &parent["id"],
+            &parent["label"],
+            &parent["active"]
+        ),
+        (
+            &json!("key_device"),
+            &json!(l1.row_id),
+            &json!("Pixel 8"),
+            &json!(false)
+        ),
+        "{d2}"
+    );
     assert_eq!(state(&pool, "approval_devices", c.row_id).await, "active");
 }
 

@@ -888,14 +888,16 @@ line when `by` is not the removed authenticator, and behind an `added_through` e
 `through`.
 
 When one action revokes several key devices (a completed request naming several lost phones),
-all of them are marked revoked before any notice is computed: no notice names another device the
-same action removes, and a remaining authenticator is named once in each notice whose tree it
-belongs to.
+all of them are marked revoked before any notice is computed: no notice lists another device the
+same action removes as still active, and a remaining authenticator is named once in each notice
+whose tree it belongs to. Such a device can still be named as the way a remaining one came in
+(`through`) or as what the removed one was itself added through (`removed_was_added_through`).
 
 Where it can be read: the event's `details` in `GET /api/me/security-events` and
 `GET /api/admin/security-events`, and the output of `kaiku-admin devices remove` (which prints the
-lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "nothing" or
-"unknown"). The released apps do not show them.
+lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "nothing",
+"unknown", or that the recorded parent is not among the account's phones and passkeys). The
+released apps do not show them.
 
 Copies show nobody more than they could see before. The removal is `high`, so the confirmed
 recovery contact and every admin get a copy in their Kaiku chat, readable without admin

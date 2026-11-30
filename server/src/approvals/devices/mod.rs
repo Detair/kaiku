@@ -297,7 +297,9 @@ pub async fn revoke_tx(
 /// Revoke several devices of one action (a completed request's lost devices).
 ///
 /// Every one is marked revoked first, then each gets its cascade and notice,
-/// so no notice names another device removed by the same action. Devices
+/// so no notice lists another device removed by the same action as still
+/// active (it can still be named as the way a remaining one came in, or as
+/// what the removed one was itself added through). Devices
 /// already revoked are skipped. Returns the revoked rows' ids and the event
 /// ids.
 #[tracing::instrument(skip(conn, ctx))]

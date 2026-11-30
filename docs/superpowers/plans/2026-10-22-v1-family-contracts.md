@@ -944,7 +944,8 @@ new code):**
   of the account's own strong authenticators let it in (an `own` enrolment's issuing key device, or
   the passkey whose step-up let a PC session issue it; the producer of the `passkey.add` grant for a
   passkey added in a full session); every other way in records none. Older rows are back-filled
-  from enrolment rows that still exist, else not known. Not on the wire.
+  from two sources: enrolment rows that still exist, and a key device's own row that shows a set-up
+  other than `own` (it records none); everything else stays not known. Not on the wire.
 - C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
   `details` gain, each only when not empty, `added_through: [{type, id, label, created_at,
   through?}]` (still-active authenticators added through the removed one, transitively; the keys a

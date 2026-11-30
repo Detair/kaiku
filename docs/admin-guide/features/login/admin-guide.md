@@ -409,7 +409,8 @@ names; they show only "phone removed". Until they do, read them here:
 
 - `kaiku-admin devices remove` prints them right after the removal;
 - `kaiku-admin devices list` shows for every phone and passkey what it was added through ("nothing"
-  for set-ups without a parent, "unknown" where the server does not know);
+  for set-ups without a parent, "unknown" where the server does not know, and "not among this
+  account's phones and passkeys" for a recorded parent that is not one of them);
 - the security event itself: `details` of the `authenticator_removed` (or `key_invalidated`) event in
   `GET /api/me/security-events` (the account) and `GET /api/admin/security-events` (admins in admin
   mode; there without the linked identities).
