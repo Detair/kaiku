@@ -135,14 +135,18 @@ echo "[7/7] Rate limiter loaded at the last start (newer versions do not start w
 # now; settings changed since the last start are only seen by that test.
 
 # Live test as the Valkey container's default user (the one the bundled
-# compose file gives the server). Prints: ok | refused:<answer> | unavailable:<why>
+# compose file gives the server). Prints: ok | refused:<answer> (refused for
+# this user: no permission, no or a wrong password) | storewide:<answer> (any
+# other error: no other user would get further) | unavailable:<why>
 live_script_test() {
     local out
     out=$(docker exec canis-valkey sh -c 'REDISCLI_AUTH="$VALKEY_PASSWORD" valkey-cli SCRIPT LOAD "return 1"' 2>&1)
     if grep -qE '^[0-9a-f]{40}$' <<<"$out"; then
         echo "ok"
-    elif grep -qE '(^|[ (])(NOPERM|ERR|WRONGPASS|NOAUTH)' <<<"$out"; then
+    elif grep -qE '(^|[ (])(NOPERM|WRONGPASS|NOAUTH)' <<<"$out"; then
         echo "refused:$(head -n 1 <<<"$out")"
+    elif grep -qE '(^|[ (])ERR' <<<"$out"; then
+        echo "storewide:$(grep -m 1 -E '(^|[ (])ERR' <<<"$out")"
     else
         echo "unavailable:$(head -n 1 <<<"$out")"
     fi
@@ -163,8 +167,8 @@ elif [ "$last_start_log" = "NO-START-LINE" ]; then
     case "$live" in
         ok)
             warn_pass "the server's log no longer shows its last start, so it could not confirm that the rate limiter loaded; a live test on canis-valkey with its default user accepted SCRIPT LOAD. $other_user" ;;
-        refused:*)
-            fail "cannot tell from the server's log whether the rate limiter loaded (its last start is no longer in the log), and a live test on canis-valkey with its default user did not accept SCRIPT LOAD: ${live#refused:}. $other_user" ;;
+        refused:* | storewide:*)
+            fail "cannot tell from the server's log whether the rate limiter loaded (its last start is no longer in the log), and a live test on canis-valkey with its default user did not accept SCRIPT LOAD: ${live#*:}. $other_user" ;;
         *)
             fail "cannot tell from the server's log whether the rate limiter loaded (its last start is no longer in the log), and the live test on canis-valkey could not run: ${live#unavailable:}. Test as the server's Valkey user: valkey-cli SCRIPT LOAD \"return 1\" must print a hash" ;;
     esac
@@ -188,6 +192,10 @@ else
                     # could load scripts; the test ran as the default user,
                     # which may not be the server's.
                     warn_pass "the rate limiter loaded at the server's last start, but the live test was refused for canis-valkey's default user (${live#refused:}): if the server uses that user, the new version will not start — allow SCRIPT LOAD for it first $see_docs. $other_user" ;;
+                storewide:*)
+                    # Not a refusal for this user: the store itself does not
+                    # run the command now, for any user.
+                    fail "the rate limiter loaded at the server's last start, but canis-valkey refused SCRIPT LOAD for a reason that is not about the user (${live#storewide:}): the new version will not start $see_docs" ;;
                 *)
                     warn_pass "the rate limiter loaded at the server's last start; the live test on canis-valkey could not run (${live#unavailable:}), so Valkey settings changed since that start are not checked. $other_user" ;;
             esac ;;

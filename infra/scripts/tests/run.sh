@@ -126,6 +126,11 @@ for answer in "$REFUSED" "NOAUTH Authentication required." "AUTH failed: WRONGPA
     check "preflight 7: clean start, default user refused (${answer%% *}): names the server's user" grep -q "valkey-cli --user <user>" <<<"$out"
     check "preflight 7: clean start, default user refused (${answer%% *}): no ✗" bash -c '! grep -q "✗.*rate limiter\|✗.*will not start" <<<"$1"' _ "$out"
 done
+STOREWIDE="ERR unknown command 'SCRIPT', with args beginning with: 'LOAD' 'return 1'"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" FAKE_DOCKER_SCRIPT_LOAD="$STOREWIDE" pf)
+check "preflight 7: clean start, the store refuses the command itself: fails" grep -q "✗ the rate limiter loaded at the server's last start, but canis-valkey refused SCRIPT LOAD" <<<"$out"
+check "preflight 7: clean start, the store refuses the command itself: names the answer" grep -q "ERR unknown command 'SCRIPT'" <<<"$out"
+check "preflight 7: clean start, the store refuses the command itself: no warning instead" bash -c '! grep -q "! WARNING: the rate limiter loaded" <<<"$1"' _ "$out"
 out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" FAKE_DOCKER_VALKEY_EXEC_FAIL=1 pf)
 check "preflight 7: clean start, no live test: warns, not checked" grep -q "! WARNING: the rate limiter loaded at the server's last start; the live test on canis-valkey could not run" <<<"$out"
 check "preflight 7: clean start, no live test: never claims a check" bash -c '! grep -q "✓ the rate limiter loaded" <<<"$1"' _ "$out"
