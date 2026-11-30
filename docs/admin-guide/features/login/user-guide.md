@@ -32,7 +32,8 @@ ask them. The admin side is described in the [admin guide](admin-guide.md).
 - Kaiku tells you about every new sign-in and every change in a chat called **Kaiku**. If
   something was not you, tap **That wasn't me**.
 - If you lose your phone, tell your admin. If someone may know its screen lock, ask them to
-  **Remove device now**.
+  remove it at once, best with `kaiku-admin devices remove` on the server, which also shows what
+  was added through the phone (see [First: is the phone in danger?](#first-is-the-phone-in-danger)).
 
 ## What a key phone is
 
@@ -152,6 +153,25 @@ full anyway, so you can always do sensitive things there instead.
 it. If that ever happens, the stranger can at most read and write chats until you notice (Kaiku
 tells you about the new sign-in) and end it. They can never change your sign-in methods or lock
 you out. A passkey cannot be tricked this way, so it gives a full sign-in.
+
+**When a chat-only sign-in ends by itself.** Besides signing out or ending it in your session
+list:
+
+- when the phone that confirmed it is removed (by you, an admin or a recovery), every computer or
+  browser that this phone let in by scanning or by confirming your password ends at once. The same
+  happens when the phone reports to the server that its key stopped working (for example after you
+  change its screen lock or fingerprints) — until that report arrives, those sign-ins stay — and
+  when you set the same phone up again;
+- when you change or remove your password or authenticator app, or it is marked unsafe, every
+  sign-in that used the old one ends at once. The sign-in you make the change from stays when it
+  is a passkey or key-phone sign-in; for "That wasn't me" with a code, see
+  [Security notices](#security-notices-and-that-wasnt-me).
+
+So if one of your phones was stolen, removing it also signs out every PC it let in. Phones or
+passkeys that were added with the stolen phone are not removed with it: check your list of phones
+and passkeys, and end your other sessions. Old phones you
+replace properly do the same: if a computer was signed in by scanning with the old phone, sign in
+on it again afterwards.
 
 **Confirmations.** Even in a full sign-in, important changes need one more confirmation right
 before you do them: a passkey on a PC, or your screen lock on your key phone. Each confirmation
@@ -330,8 +350,67 @@ These buttons ask for a confirmation (a passkey or your screen lock). If your ac
 phone and no passkey at all, Kaiku asks instead for a fresh code from your authenticator app or one
 recovery code (*Confirm with a code*).
 
+A report you confirm with your phone or a passkey is made from a phone or passkey sign-in, which
+used no password or authenticator app, so blocking one does not end it. That sign-in does end when
+the report is about that very sign-in or about a change that was made from it, or when the report
+removes the phone or passkey it was made with. When you confirm with a code instead, what happens
+to that sign-in, when the password or authenticator app is marked unsafe:
+
+- with a **recovery code**, this sign-in is not ended for that;
+- with a code from your **authenticator app**, this sign-in ends too if it used the password or
+  authenticator app that is now blocked, like every other sign-in that used them. Sign-ins that
+  used neither stay. To get back in, start a recovery with a recovery code (see
+  [Lost phone, forgotten password](#lost-phone-forgotten-password-recovery)), which takes at least
+  the waiting period of your server (a day or more), or ask your admin.
+
+So if you have a recovery code at hand, use it rather than an authenticator code to confirm the
+report: a blocked password or authenticator app then does not sign you out where you are. Kaiku
+cannot tell from an authenticator code whether it is you, because anyone who signed in with it
+knows it too.
+
 If "That wasn't me" would also stop your own request to secure your account, Kaiku warns you
 first: *This also stops your own request to secure your account.* Read it before you continue.
+
+### When a phone or passkey is removed: what was added through it
+
+Every phone and passkey remembers which of your phones or passkeys let it in (where you started
+and confirmed **Add a phone**, or which one confirmed adding a passkey). When one of them is
+removed, Kaiku's record of the removal also lists:
+
+- the phones and passkeys that were added through it and are still active, also those added
+  through those in turn, each with its name and when it was added (two phones can have the same
+  name; the time tells them apart). If the phone was set up again and that replaced an earlier key,
+  what was added through the earlier key is listed too, and each entry says which key it came in
+  through;
+- the phone or passkey this one was itself added through;
+- your recovery contact, password, authenticator app and recovery codes, if they were set with
+  this phone or passkey (or one added through it) and are still the ones in use;
+- sign-in providers (single sign-on) that may have been linked through them and are still linked
+  (a provider linked shortly after one of them confirmed linking that provider; Kaiku infers this
+  from the time).
+
+Kaiku removes **none** of these on its own: a new phone you set up with your old one should stay
+when you retire the old one. Look at each one. If you do not know it, remove it (**Settings →
+Security**), change the recovery contact, or unlink the provider. This matters most after a phone
+was stolen: a thief could have added a phone or passkey of his own with it, and that one is not
+removed with the stolen phone.
+
+For phones and passkeys set up before this version Kaiku may not know where they came from. Those
+that were added after the removed one are listed as "may have been added through it". Check them
+the same way.
+
+**Where you can see these lists today:** the Kaiku apps released so far do **not** show them yet;
+the notice says only that the phone was removed. The lists are in your account's security events
+on the server (`GET /api/me/security-events`); the apps show these events but not the lists in
+them yet. Your admin sees them when removing a phone with `kaiku-admin devices remove`;
+`kaiku-admin devices list` shows through what each of your phones and passkeys was added (not the
+lists of a removal). So after a phone was stolen, ask your admin to remove it and to go through
+the list with you.
+
+**After a phone was in someone else's hands**, whatever the lists say: set a new password and set
+up your authenticator app again (if you use them), create new recovery codes, and look under
+**Settings → Security** for requests you did not start and cancel them. The person holding the
+phone could have changed all of these.
 
 ## Your recovery contact
 
@@ -357,8 +436,14 @@ confirm again.
 ### First: is the phone in danger?
 
 If your phone was **stolen**, or someone may know its screen lock, tell your admin right away and
-ask them to **Remove device now**. That works immediately. A recovery takes at least a day, which
-is too slow against a thief who can unlock the phone.
+ask them to remove it. That works immediately. A recovery takes at least a day, which is too slow
+against a thief who can unlock the phone. The names of what was added through the phone
+([what was added through it](#when-a-phone-or-passkey-is-removed-what-was-added-through-it)) are
+printed when your admin removes it on the server with `kaiku-admin devices remove`; the admin
+panel's **Remove device now** works just as fast but shows no names (afterwards your admin can
+still see with `kaiku-admin devices list` what each of your phones and passkeys was added
+through). Look at them together, remove what you do not know, and renew your password,
+authenticator app and recovery codes.
 
 If you still have another key phone or a passkey, you do not need a recovery at all: sign in with
 it, add the new phone (**Add a phone**), and remove the lost one under **Settings → Security →

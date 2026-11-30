@@ -277,9 +277,11 @@ pub async fn key_device_session(
 
 /// Revoke a device in the caller's transaction.
 ///
-/// State, the B.7 rule-2 cascade (sessions, challenges, grants), and the
-/// notice event (`authenticator_removed`, or `key_invalidated`). Returns
-/// the revoked device and the event ids to deliver after commit.
+/// State, the B.7 rule-2 cascade (its own sessions and the sessions it
+/// confirmed, challenges, grants), and the notice event
+/// (`authenticator_removed`, or `key_invalidated`, with `ended_sessions` and
+/// what was added or set through it, `added_by::Named`). Returns the revoked
+/// device and the event ids to deliver after commit.
 #[tracing::instrument(skip(conn, ctx))]
 pub async fn revoke_tx(
     conn: &mut PgConnection,
@@ -288,7 +290,51 @@ pub async fn revoke_tx(
     reason: RevokeReason,
     actor: Actor,
 ) -> Result<(KeyDevice, Vec<Uuid>), ApprovalError> {
-    let row: KeyDeviceRow = sqlx::query_as(
+    let row = mark_revoked_tx(conn, id, reason).await?;
+    finish_revoke_tx(conn, ctx, row, reason, actor).await
+}
+
+/// Revoke several devices of one action (a completed request's lost devices).
+///
+/// Every one is marked revoked first, then each gets its cascade and notice,
+/// so no notice lists another device removed by the same action as still
+/// active (it can still be named as the way a remaining one came in, or as
+/// what the removed one was itself added through). Devices
+/// already revoked are skipped. Returns the revoked rows' ids and the event
+/// ids.
+#[tracing::instrument(skip(conn, ctx))]
+pub async fn revoke_many_tx(
+    conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
+    ids: &[Uuid],
+    reason: RevokeReason,
+    actor: Actor,
+) -> Result<(Vec<Uuid>, Vec<Uuid>), ApprovalError> {
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        match mark_revoked_tx(conn, *id, reason).await {
+            Ok(row) => rows.push(row),
+            Err(ApprovalError::KeyDeviceRevoked) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let mut revoked = Vec::with_capacity(rows.len());
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows {
+        revoked.push(row.id);
+        let (_, ev) = finish_revoke_tx(conn, ctx, row, reason, actor).await?;
+        events.extend(ev);
+    }
+    Ok((revoked, events))
+}
+
+/// The state change of a revocation (no cascade, no notice yet).
+async fn mark_revoked_tx(
+    conn: &mut PgConnection,
+    id: Uuid,
+    reason: RevokeReason,
+) -> Result<KeyDeviceRow, ApprovalError> {
+    sqlx::query_as(
         "UPDATE approval_devices
             SET state = 'revoked', revoked_at = NOW(), revoke_reason = $2
           WHERE id = $1 AND state <> 'revoked'
@@ -298,17 +344,39 @@ pub async fn revoke_tx(
     .bind(reason.as_str())
     .fetch_optional(&mut *conn)
     .await?
-    .ok_or(ApprovalError::KeyDeviceRevoked)?;
+    .ok_or(ApprovalError::KeyDeviceRevoked)
+}
+
+/// The cascade and the notice of a row [`mark_revoked_tx`] revoked.
+async fn finish_revoke_tx(
+    conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
+    row: KeyDeviceRow,
+    reason: RevokeReason,
+    actor: Actor,
+) -> Result<(KeyDevice, Vec<Uuid>), ApprovalError> {
     let a = AuthenticatorRef::key_device(row.id);
-    crate::approvals::cascade::on_authenticator_revoked(conn, ctx, row.user_id, a).await?;
-    let (event_type, details) = if reason == RevokeReason::KeyInvalidated {
-        (EventType::KeyInvalidated, serde_json::json!({}))
+    let outcome =
+        crate::approvals::cascade::on_authenticator_revoked(conn, ctx, row.user_id, a).await?;
+    // `ended_sessions`: the device's own sessions and those it confirmed.
+    let ended = outcome.ended_sessions.len();
+    let (event_type, mut details) = if reason == RevokeReason::KeyInvalidated {
+        (
+            EventType::KeyInvalidated,
+            serde_json::json!({"ended_sessions": ended}),
+        )
     } else {
         (
             EventType::AuthenticatorRemoved,
-            serde_json::json!({"type": "key_device", "by": reason.removed_by()}),
+            serde_json::json!({
+                "type": "key_device",
+                "by": reason.removed_by(),
+                "ended_sessions": ended,
+            }),
         )
     };
+    // What was added or set through it is named, never revoked.
+    outcome.named.add_to(&mut details);
     let mut ev = NewSecurityEvent::new(row.user_id, event_type, actor, details);
     ev.authenticator = Some(a);
     let event_id = record(conn, ev).await?;

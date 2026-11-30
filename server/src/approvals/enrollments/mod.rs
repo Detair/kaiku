@@ -1450,8 +1450,21 @@ pub async fn finish_done_tx(
             return Err(ApprovalError::NotAllowed);
         }
     }
+    // The authenticator that let it in (an `own` set-up's issuer), or none.
+    let added_by =
+        crate::auth::added_by::AddedBy::of_enrollment(row).ok_or(ApprovalError::EnrollmentState)?;
     if row.authenticator_type.as_deref() == Some("passkey") {
-        return finish_done_passkey_tx(conn, ctx, row, variant, state, issuer_user, actor).await;
+        return finish_done_passkey_tx(
+            conn,
+            ctx,
+            row,
+            variant,
+            state,
+            issuer_user,
+            actor,
+            added_by,
+        )
+        .await;
     }
     let device_row_id = Uuid::new_v4();
     let claimed_device_id = row
@@ -1484,9 +1497,10 @@ pub async fn finish_done_tx(
     sqlx::query(
         "INSERT INTO approval_devices (id, user_id, device_id, public_key, public_key_hash,
              attestation_chain, attestation_properties, uv_class, api_level, label, state,
-             enrolled_via, enrollment_id, activated_at)
+             enrolled_via, enrollment_id, activated_at, added_by_type, added_by_id,
+             replaces_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 CASE WHEN $11 = 'active' THEN NOW() END)",
+                 CASE WHEN $11 = 'active' THEN NOW() END, $14, $15, $16)",
     )
     .bind(device_row_id)
     .bind(row.subject_id)
@@ -1513,16 +1527,28 @@ pub async fn finish_done_tx(
     .bind(state.as_str())
     .bind(variant.as_str())
     .bind(row.id)
+    .bind(added_by.columns().0)
+    .bind(added_by.columns().1)
+    // The key this set-up replaces (revoked above): the phone's earlier key.
+    .bind(replaced)
     .execute(&mut *conn)
     .await?;
     if let Some(old) = replaced {
         let old = AuthenticatorRef::key_device(old);
-        super::cascade::on_authenticator_revoked(conn, ctx, row.subject_id, old).await?;
+        let outcome =
+            super::cascade::on_authenticator_revoked(conn, ctx, row.subject_id, old).await?;
+        let mut details = serde_json::json!({
+            "type": "key_device",
+            "by": removed_by(actor),
+            "ended_sessions": outcome.ended_sessions.len(),
+        });
+        // What was added through the old key stays and is named.
+        outcome.named.add_to(&mut details);
         let mut ev = NewSecurityEvent::new(
             row.subject_id,
             EventType::AuthenticatorRemoved,
             actor,
-            serde_json::json!({"type": "key_device", "by": removed_by(actor)}),
+            details,
         );
         ev.authenticator = Some(old);
         event_ids.push(record(conn, ev).await?);
@@ -1608,8 +1634,10 @@ pub async fn finish_done_tx(
 }
 
 /// `done` of a browser passkey claim (C29): the `passkeys` row with the
-/// enrolment's id, `active` or `pending` by variant (SM2), staged on its
-/// request or starting the `admin` request, as for a key device.
+/// enrolment's id and its parent (`added_by`), `active` or `pending` by
+/// variant (SM2), staged on its request or starting the `admin` request, as
+/// for a key device.
+#[allow(clippy::too_many_arguments)]
 async fn finish_done_passkey_tx(
     conn: &mut PgConnection,
     ctx: &AuthCtx<'_>,
@@ -1618,6 +1646,7 @@ async fn finish_done_passkey_tx(
     state: DeviceState,
     issuer_user: Option<Uuid>,
     actor: Actor,
+    added_by: crate::auth::added_by::AddedBy,
 ) -> Result<(Enrollment, AfterDone), ApprovalError> {
     use crate::auth::passkeys::queries::PasskeyState;
     use crate::auth::passkeys::register::{complete_recorded_by, RegistrationVia};
@@ -1660,6 +1689,7 @@ async fn finish_done_passkey_tx(
         ready_at,
         RegistrationVia::Enrollment,
         actor,
+        added_by,
     )
     .await
     .map_err(ApprovalError::Auth)?;

@@ -176,6 +176,7 @@ pub async fn seed_passkey(
             label: "Test passkey",
             state: insert_state,
             ready_at,
+            added_by: vc_server::auth::added_by::AddedBy::Nothing,
         },
     )
     .await
