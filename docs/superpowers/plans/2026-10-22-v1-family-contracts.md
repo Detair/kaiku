@@ -689,9 +689,13 @@ label}|null, place|null, ip|null, session_id|null, authenticator: {id, type, lab
 request_id|null, details, actions: [Action], repudiated_at|null}`. `ip` and `place` appear only in
 the owner's own log and the admin log, never in a contact's copy (Part C). `Action = {action:
 "repudiate"|"cancel_request"|"remove_device"|"confirm_contact", via: "step_up"|"part2"|null,
-warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read and
-listed only where usable (Part C); `warning` is the B.6.6 (rev 5) warning the screen must show
-first.
+warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read
+(Part C). `repudiate` is listed only on the reader's own event; `via: "step_up"` is decided for the
+account (some phone or passkey of the account older than the event could carry the report out now),
+`via: "part2"` when the account has no active phone or passkey and the reading session is older than
+the event. The reading session may still be refused (a report confirmed with the event's own phone
+or passkey, a probation session, a part-2 report when the account has no usable TOTP and no recovery
+code left). `warning` is the B.6.6 (rev 5) warning the screen must show first.
 
 **Security log.** `GET /api/me/security-events?before=<event id>&limit=<1..100, default 50>` (any
 session) → `CursorPaginatedResponse<SecurityEvent>` (`{items, has_more, next_cursor}`), newest

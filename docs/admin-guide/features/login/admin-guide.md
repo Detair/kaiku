@@ -348,12 +348,12 @@ allowed, so a stolen admin phone cannot lock the other admins out. Your own acco
 
 | Who | How | Delay | Notes |
 |---|---|---|---|
-| The owner | Settings → Security → Your phones / Passkeys → Remove (full session + step-up `key_device.remove` / `passkey.remove`) | none | Never the last strong authenticator (`LAST_STRONG_AUTHENTICATOR`). |
+| The owner | Settings → Security → Your phones / Passkeys → Remove (full session + step-up `key_device.remove` / `passkey.remove`) | none, except from a new phone or passkey | Never the last strong authenticator (`LAST_STRONG_AUTHENTICATOR`). A phone or passkey added less than `ACCOUNT_REQUEST_DELAY_HOURS` ago cannot remove an older one (403 `AUTHENTICATOR_TOO_NEW {allowed_at}`); see below. |
 | The owner, on the phone itself | **Sign out and remove this phone** (screen lock) | none | Same last-authenticator rule. |
-| An admin | **Remove device now** (`POST /api/admin/users/{user_id}/authenticators/{id}/remove`, step-up `admin.authenticator.remove` for that id) | none | Works on key phones and passkeys, also on the last one and on a pending one. Not on another admin's account. |
+| An admin | **Remove device now** (`POST /api/admin/users/{user_id}/authenticators/{id}/remove`, step-up `admin.authenticator.remove` for that id) | none | Works on key phones and passkeys, also on the last one and on a pending one. Not on another admin's account. On the admin's own account, from a phone or passkey added less than the delay ago, not on an older one (`AUTHENTICATOR_TOO_NEW`). |
 | The operator | `kaiku-admin devices remove <username> <device-id>` | none | Key phones only; also on admin accounts. |
 | An account request | devices named lost are revoked when it completes | the request's delay | Naming a device lost never removes it early. |
-| The owner, on a notice | "That wasn't me" on a sign-in by a phone or passkey, or on its `authenticator_added` | none | |
+| The owner, on a notice | "That wasn't me" on a sign-in by a phone or passkey, or on its `authenticator_added` | none, except from a new phone or passkey | A phone or passkey added less than the delay ago cannot have an older one revoked this way (`AUTHENTICATOR_TOO_NEW`); the whole report is refused. |
 
 Removing an authenticator ends its sessions at once, voids its open challenges, its step-up grants,
 the setup codes it issued and the admin requests it started, and records `authenticator_removed`

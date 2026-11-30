@@ -88,9 +88,11 @@ pub async fn actions_for(
     reader: &AuthUser,
     reader_is_admin: bool,
     ev: &SecurityEvent,
+    delay_hours: i64,
 ) -> sqlx::Result<Vec<Action>> {
     let mut out = Vec::new();
-    if let Some((via, warning)) = crate::auth::repudiate::repudiate_action(conn, reader, ev).await?
+    if let Some((via, warning)) =
+        crate::auth::repudiate::repudiate_action(conn, reader, ev, delay_hours).await?
     {
         out.push(Action {
             action: "repudiate".into(),
@@ -214,7 +216,14 @@ async fn render(
                 crate::auth::added_by::CopyReader::ElevatedAdmin,
             );
         }
-        ev.actions = actions_for(&mut conn, reader, reader_is_admin, &ev).await?;
+        ev.actions = actions_for(
+            &mut conn,
+            reader,
+            reader_is_admin,
+            &ev,
+            state.config.account_request_delay_hours,
+        )
+        .await?;
         items.push(ev);
     }
     let next_cursor = if has_more {
