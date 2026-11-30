@@ -544,7 +544,8 @@ When a try resets its counter:
 The effects of the 20th and the 100th failure (the notice, the block) apply only while the counter
 is still in the epoch that failure was counted in. If a success (a right password with a next
 step, or a right code) or `kaiku-admin` resets the counter before those effects have read it under
-the account lock, they do not apply. A passkey, phone or QR sign-in does not reset the password counter.
+the account lock, they do not apply. A passkey, phone or QR sign-in does not reset the password
+counter.
 
 If the server cannot complete a check, it answers with a server error: 503 when Valkey is
 unavailable, 500 for a database or other internal error. A try whose check could not run because

@@ -905,9 +905,9 @@ and `ratelimit:acct:totp:{user_id}:{generation}`.
   reset whose answer did not arrive may still have taken effect. If the database does not confirm
   the commit after the counter reset, the counter stays reset. In each case the message says so,
   and running the command again completes the change; the account gets no notice for a wait time
-  that the failed run had already cleared. `throttle reset` makes up to four calls to Valkey while it holds the account lock (it reads
-  both counters, then resets both), `factor reset` one; a Valkey that hangs holds that lock for up
-  to the command timeout per call. A failed command exits with 1.
+  that the failed run had already cleared. `throttle reset` makes up to four calls to Valkey while
+  it holds the account lock (it reads both counters, then resets both), `factor reset` one; a Valkey
+  that hangs holds that lock for up to the command timeout per call. A failed command exits with 1.
 
 ## 14. What is deliberately not a security signal
 
