@@ -680,6 +680,43 @@ async fn passkey_registered_with_device_grant_records_parent(pool: PgPool) {
     );
 }
 
+/// `text` without SQL comments (`--` to the end of the line, `/* … */`),
+/// in lower case and with single spaces (also across lines).
+fn normalised(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let line = rest.find("--");
+        let block = rest.find("/*");
+        match (line, block) {
+            (Some(l), b) if b.is_none_or(|b| l < b) => {
+                out.push_str(&rest[..l]);
+                rest = rest[l..].find('\n').map_or("", |e| &rest[l + e..]);
+            }
+            (_, Some(b)) => {
+                out.push_str(&rest[..b]);
+                out.push(' ');
+                rest = rest[b + 2..]
+                    .find("*/")
+                    .map_or("", |e| &rest[b + 2 + e + 2..]);
+            }
+            _ => {
+                out.push_str(rest);
+                break;
+            }
+        }
+    }
+    out.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// [`creating_statements`] of a source text, comments removed.
+fn scanned(text: &str) -> Vec<(&'static str, String, bool)> {
+    creating_statements(&normalised(text))
+}
+
 /// The statements in `text` (lower case, single spaces) that create an
 /// `approval_devices` or `passkeys` row (also schema-qualified), each with
 /// whether `added_by_type` is in its column list. A statement runs to the
@@ -715,7 +752,7 @@ fn creating_statements(text: &str) -> Vec<(&'static str, String, bool)> {
 }
 
 /// The scan reads the column list: an origin only returned does not count,
-/// and a schema-qualified table is found too.
+/// a schema-qualified table is found too, and SQL comments change nothing.
 #[test]
 fn creating_statements_read_the_column_list() {
     let cases = [
@@ -734,9 +771,24 @@ fn creating_statements_read_the_column_list() {
             "passkeys",
             true,
         ),
+        (
+            "INSERT /* a note */ INTO passkeys (id, user_id) VALUES ($1, $2)\"",
+            "passkeys",
+            false,
+        ),
+        (
+            "INSERT INTO approval_devices -- a note\n (id, added_by_type) VALUES ($1, $2)\"",
+            "approval_devices",
+            true,
+        ),
+        (
+            "INSERT INTO passkeys (id, /* where from: */ added_by_type) VALUES ($1, $2)\"",
+            "passkeys",
+            true,
+        ),
     ];
     for (text, table, names_origin) in cases {
-        let found = creating_statements(text);
+        let found = scanned(text);
         assert_eq!(found.len(), 1, "{text}: {found:?}");
         assert_eq!((found[0].0, found[0].2), (table, names_origin), "{text}");
     }
@@ -751,7 +803,7 @@ async fn every_enrolled_authenticator_has_a_parent(pool: PgPool) {
     // 1. Every INSERT into the two tables names the origin.
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut stack = vec![src];
-    let mut sites = 0;
+    let mut sites: Vec<String> = Vec::new();
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
@@ -762,24 +814,31 @@ async fn every_enrolled_authenticator_has_a_parent(pool: PgPool) {
             if path.extension().and_then(|e| e.to_str()) != Some("rs") {
                 continue;
             }
-            // Independent of case and spacing (also across lines).
-            let text = std::fs::read_to_string(&path)
-                .unwrap()
-                .to_lowercase()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            for (table, stmt, names_origin) in creating_statements(&text) {
-                assert!(
-                    names_origin,
-                    "{} creates a {table} row without its origin: {stmt}",
-                    path.display()
-                );
-                sites += 1;
+            // The part from a file's first `#[cfg(test)]` on is checked
+            // too, but only the statements before it count for the floor.
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let (production, tests) = raw.split_at(raw.find("#[cfg(test)]").unwrap_or(raw.len()));
+            for (part, counts) in [(production, true), (tests, false)] {
+                for (table, stmt, names_origin) in scanned(part) {
+                    assert!(
+                        names_origin,
+                        "{} creates a {table} row without its origin: {stmt}",
+                        path.display()
+                    );
+                    if counts {
+                        sites.push(format!("{}: {table}", path.display()));
+                    }
+                }
             }
         }
     }
-    assert!(sites >= 2, "found {sites} creating statements");
+    // Today: the key-device insert of a finished set-up and the passkey
+    // insert of a registration.
+    assert!(
+        sites.len() >= 2,
+        "found {} creating statements: {sites:?}",
+        sites.len()
+    );
 
     // 2. Every way in.
     let app = TestApp::with_passkeys(pool.clone()).await;
