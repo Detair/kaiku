@@ -176,6 +176,56 @@ class KeyDeviceSignOutTest {
         assertEquals("e2", h.repo.local()!!.enrollmentId)
     }
 
+    /**
+     * The server removed this phone as a key (and ended the session with it), but the phone cannot
+     * save that: it signs out the plain way, keeping the key record and its kept push registration,
+     * and says the phone is no longer a key.
+     */
+    @Test fun `a removal the server confirmed signs out also when the phone cannot save it`() = runTest {
+        val h = Harness(backgroundScope)
+        h.store.failWrites = true
+
+        assertEquals(StepUpOutcome.Failed("REMOVED_NOT_SAVED"), h.signOut.signOutAndRemovePhone(activity))
+
+        assertTrue("removeKeyDevice:kd1" in h.api.calls)
+        assertEquals(io.wolftown.kaiku.data.local.AuthSession.LoggedOut, h.authState.session.value)
+        assertTrue(h.repo.local() != null)
+        assertTrue(h.keyStore.hasKey())
+        coVerify(exactly = 0) { h.pushRegistrar.unregisterForLogout(any()) }
+        assertEquals(io.wolftown.kaiku.R.string.confirm_removal_not_saved, io.wolftown.kaiku.ui.auth.removalFailedText(StepUpOutcome.Failed("REMOVED_NOT_SAVED")))
+    }
+
+    /** The same for a key that was a key device only provisionally: its mark is cleared, then the forgetting cannot be saved. */
+    @Test fun `a provisional key removed by the server signs out also when the phone cannot save it`() = runTest {
+        val h = Harness(backgroundScope)
+        h.repo.update(h.repo.record.value!!) { it.copy(provisionalFrom = io.wolftown.kaiku.data.keydevice.KeyDevicePhase.CLAIMED) }
+        h.api.removed = { id ->
+            h.store.failWrites = true
+            io.wolftown.kaiku.domain.model.KeyDevice(id = id, label = "Pixel 8", state = io.wolftown.kaiku.domain.model.KeyDeviceStatus.REVOKED)
+        }
+
+        assertEquals(StepUpOutcome.Failed("REMOVED_NOT_SAVED"), h.signOut.signOutAndRemovePhone(activity))
+
+        assertEquals(io.wolftown.kaiku.data.local.AuthSession.LoggedOut, h.authState.session.value)
+        assertEquals(null, h.repo.record.value!!.provisionalFrom)
+        assertTrue(h.keyStore.hasKey())
+        coVerify(exactly = 0) { h.pushRegistrar.unregisterForLogout(any()) }
+    }
+
+    /** A record replaced before the forgetting is another one: nothing of it is forgotten, and the session stays. */
+    @Test fun `a removal answered for a record replaced before the forgetting keeps the session`() = runTest {
+        val h = Harness(backgroundScope)
+        h.api.removed = { id ->
+            h.repo.saveClaimed(LocalKeyDevice(null, "u1", "https://chat.example.com", UvClass.PER_USE, "e2", "secret"))
+            io.wolftown.kaiku.domain.model.KeyDevice(id = id, label = "Pixel 8", state = io.wolftown.kaiku.domain.model.KeyDeviceStatus.REVOKED)
+        }
+
+        assertEquals(StepUpOutcome.Failed("NOT_FORGOTTEN"), h.signOut.signOutAndRemovePhone(activity))
+
+        assertTrue(h.authState.session.value is io.wolftown.kaiku.data.local.AuthSession.LoggedIn)
+        assertEquals("e2", h.repo.local()!!.enrollmentId)
+    }
+
     @Test fun `a phone the server already removed is forgotten and signed out`() = runTest {
         val h = Harness(backgroundScope)
         // Revoked between the step-up and the DELETE (e.g. "Remove device now" by an admin).

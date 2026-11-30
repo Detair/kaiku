@@ -80,7 +80,15 @@ class KeyDeviceSignOut @Inject constructor(
         // removal on purpose (plan B6, C19 amendment 3): a removal that fails keeps the key and its
         // subscription, and the removal notice still reaches this phone; the server deletes the
         // subscription with the revocation, so the client's DELETE afterwards is best effort.
-        if (!answers.settle(rec, asked, Ask.KEY_DEVICE_REMOVE, answer).forgotten) {
+        val settled = answers.settle(rec, asked, Ask.KEY_DEVICE_REMOVE, answer)
+        if (!settled.forgotten) {
+            // The server removed this phone as a key (and ended this session with it), but the phone
+            // could not save that: it signs out the plain way, which keeps the key record and the kept
+            // push registration; "Confirm it's you" clears both once the phone can save again.
+            if (keyDevices.removedButNotSaved(rec, settled)) {
+                authRepository.logout()
+                return StepUpOutcome.Failed("REMOVED_NOT_SAVED")
+            }
             return StepUpOutcome.Failed(answer.code ?: if (answer.status == 200) "NOT_FORGOTTEN" else "HTTP_${answer.status}")
         }
         authRepository.logout()

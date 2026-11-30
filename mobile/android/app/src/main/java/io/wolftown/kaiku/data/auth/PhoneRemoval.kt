@@ -25,6 +25,7 @@ import io.wolftown.kaiku.data.keydevice.KeyDevicePhase
 import io.wolftown.kaiku.data.keydevice.KeyDeviceRepository
 import io.wolftown.kaiku.data.keydevice.ServerAnswer
 import io.wolftown.kaiku.data.keydevice.ServerSilence
+import io.wolftown.kaiku.data.keydevice.StoredKeyDevice
 import io.wolftown.kaiku.data.keydevice.Verdict
 import io.wolftown.kaiku.data.keydevice.isNoAnswer
 import io.wolftown.kaiku.di.AuthCoroutineScope
@@ -63,6 +64,15 @@ suspend fun RemovedPhonePush.dropAfterKeyGone(userId: String) {
         Logger.getLogger("RemovedPhonePush").warning("Push registration not dropped after the key went: ${e.javaClass.simpleName}")
     }
 }
+
+/**
+ * The server's answer said that the key device of [rec] is gone (removed, or not known as one), the
+ * phone could not forget it, and the stored record is still this very one: removed on the server,
+ * and only the phone could not save that. A record that changed meanwhile is another one.
+ */
+internal fun KeyDeviceRepository.removedButNotSaved(rec: StoredKeyDevice, settled: KeyAnswers.Settled): Boolean =
+    !settled.forgotten && (settled.verdict == Verdict.REMOVED || settled.verdict == Verdict.KEY_GONE) &&
+        record.value?.sameAs(rec) == true
 
 /** How a removal of this phone ended. */
 sealed interface RemovalResult {
@@ -205,12 +215,12 @@ class PhoneRemoval @Inject constructor(
             if (removed.id != id || removed.state != KeyDeviceStatus.REVOKED) return RemovalResult.Failed("UNEXPECTED_ANSWER")
             // The server ended this session with the removal (the revocation's cascade).
             endedByServer = true
-            if (!answers.settle(current, origin, ask, ServerAnswer(200)).forgotten) {
+            val removedSettled = answers.settle(current, origin, ask, ServerAnswer(200))
+            if (!removedSettled.forgotten) {
                 // Removed on the server. Still this record, so the phone could not clear it: said so
                 // (the next tap is answered as for a removed key, and the phone forgets it then). A
                 // record that changed meanwhile is another one, and nothing of it is forgotten.
-                val same = keyDevices.record.value?.sameAs(current) == true
-                return RemovalResult.Failed(if (same) "REMOVED_NOT_SAVED" else "NOT_FORGOTTEN")
+                return RemovalResult.Failed(if (keyDevices.removedButNotSaved(current, removedSettled)) "REMOVED_NOT_SAVED" else "NOT_FORGOTTEN")
             }
             // The server dropped the phone's push subscription with the removal; what the phone
             // still keeps of that registration goes too (no request, nothing of another session).
@@ -244,8 +254,7 @@ class PhoneRemoval @Inject constructor(
                 // The server has no key device for this install, but the phone could not forget the
                 // record: still this record, so that is said (the next tap clears it once the phone
                 // can save again). A record that changed meanwhile is another one.
-                val same = keyDevices.record.value?.sameAs(current) == true
-                return RemovalResult.Failed(if (same) "REMOVED_NOT_SAVED" else "NOT_FORGOTTEN")
+                return RemovalResult.Failed(if (keyDevices.removedButNotSaved(current, settled)) "REMOVED_NOT_SAVED" else "NOT_FORGOTTEN")
             }
             return RemovalResult.Failed(e.normalizedCode ?: "HTTP_${e.status.value}")
         } catch (_: IOException) {
