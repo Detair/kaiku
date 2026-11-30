@@ -5,6 +5,7 @@ use uuid::Uuid;
 use super::{account, audit, CliCtx, CliIo};
 use crate::approvals::devices::{after_revoke, find, revoke_tx, RevokeReason};
 use crate::approvals::error::ApprovalError;
+use crate::auth::strong::AuthenticatorRef;
 use crate::security_events::Actor;
 
 fn when(t: Option<chrono::DateTime<chrono::Utc>>) -> String {
@@ -26,20 +27,29 @@ struct Listed {
     last_used_at: Option<chrono::DateTime<chrono::Utc>>,
     added_by_type: Option<String>,
     added_by_id: Option<Uuid>,
+    /// The parent's id when it is a row of this account (else `None`).
+    parent_id: Option<Uuid>,
     parent_label: Option<String>,
 }
 
-/// "added through …", "no parent" or "origin unknown".
+/// "added through …", "no parent" or "origin unknown". The parent's label
+/// and id only when it is a row of this account.
 fn origin(l: &Listed) -> String {
     match (l.added_by_type.as_deref(), l.added_by_id) {
         (Some("none"), _) => {
             "added through: nothing (set up without another phone or passkey)".into()
         }
-        (Some(kind), Some(id)) => format!(
-            "added through: {} '{}' {id}",
-            kind_name(kind),
-            l.parent_label.as_deref().unwrap_or("?")
-        ),
+        (Some(kind), Some(_)) => match l.parent_id {
+            Some(id) => format!(
+                "added through: {} '{}' {id}",
+                kind_name(kind),
+                l.parent_label.as_deref().unwrap_or("?")
+            ),
+            None => format!(
+                "added through: a {} that is not among this account's phones and passkeys",
+                kind_name(kind)
+            ),
+        },
         _ => "added through: unknown (set up before this was recorded)".into(),
     }
 }
@@ -67,7 +77,7 @@ pub async fn list(ctx: &CliCtx, username: &str, io: &mut impl CliIo) -> anyhow::
                     created_at, last_used_at, added_by_type, added_by_id
                FROM passkeys WHERE user_id = $1
          )
-         SELECT a.*, p.label AS parent_label
+         SELECT a.*, p.id AS parent_id, p.label AS parent_label
            FROM a LEFT JOIN a p ON p.kind = a.added_by_type AND p.id = a.added_by_id
           ORDER BY a.kind = 'passkey', a.created_at, a.id",
     )
@@ -109,10 +119,15 @@ fn through_text(t: &serde_json::Value) -> String {
     )
 }
 
-/// " (through …)" behind a line whose `by` is not the removed one itself.
-fn by_suffix(item: &serde_json::Value, removed: Uuid) -> String {
+/// " (through …)" behind a line whose `by` is not the removed one itself
+/// (the same kind and the same id).
+fn by_suffix(item: &serde_json::Value, removed: AuthenticatorRef) -> String {
     match item.get("by") {
-        Some(by) if by["id"].as_str() != Some(removed.to_string().as_str()) && by.is_object() => {
+        Some(by)
+            if by.is_object()
+                && !(by["type"].as_str() == Some(removed.as_str())
+                    && by["id"].as_str() == Some(removed.id.to_string().as_str())) =>
+        {
             format!(" {}", through_text(by))
         }
         _ => String::new(),
@@ -122,7 +137,7 @@ fn by_suffix(item: &serde_json::Value, removed: Uuid) -> String {
 /// The readable lines of what the removal of `removed` names (its event's
 /// `details`).
 #[must_use]
-pub fn describe_named(details: &serde_json::Value, removed: Uuid) -> Vec<String> {
+pub fn describe_named(details: &serde_json::Value, removed: AuthenticatorRef) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(keys) = details["replaced_keys"].as_array() {
         for k in keys {
@@ -302,9 +317,61 @@ pub async fn remove(
         revoked.label
     ));
     if let Some(details) = details {
-        for line in describe_named(&details, row.id) {
+        for line in describe_named(&details, AuthenticatorRef::key_device(row.id)) {
             io.print(&line);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn listed(added_by_type: &str, parent_id: Option<Uuid>) -> Listed {
+        Listed {
+            kind: "key_device".into(),
+            id: Uuid::new_v4(),
+            state: "active".into(),
+            label: "Phone".into(),
+            via: "own".into(),
+            created_at: chrono::Utc::now(),
+            last_used_at: None,
+            added_by_type: Some(added_by_type.into()),
+            added_by_id: Some(Uuid::from_u128(7)),
+            parent_id,
+            parent_label: parent_id.map(|_| "Old phone".to_string()),
+        }
+    }
+
+    /// A stored parent that is not a row of the account: neither its id nor
+    /// a label is printed.
+    #[test]
+    fn origin_prints_only_a_parent_of_the_account() {
+        let foreign = origin(&listed("key_device", None));
+        assert_eq!(
+            foreign,
+            "added through: a key phone that is not among this account's phones and passkeys"
+        );
+        assert!(!foreign.contains(&Uuid::from_u128(7).to_string()));
+        let own = origin(&listed("passkey", Some(Uuid::from_u128(7))));
+        assert_eq!(
+            own,
+            format!("added through: passkey 'Old phone' {}", Uuid::from_u128(7))
+        );
+    }
+
+    /// The suffix is left out only for the removed one itself: a `by` of
+    /// the other kind with the same id keeps it.
+    #[test]
+    fn by_suffix_compares_kind_and_id() {
+        let id = Uuid::from_u128(9);
+        let item = |kind: &str| serde_json::json!({"set_at": "t", "by": {"type": kind, "id": id, "label": "Same id"}});
+        let removed = AuthenticatorRef::key_device(id);
+        assert_eq!(by_suffix(&item("key_device"), removed), "");
+        assert_eq!(
+            by_suffix(&item("passkey"), removed),
+            format!(" (through passkey 'Same id' {id})")
+        );
+    }
 }
