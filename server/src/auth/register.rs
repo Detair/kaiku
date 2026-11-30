@@ -4,6 +4,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use axum_extra::extract::CookieJar;
+use sqlx::PgConnection;
 use validator::Validate;
 
 use super::client_class::ClientClass;
@@ -17,12 +18,14 @@ use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
 use crate::setup::code as setup_code;
 
 /// Fail closed unless local accounts are allowed and the registration policy
-/// is `open` (a database error denies registration).
-async fn require_local_and_open(state: &AppState) -> AuthResult<()> {
-    if !get_auth_methods_allowed(&state.db).await?.local {
+/// is `open` (a database error denies registration). Reads through `conn`:
+/// under the setup lock that is the registration's own transaction, so the
+/// check never waits for a second connection from the pool.
+async fn require_local_and_open(conn: &mut PgConnection) -> AuthResult<()> {
+    if !get_auth_methods_allowed(&mut *conn).await?.local {
         return Err(AuthError::AuthMethodDisabled);
     }
-    let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
+    let reg_policy_value = db::get_config_value(&mut *conn, "registration_policy")
         .await
         .map_err(|e| {
             tracing::error!(
@@ -103,7 +106,8 @@ pub async fn register(
         first_run.no_accounts
     };
     if !fresh {
-        require_local_and_open(&state).await?;
+        let mut conn = state.db.acquire().await?;
+        require_local_and_open(&mut conn).await?;
     }
 
     // Check username uniqueness (outside transaction - UNIQUE constraint will catch races)
@@ -195,7 +199,7 @@ pub async fn register(
         setup_code::clear(&mut tx).await?;
     } else if fresh {
         // Another registration became the first account meanwhile.
-        require_local_and_open(&state).await?;
+        require_local_and_open(&mut tx).await?;
     }
 
     // Create user (inline to use transaction)

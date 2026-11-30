@@ -420,6 +420,52 @@ async fn a_registration_while_the_first_account_commits_closed_is_registration_d
     );
 }
 
+/// Two registrations with the right code at once, on a server whose pool
+/// has a single connection: the one that waits at the setup lock reads the
+/// policy through its own transaction, so it never waits for a second
+/// connection. One becomes the first account, the other gets the policy's
+/// answer; none gets a server error.
+async fn two_with_the_code_on_a_pool_of_one(policy: &str, pool: PgPool) -> Vec<(u16, Value)> {
+    set_policy(&pool, policy).await;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(std::time::Duration::from_secs(2))
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = TestApp::with_pool(one).await;
+    let code = new_code(&app).await;
+    let a = register(&app, json!({"username": "erste", "setup_code": code}));
+    let b = register(&app, json!({"username": "zweite", "setup_code": code}));
+    let (a, b) = tokio::join!(a, b);
+    let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM system_admins")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(admins, 1);
+    let mut answers = vec![a, b];
+    answers.sort_by_key(|(s, _)| *s);
+    answers
+}
+
+#[sqlx::test]
+async fn two_with_the_code_on_a_pool_of_one_closed(pool: PgPool) {
+    let answers = two_with_the_code_on_a_pool_of_one("closed", pool).await;
+    let got: Vec<_> = answers.iter().map(|(s, b)| refused(*s, b)).collect();
+    assert_eq!(
+        got,
+        [(201, None), (403, Some("REGISTRATION_DISABLED"))],
+        "{answers:?}"
+    );
+}
+
+#[sqlx::test]
+async fn two_with_the_code_on_a_pool_of_one_open(pool: PgPool) {
+    let answers = two_with_the_code_on_a_pool_of_one("open", pool).await;
+    let got: Vec<_> = answers.iter().map(|(s, _)| *s).collect();
+    assert_eq!(got, [201, 201], "{answers:?}");
+}
+
 #[sqlx::test]
 async fn a_failed_registration_does_not_use_the_code_up(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
