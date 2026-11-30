@@ -154,13 +154,16 @@ live_script_test() {
 other_user="If the server connects to Valkey as another, restricted user, check as that user: valkey-cli --user <user> SCRIPT LOAD \"return 1\" must print a hash"
 see_docs="(docs: configuration/rate-limiting.md, The Server Does Not Start)"
 
-if ! last_start_log=$(docker logs canis-server 2>&1 \
-    | awk '/"message":"Starting Kaiku Server"/ { buf = ""; seen = 1 }
-           { buf = buf $0 "\n" }
-           END { if (seen) printf "%s", buf; else print "NO-START-LINE" }'
-    exit "${PIPESTATUS[0]}"); then
+# The log is read as a stream: only whether a start was seen and the last
+# limiter message since the latest start are kept, never the log itself.
+if ! outcome=$(docker logs canis-server 2>&1 \
+    | awk '/"message":"Starting Kaiku Server"/ { seen = 1; out = ""; next }
+           seen && match($0, /"message":"(the server does not start: rate limiter not loaded"|Rate limiter initialization failed|Rate limiter initialized"|Rate limiting disabled by configuration")/) {
+               out = substr($0, RSTART + 11, RLENGTH - 11); sub(/"$/, "", out) }
+           END { if (seen) print out; else print "NO-START-LINE" }'
+    s=("${PIPESTATUS[@]}"); [ "${s[0]}" -eq 0 ] && [ "${s[1]}" -eq 0 ]); then
     fail "could not read the canis-server logs"
-elif [ "$last_start_log" = "NO-START-LINE" ]; then
+elif [ "$outcome" = "NO-START-LINE" ]; then
     # The log no longer reaches back to the last start (rotated or emptied):
     # it proves nothing either way. Only the live test can tell.
     live=$(live_script_test)
@@ -173,8 +176,6 @@ elif [ "$last_start_log" = "NO-START-LINE" ]; then
             fail "cannot tell from the server's log whether the rate limiter loaded (its last start is no longer in the log), and the live test on canis-valkey could not run: ${live#unavailable:}. Test as the server's Valkey user: valkey-cli SCRIPT LOAD \"return 1\" must print a hash" ;;
     esac
 else
-    outcome=$(grep -oE '"message":"(the server does not start: rate limiter not loaded"|Rate limiter initialization failed|Rate limiter initialized"|Rate limiting disabled by configuration")' <<<"$last_start_log" \
-        | tail -n 1 | sed -e 's/^"message":"//' -e 's/"$//')
     case "$outcome" in
         "the server does not start: rate limiter not loaded")
             fail "the server's last start was refused: its rate limiter could not load its scripts into Valkey — allow SCRIPT LOAD for the server's Valkey user first $see_docs" ;;

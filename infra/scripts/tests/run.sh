@@ -160,6 +160,14 @@ check "preflight 7: empty log, no live test: fails" grep -q "✗ cannot tell fro
 out=$(FAKE_DOCKER_LOGS_FAIL=1 pf)
 check "preflight 7: unreadable log fails" grep -q "✗ could not read the canis-server logs" <<<"$out"
 
+# An `awk` that dies while reading the log: the check must not read that as
+# a start without a limiter message.
+mkdir -p "$WORK/badawk"
+printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 2\n' >"$WORK/badawk/awk"
+chmod +x "$WORK/badawk/awk"
+out=$(PATH="$WORK/badawk:$PATH" FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" pf)
+check "preflight 7: log reader fails: fails" grep -q "✗ could not read the canis-server logs" <<<"$out"
+
 if [ "$FAILED" -gt 0 ]; then
     echo "$FAILED check(s) failed"
     exit 1
