@@ -825,6 +825,10 @@ async fn late_answer_for_an_old_address_leaves_the_new_one(pool: PgPool) {
             "{what}: same row"
         );
         // The old address's answer arrives.
+        assert!(
+            !delivery.is_finished(),
+            "{what}: the send was still waiting for its answer"
+        );
         gate.add_permits(1);
         delivery.await.unwrap();
 
