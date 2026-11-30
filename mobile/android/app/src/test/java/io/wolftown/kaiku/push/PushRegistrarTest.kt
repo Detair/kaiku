@@ -739,6 +739,9 @@ class PushRegistrarTest {
         userId = null
 
         io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        // The pass holds on for longer than any short wait: the drop is still there when it lets go.
+        advanceTimeBy(5_000)
+        assertNotNull(store.record)
         gate.complete(Unit)
         runCurrent()
 

@@ -267,6 +267,20 @@ class AppLinkCheckTest(unittest.TestCase):
         self.assertIn("http://example.com/other", tree)
         self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(tree, HOST))
 
+    def test_a_namespace_line_ends_before_the_next_element_at_its_depth(self):
+        # An element that declares a prefix itself: its namespace line stands at the depth of the
+        # element's siblings, the element one level deeper. The activity after it is outside it.
+        tree = manifest(setup_filter(), enabled="false")
+        tree = tree.replace(f"{NS}:enabled(0x01010000)=false", "android:enabled(0x01010000)=false")
+        tree = tree.replace(
+            "          E: activity (line=60)\n",
+            "          N: android=http://example.com/other (line=50)\n"
+            "            E: meta-data (line=50)\n"
+            "          E: activity (line=60)\n",
+        )
+        self.assertIn("http://example.com/other", tree)
+        self.assertEqual(["setup filter on a MainActivity that is not enabled"], check.problems(tree, HOST))
+
     def test_a_port_fails(self):
         tree = manifest(setup_filter(data=[("scheme", "https"), ("host", HOST), ("port", "8443"), ("path", "/setup")]))
         self.assertTrue(check.problems(tree, HOST))
