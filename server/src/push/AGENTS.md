@@ -89,8 +89,8 @@ channel.
   outbox sender may still be sending (the sweep never waits for a push
   service on any step). A recipient's subscriptions are
   sent to at the same time (`deliver_with_report`); a send ends when the
-  slowest address answers or times out (10 s without an answer). Within a
-  sweep sender a recipient's pushes still go one after another inside the
+  slowest address answers or times out (each HTTP request to a provider
+  times out after 10 s). Within a sweep sender a recipient's pushes still go one after another inside the
   30 s, so an address that never answers slows each of them and those not
   started by then are not sent. The limit applies only to the sweep's
   outbox and follow-up pushes: every other delivery (one a request starts,

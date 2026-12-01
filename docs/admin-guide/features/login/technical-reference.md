@@ -819,8 +819,8 @@ events per run) and those of deliveries still running. The 30 s limit per recipi
 the sweep's outbox and follow-up pushes; every other delivery (the one a request starts, for its own
 events or for left-over ones, and the events the sweep's account-request and reminder steps record)
 sends each push right after its event, without that limit. A recipient's subscriptions are sent to
-at the same time; a send ends when the slowest address answers or times out (a request that gets no
-answer times out after 10 s). In the sweep's senders a recipient's pushes go one after another
+at the same time; a send ends when the slowest address answers or times out (each request to a
+provider times out after 10 s). In the sweep's senders a recipient's pushes go one after another
 within the 30 s, so an address that never answers still slows each of them, and those that have not
 started by then are not sent. A push recorded as sent that then fails, times out, is cut off by the limit or
 by a server stop is not sent again; this holds for the immediate push too. A refused or timed-out push leaves a WARN line with the notice id and the
