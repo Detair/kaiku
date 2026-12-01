@@ -1032,7 +1032,8 @@ Server → client event, sent only to the socket that owned the removed voice pe
   The other participants get the normal `voice_user_left`. The removal runs to its end also when the client
   that made the change abandons its request. If the request is abandoned before the removal started, the
   removed user's own connection finds the lost access itself (woken by the change, at the latest with its
-  periodic re-check, about a minute) and the removal follows with `permission_lost`. `session_replaced` goes to the old socket when the
+  periodic re-check, about a minute) and the removal follows with `permission_lost`; after a change that also
+  ends the person's sessions (an admin's ban) the connection is closed instead and the seat leaves with it. `session_replaced` goes to the old socket when the
   same user joins the same room from another socket (sent since 2026-11-20): only that socket gets it, the old
   peer's connections are closed and its tracks, screen shares and webcam leave the room (others get
   `screen_share_stopped` / `webcam_stopped` with reason `replaced`, then a subscriber offer without the old

@@ -325,7 +325,9 @@ impl ScreenShareLimiter {
     /// reached the store (a store error at a stop) left it higher, so it is
     /// lowered to the room's count and the start is tried once more. A
     /// store error refuses the start with that error. So the store's counter
-    /// decides nothing beyond the room's count; it only has to agree.
+    /// refuses a start the room's count allows only on a store error, or
+    /// when starts that arrive together meet a counter a lost release left
+    /// high (one of them is then refused; starting again works).
     pub async fn reserve(
         &self,
         counter: &ShareCounter,
@@ -371,7 +373,8 @@ impl ScreenShareLimiter {
     }
 
     /// Release `count` slots of a room whose own count is `held`. The slots
-    /// stop counting as held once the store was asked, whatever it answered.
+    /// stop counting as held when the store has answered the release (or the
+    /// call failed), whatever it answered.
     pub async fn release(&self, counter: &ShareCounter, held: &AtomicI64, count: usize) {
         if count == 0 {
             return;

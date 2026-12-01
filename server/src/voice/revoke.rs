@@ -17,7 +17,8 @@
 //! change's epoch bump, a failed check retried; at the latest on its
 //! backstop, every session re-check period of at most 60 s, the first one
 //! 50–70 s after the socket opened at the default of 60 s) and removes it
-//! with `permission_lost`.
+//! with `permission_lost`. A change that also ends the person's sessions (an
+//! admin's ban) closes that socket instead, and the seat leaves with it.
 
 use std::sync::Arc;
 
