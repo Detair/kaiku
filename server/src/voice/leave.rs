@@ -285,7 +285,9 @@ pub async fn leave_all(
 /// Only seats whose signaling queue is `tx` are removed, so closing one of
 /// several sockets of the same user does not end a call running on another.
 /// A socket may hold seats in several rooms; each is removed with its own
-/// session. Errors are logged; socket cleanup always continues.
+/// session, side by side, so a seat whose connection is slow to close keeps
+/// no other seat of the socket in its room. Errors are logged; socket
+/// cleanup always continues.
 pub async fn leave_voice_on_socket_close(
     sfu: &Arc<SfuServer>,
     pool: &PgPool,
@@ -293,21 +295,28 @@ pub async fn leave_voice_on_socket_close(
     tx: &mpsc::Sender<OutboundMsg>,
     limiter: Option<&ScreenShareLimiter>,
 ) {
-    for (channel_id, session_id) in sfu.find_peers_owned_by(user_id, tx).await {
-        info!(
-            user_id = %user_id,
-            channel_id = %channel_id,
-            "Removing voice peer of closed socket"
-        );
-        if let Err(e) =
-            leave_voice_internal(sfu, pool, user_id, channel_id, limiter, Some(session_id)).await
-        {
-            warn!(
-                user_id = %user_id,
-                channel_id = %channel_id,
-                error = %e,
-                "Failed to remove voice peer on socket close"
-            );
-        }
-    }
+    let seats = sfu.find_peers_owned_by(user_id, tx).await;
+    futures::future::join_all(
+        seats
+            .into_iter()
+            .map(|(channel_id, session_id)| async move {
+                info!(
+                    user_id = %user_id,
+                    channel_id = %channel_id,
+                    "Removing voice peer of closed socket"
+                );
+                if let Err(e) =
+                    leave_voice_internal(sfu, pool, user_id, channel_id, limiter, Some(session_id))
+                        .await
+                {
+                    warn!(
+                        user_id = %user_id,
+                        channel_id = %channel_id,
+                        error = %e,
+                        "Failed to remove voice peer on socket close"
+                    );
+                }
+            }),
+    )
+    .await;
 }
