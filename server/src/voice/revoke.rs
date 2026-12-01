@@ -8,9 +8,16 @@
 //! the socket that owned the voice peer. A deleted channel removes everyone,
 //! a ban removes the user from every room.
 //!
-//! Rooms live in this process (single node), so this runs synchronously in
-//! the request that made the change. A database error keeps the participant;
-//! the socket's periodic re-check catches up within a minute.
+//! Rooms live in this process (single node). The request that made the
+//! change waits for the removal, which runs in a task of its own
+//! (`ws::access::access_changed`), so a request its client abandons does not
+//! stop a removal half way. A database error keeps the participant, and a
+//! request abandoned before the removal started removes nobody: in both cases
+//! the participant's own socket finds the lost access itself (woken by the
+//! change's epoch bump, a failed check retried; at the latest on its
+//! backstop, every session re-check period of at most 60 s, the first one
+//! 50–70 s after the socket opened at the default of 60 s) and removes it
+//! with `permission_lost`.
 
 use std::sync::Arc;
 

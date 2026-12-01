@@ -952,10 +952,13 @@ Media of a participant reaches others only under a source the server accepted.
   an accepted start queued before it runs again gives it that announcement.) That track is dropped as an unannounced one
   (`VIDEO_SOURCE_UNANNOUNCED`) and never binds to a later start. A client that adds its track only after the
   acknowledgement is not affected.
-- Share limit and store failures: if a release did not reach the store (a store error at a stop, an expiry, a
-  leave or a replacement), the next start that would be refused for the channel limit compares the store's count
-  with the slots the room itself holds (live shares plus starts and releases under way), corrects it and tries
-  once more. A room really at its limit is still refused.
+- Share limit and store failures: the room's own count of its slots (live shares plus starts and releases under
+  way) decides first: a start in a room that already holds as many slots as the channel limit is refused
+  (`SCREEN_SHARE_LIMIT`) without asking the store, also after the store's counter expired (a day after its last
+  change, while a share can run longer). Below the limit the store's counter is asked as well. If a release did
+  not reach the store (a store error at a stop, an expiry, a leave or a replacement), the store's counter is
+  higher than the room's count; a start it refuses for the limit corrects it to the room's count and tries once
+  more. A store error refuses the start (`INTERNAL_ERROR`).
 - An accepted start whose track has not arrived 10 s after the acknowledgement ends by itself: the slot is
   released and the room gets the normal `screen_share_stopped` / `webcam_stopped` with `reason: "no_media"`.
 - `voice_screen_share_stop` and `voice_webcam_stop` are never rate-limited: a stop is always applied.
@@ -1026,7 +1029,10 @@ Server → client event, sent only to the socket that owned the removed voice pe
 - Server: sent when a user is removed from a voice room by something other than their own leave or their own
   socket closing (kick → `kicked`; ban → `banned`; leaving the server, a role or permission change that takes
   `VIEW_CHANNEL` or `VOICE_CONNECT` away → `permission_lost`; channel or server deleted → `channel_deleted`).
-  The other participants get the normal `voice_user_left`. `session_replaced` goes to the old socket when the
+  The other participants get the normal `voice_user_left`. The removal runs to its end also when the client
+  that made the change abandons its request. If the request is abandoned before the removal started, the
+  removed user's own connection finds the lost access itself (woken by the change, at the latest with its
+  periodic re-check, about a minute) and the removal follows with `permission_lost`. `session_replaced` goes to the old socket when the
   same user joins the same room from another socket (sent since 2026-11-20): only that socket gets it, the old
   peer's connections are closed and its tracks, screen shares and webcam leave the room (others get
   `screen_share_stopped` / `webcam_stopped` with reason `replaced`, then a subscriber offer without the old

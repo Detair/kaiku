@@ -422,9 +422,12 @@ pub struct Room {
     pub share_counter: super::screen_share::ShareCounter,
     /// The slots of `share_counter` this room holds, by its own count: live
     /// shares plus starts and releases in flight (a slot counts from before
-    /// its reservation until its release was sent). Authoritative in this
-    /// single-process server; a start refused for the limit lowers the
-    /// store's counter to it (see `ScreenShareLimiter::reserve`).
+    /// its reservation until the store answered its release, or the release
+    /// failed). It decides first whether a share may start: a room holding
+    /// as many slots as its limit is refused without asking the store, also
+    /// after the store's counter expired. A start the store refuses below
+    /// that lowers the store's counter to it (see
+    /// `ScreenShareLimiter::reserve`).
     pub held_share_slots: Arc<std::sync::atomic::AtomicI64>,
 }
 

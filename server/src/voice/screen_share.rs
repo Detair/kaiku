@@ -316,13 +316,16 @@ impl ScreenShareLimiter {
     /// Reserve a slot for a room whose own count of the slots it holds is
     /// `held` (see [`crate::voice::sfu::Room::held_share_slots`]).
     ///
-    /// The slot counts as held before the store is asked. When the store
-    /// refuses for the limit, its counter is compared with the slots the
-    /// room holds: a release that never reached the store (a store error
-    /// at a stop) left it higher, so it is lowered to the room's count and
-    /// the start is tried once more. Never lowered below what the room
-    /// holds, so a room really at its limit is still refused. A store error
-    /// during that comparison refuses the start with that error.
+    /// The room's own count decides first: when the room already holds
+    /// `max_shares` slots, the start is refused without asking the store
+    /// and the count is left as it was (this also holds the limit after the
+    /// store's counter expired). Otherwise the slot counts as held before
+    /// the store is asked. When the store refuses for the limit, its counter
+    /// is compared with the slots the room holds: a release that never
+    /// reached the store (a store error at a stop) left it higher, so it is
+    /// lowered to the room's count and the start is tried once more. A
+    /// store error refuses the start with that error. So the store's counter
+    /// decides nothing beyond the room's count; it only has to agree.
     pub async fn reserve(
         &self,
         counter: &ShareCounter,
