@@ -1217,6 +1217,10 @@ async fn share_stopped_while_its_track_waits_for_the_seat_is_not_forwarded(pool:
     // expiry holds the seat's media lock while it announces the stop.
     a.send(webcam_start(f.voice));
     a.next_event("webcam_started", WAIT).await;
+    // The share's own expiry (also ANNOUNCEMENT_TTL) must come due well after
+    // the webcam's: started right after the webcam, it would race the stop
+    // for the seat and could end the share itself.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let stream = Uuid::new_v4();
     a.send(share_start(f.voice, stream));
     a.next_event("screen_share_started", WAIT).await;
@@ -1252,7 +1256,12 @@ async fn share_stopped_while_its_track_waits_for_the_seat_is_not_forwarded(pool:
     tokio::time::sleep(Duration::from_millis(700)).await;
     pause.release.notify_one();
 
-    b.next_event("screen_share_stopped", WAIT).await;
+    // The share ended by the stop, not by its own expiry.
+    let stopped = b.next_event("screen_share_stopped", WAIT).await;
+    assert_eq!(
+        stopped["reason"], "user_stopped",
+        "the share ended otherwise"
+    );
     tokio::time::sleep(Duration::from_secs(2)).await;
     let share = format!("{}:screen_video:{stream}", a.user_id);
     assert_eq!(
