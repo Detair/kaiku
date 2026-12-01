@@ -2965,6 +2965,20 @@ mod negotiation_tests {
         );
     }
 
+    /// A seat keeps only the refused shares that may still take a track:
+    /// noting a refusal drops the expired ones, so a seat that is refused
+    /// again and again and sends no track keeps no history.
+    #[tokio::test]
+    async fn noting_a_refused_share_drops_the_expired_ones() {
+        let (_sfu, peer, _rx, _client) = setup().await;
+        for _ in 0..5 {
+            peer.note_refused_share(tokio::time::Instant::now());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        peer.note_refused_share(tokio::time::Instant::now() + std::time::Duration::from_secs(3));
+        assert_eq!(peer.refused_share_notes(), 1, "expired refusals were kept");
+    }
+
     /// An answer to an older offer with the same number of media sections
     /// (a track was removed in between, so a section changed direction) is
     /// ignored too.

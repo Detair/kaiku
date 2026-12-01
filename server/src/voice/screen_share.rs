@@ -321,7 +321,8 @@ impl ScreenShareLimiter {
     /// room holds: a release that never reached the store (a store error
     /// at a stop) left it higher, so it is lowered to the room's count and
     /// the start is tried once more. Never lowered below what the room
-    /// holds, so a room really at its limit is still refused.
+    /// holds, so a room really at its limit is still refused. A store error
+    /// during that comparison refuses the start with that error.
     pub async fn reserve(
         &self,
         counter: &ShareCounter,
@@ -349,7 +350,7 @@ impl ScreenShareLimiter {
                     Ok(_) => Err(ScreenShareError::LimitReached),
                     Err(e) => {
                         warn!(counter = %counter, error = ?e, "Could not compare the screen share counter");
-                        Err(ScreenShareError::LimitReached)
+                        Err(e)
                     }
                 }
             }

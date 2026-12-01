@@ -431,12 +431,27 @@ impl Peer {
     /// announcement: one waiting for an announcement now, or one that
     /// arrives before `until` while no announcement is queued. That track
     /// is dropped like an unannounced one and never binds to a later start.
+    ///
+    /// Refusals whose period has passed are dropped when a new one is noted.
     pub fn note_refused_share(&self, until: tokio::time::Instant) {
+        let now = tokio::time::Instant::now();
+        let mut refused = self
+            .refused_shares
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        refused.retain(|until| *until >= now);
+        refused.push(until);
+        drop(refused);
+        self.announced.notify_waiters();
+    }
+
+    /// How many refused shares this seat keeps noted.
+    #[cfg(test)]
+    pub(crate) fn refused_share_notes(&self) -> usize {
         self.refused_shares
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(until);
-        self.announced.notify_waiters();
+            .len()
     }
 
     /// Use up the oldest refused share that may still take a track.
