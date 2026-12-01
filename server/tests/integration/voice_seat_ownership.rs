@@ -717,3 +717,107 @@ async fn a_lost_release_does_not_block_sharing(pool: PgPool) {
     assert_eq!(refused["code"], "SCREEN_SHARE_LIMIT", "{refused}");
     assert_eq!(r.slots().await, 1);
 }
+
+/// A room at its share limit refuses a further start by its own count, also
+/// when the store's counter is gone (it expires a day after its last
+/// change, while a share can run longer).
+#[sqlx::test]
+async fn a_room_at_its_limit_refuses_after_its_counter_expired(pool: PgPool) {
+    let mut r = room(pool).await;
+    sqlx::query("UPDATE channels SET max_screen_shares = 1 WHERE id = $1")
+        .bind(r.voice)
+        .execute(&r.app.pool)
+        .await
+        .expect("limit");
+    send(&mut r.viewer, share_start(r.voice, Uuid::new_v4())).await;
+    next_ws_event(&mut r.viewer, "screen_share_started", WAIT).await;
+    r.release_slots().await;
+    assert_eq!(r.slots().await, 0, "the counter is gone");
+
+    let mut ws = joined(&r.server, &r.token, r.voice).await;
+    send(&mut ws, share_start(r.voice, Uuid::new_v4())).await;
+    let answer = share_answer(&mut ws).await;
+    assert_eq!(
+        answer["code"], "SCREEN_SHARE_LIMIT",
+        "not refused: {answer}"
+    );
+    let room = r.app.state.sfu.get_room(r.voice).await.expect("room");
+    assert_eq!(
+        room.screen_shares.read().await.len(),
+        1,
+        "a second share runs"
+    );
+}
+
+/// A start the room's own count refuses does not reach the store: the
+/// store's counter (value and expiry) and the room's count stay as they
+/// were.
+#[sqlx::test]
+async fn a_start_refused_by_the_rooms_count_leaves_the_store_alone(pool: PgPool) {
+    let mut r = room(pool).await;
+    sqlx::query("UPDATE channels SET max_screen_shares = 1 WHERE id = $1")
+        .bind(r.voice)
+        .execute(&r.app.pool)
+        .await
+        .expect("limit");
+    send(&mut r.viewer, share_start(r.voice, Uuid::new_v4())).await;
+    next_ws_event(&mut r.viewer, "screen_share_started", WAIT).await;
+    // A counter that a store start would raise and give a day's expiry.
+    let key = r.counter_key().await.expect("counter key");
+    let () = r
+        .app
+        .state
+        .redis
+        .set(
+            &key,
+            0,
+            Some(fred::types::Expiration::EX(1000)),
+            None,
+            false,
+        )
+        .await
+        .expect("set counter");
+
+    let mut ws = joined(&r.server, &r.token, r.voice).await;
+    send(&mut ws, share_start(r.voice, Uuid::new_v4())).await;
+    let answer = share_answer(&mut ws).await;
+    assert_eq!(
+        answer["code"], "SCREEN_SHARE_LIMIT",
+        "not refused: {answer}"
+    );
+
+    assert_eq!(r.slots().await, 0, "the store's counter changed");
+    let ttl: i64 = r.app.state.redis.ttl(&key).await.expect("ttl");
+    assert!(
+        (0..=1000).contains(&ttl),
+        "the store's counter was renewed: {ttl}"
+    );
+    let room = r.app.state.sfu.get_room(r.voice).await.expect("room");
+    assert_eq!(
+        room.held_share_slots
+            .load(std::sync::atomic::Ordering::Acquire),
+        1,
+        "the room's count changed"
+    );
+}
+
+/// The answer to this socket's share start: `screen_share_started` or
+/// `voice_error`.
+async fn share_answer(ws: &mut WsClient) -> serde_json::Value {
+    use futures::StreamExt;
+    loop {
+        let msg = tokio::time::timeout(WAIT, ws.next())
+            .await
+            .expect("an answer")
+            .expect("socket open")
+            .expect("a frame");
+        if let Message::Text(text) = msg {
+            let Ok(ev) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if ev["type"] == "screen_share_started" || ev["type"] == "voice_error" {
+                return ev;
+            }
+        }
+    }
+}

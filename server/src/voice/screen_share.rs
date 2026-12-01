@@ -329,7 +329,12 @@ impl ScreenShareLimiter {
         held: &AtomicI64,
         max_shares: u32,
     ) -> Result<(), ScreenShareError> {
-        held.fetch_add(1, Ordering::AcqRel);
+        // The room's own count decides first: a room that already holds as
+        // many slots as its limit allows is refused without asking the store.
+        if held.fetch_add(1, Ordering::AcqRel) >= i64::from(max_shares) {
+            held.fetch_sub(1, Ordering::AcqRel);
+            return Err(ScreenShareError::LimitReached);
+        }
         let result = match self.start(counter, max_shares).await {
             Err(ScreenShareError::LimitReached) => {
                 // This start is not in the store; every other slot the room
