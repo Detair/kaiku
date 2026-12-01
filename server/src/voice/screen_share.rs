@@ -326,8 +326,10 @@ impl ScreenShareLimiter {
     /// lowered to the room's count and the start is tried once more. A
     /// store error refuses the start with that error. So the store's counter
     /// refuses a start the room's count allows only on a store error, or
-    /// when starts that arrive together meet a counter a lost release left
-    /// high (one of them is then refused; starting again works).
+    /// when starts that arrive together meet a counter a store problem left
+    /// high (a release that did not reach it, or a start whose answer was
+    /// lost); one or more of them are then refused, and starting again
+    /// works.
     pub async fn reserve(
         &self,
         counter: &ShareCounter,
