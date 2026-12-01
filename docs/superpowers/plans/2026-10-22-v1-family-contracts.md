@@ -930,6 +930,10 @@ Media of a participant reaches others only under a source the server accepted.
   by arrival order. A video track that arrives before its announcement waits up to 3 s for it (so a start sent
   right after the track still works); without an announcement by then it is dropped: never forwarded, no
   `incoming_tracks` entry. The sender gets `voice_error` `VIDEO_SOURCE_UNANNOUNCED`.
+- Nothing ties a start to a media section: a screen share and a webcam of one person are matched to their tracks
+  in the order their first packets reach the server. If the camera's first packet arrives before the screen's —
+  also when the client waited for each acknowledgement — viewers see the camera under the share's label and the
+  screen under the webcam's, each until its label is stopped.
 - Audio follows the same rule: the seat's microphone is the audio section that its first publisher offer
   negotiates first (announced by `voice_join`; there is exactly one; a first offer without audio leaves the seat
   without a microphone). Any other audio track is forwarded only as the audio of an accepted start with
@@ -940,10 +944,12 @@ Media of a participant reaches others only under a source the server accepted.
   binds to a share or webcam that has ended.
 - A forwarded track serves only the share or webcam it was bound to: when that source ends (stop, expiry, leave,
   replacement) the server stops forwarding the track at its next packet, also if the sender keeps sending on it.
-  A later share or webcam of the same seat reaches viewers only with its own track.
+  A later share or webcam of the same seat reaches viewers with its own track; of the old track, a packet that
+  was already being forwarded when the source ended can still reach them (at most that one packet).
 - A refused share start (any refusal code) uses up the next video track of that seat that has no announcement:
-  one already waiting for its announcement when the refusal is sent, or one that arrives within 3 s after the
-  refusal while no announcement is queued. That track is dropped as an unannounced one
+  normally one already waiting for its announcement when the refusal is sent, or one that arrives within 3 s
+  after the refusal while no announcement is queued. (A waiting track looks at accepted announcements first, so
+  an accepted start queued before it runs again gives it that announcement.) That track is dropped as an unannounced one
   (`VIDEO_SOURCE_UNANNOUNCED`) and never binds to a later start. A client that adds its track only after the
   acknowledgement is not affected.
 - Share limit and store failures: if a release did not reach the store (a store error at a stop, an expiry, a
@@ -971,7 +977,8 @@ Media of a participant reaches others only under a source the server accepted.
   start still binds that track (it waits for the announcement); a refused start leaves the track dropped and
   the client gets the refusal and then `VIDEO_SOURCE_UNANNOUNCED` (plus `AUDIO_SOURCE_UNANNOUNCED` when it also
   added share audio). A webcam such a client starts after a refused share is forwarded as usual: the refused
-  share's own track uses the refusal up. Two limits remain for clients that send a track before its start. If
+  share's own track uses the refusal up. Two limits remain for clients that send a track before its start (the
+  label swap above affects every client). If
   a webcam's track arrives before its own start and within 3 s after a refused share whose track has not
   arrived, the webcam's track is the one dropped (`VIDEO_SOURCE_UNANNOUNCED`, then `webcam_stopped` with
   `no_media`); the previous release's desktop app then needs a rejoin to start its webcam again. And if the
@@ -1081,10 +1088,11 @@ Binding for all clients (amended 2026-11-11).
   (server ring timeout is 90 s). An incoming ring that ends this way counts as missed.
 - A client stops ringing as soon as `call_participant_joined` names its own user (answered on another device).
 - Server restart (since 2026-11-20): at start the server ends every call that was still ringing
-  (`call_ended`, `reason: "no_answer"`), so the resync above finds no call. An answered call stays open for up
-  to 60 s after the start so its participants can rejoin the room (C32); if its room is still empty then, it ends
-  as `last_left`. Starting a new call in that DM ends it earlier. The 60 s are counted from each start, so
-  every further restart starts them anew (not a hard bound over several restarts). Live
+  (`call_ended`, `reason: "no_answer"`), so the resync above finds no call. An answered call stays open for
+  about 60 s after the server is ready so its participants can rejoin the room (C32); if its room is still empty
+  then, it ends as `last_left`. A new call start in that DM ends it earlier while its room is empty, once the
+  call has had no change for 30 s; before that the start is refused as an existing call. Every further restart
+  starts the 60 s anew (not a hard bound over several restarts). Live
   `call_ended` events from the start-up reach only sockets that are already connected, so the resync is what
   clients rely on.
 

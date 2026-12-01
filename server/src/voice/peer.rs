@@ -428,9 +428,12 @@ impl Peer {
     /// Note a refused screen-share start. A client may add its screen track
     /// before it sends the start and keep sending after a refusal, so the
     /// refusal uses up the next video track of this seat that has no
-    /// announcement: one waiting for an announcement now, or one that
-    /// arrives before `until` while no announcement is queued. That track
-    /// is dropped like an unannounced one and never binds to a later start.
+    /// announcement: normally one waiting for an announcement now, or one
+    /// that arrives before `until` while no announcement is queued. That
+    /// track is dropped like an unannounced one and never binds to a later
+    /// start. A waiting track looks at queued announcements first when it
+    /// wakes, so an accepted start queued before it runs again gives it
+    /// that announcement and the refusal stays for the next track.
     ///
     /// Refusals whose period has passed are dropped when a new one is noted.
     pub fn note_refused_share(&self, until: tokio::time::Instant) {

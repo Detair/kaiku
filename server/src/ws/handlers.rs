@@ -1260,7 +1260,7 @@ async fn handle_socket(
     // held the seat; another socket of the user keeps its buckets.
 
     // Remove this socket's voice peer so the room never keeps a ghost
-    // participant. Runs before presence goes offline.
+    // participant. Runs after this socket's presence entry was removed above.
     crate::voice::leave::leave_voice_on_socket_close(
         &state.sfu,
         &state.db,
