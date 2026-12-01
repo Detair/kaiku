@@ -196,7 +196,7 @@ else
                 storewide:*)
                     # Not a refusal for this user: the store itself does not
                     # run the command now, for any user.
-                    fail "the rate limiter loaded at the server's last start, but canis-valkey refused SCRIPT LOAD for a reason that is not about the user (${live#storewide:}): the new version will not start $see_docs" ;;
+                    fail "the rate limiter loaded at the server's last start, but canis-valkey refused SCRIPT LOAD for a reason that is not about the user (${live#storewide:}): while it does, the new version will not start $see_docs" ;;
                 *)
                     warn_pass "the rate limiter loaded at the server's last start; the live test on canis-valkey could not run (${live#unavailable:}), so Valkey settings changed since that start are not checked. $other_user" ;;
             esac ;;
