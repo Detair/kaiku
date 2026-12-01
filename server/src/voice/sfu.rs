@@ -2940,8 +2940,14 @@ mod negotiation_tests {
             peer.take_source_until(false, soon()).await,
             Some(TrackSource::ScreenAudio(Uuid::from_u128(9)))
         );
-        let at_once = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
-        assert_eq!(peer.take_source_until(true, at_once).await, None);
+        // The refusal outlived the accepted track: the next video track
+        // without an announcement is used up at once, not left to wait.
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            peer.take_source_until(true, soon()),
+        )
+        .await;
+        assert_eq!(next, Ok(None), "the accepted track used up the refusal");
         // Used up: a later announcement binds the next track.
         peer.push_pending_source(TrackSource::Webcam).await;
         assert_eq!(
