@@ -89,11 +89,15 @@ channel.
   outbox sender may still be sending (the sweep never waits for a push
   service on any step). A recipient's subscriptions are
   sent to at the same time (`deliver_with_report`); a send ends when the
-  slowest address answers or times out, so addresses that never answer do
-  not keep a working phone from its push. The limit applies only to the
-  sweep's pushes, not to a delivery a request starts (its own events, or
-  left-over ones via `notices::deliver_pending_from_request`): that one
-  sends each push right after its event. A push recorded as sent that then
+  slowest address answers or times out (10 s without an answer). Within a
+  sweep sender a recipient's pushes still go one after another inside the
+  30 s, so an address that never answers slows each of them and those not
+  started by then are not sent. The limit applies only to the sweep's
+  outbox and follow-up pushes: every other delivery (one a request starts,
+  for its own events or left-over ones via
+  `notices::deliver_pending_from_request`, and the events of the sweep's
+  account-request and reminder steps via `spawn_delivery`) sends each push
+  right after its event. A push recorded as sent that then
   fails is not retried (same for the immediate push); a refused or timed-out
   one leaves a WARN with the notice id and provider kind
   (`deliver_with_report`), never the address or the payload. FCM data (strings):

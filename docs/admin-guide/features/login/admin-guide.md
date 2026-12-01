@@ -628,7 +628,7 @@ only delays the start. In other set-ups start Valkey first, or let the server re
 | `CANCEL_NOT_ALLOWED` (403) / `REPUDIATE_NOT_ALLOWED` (403) | The reader may not act on this request or event | – |
 | `CLIENT_OUTDATED` / `OIDC_CLIENT_OUTDATED` (400) | An app from before v1.0 | Update the app. |
 | `PASSKEY_*` | See [Passkeys → Troubleshooting](../../ops/passkeys.md#troubleshooting). | |
-| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable, or Valkey refuses to run the rate limiter's scripts (`EVALSHA` not allowed for the server's Valkey user). A limit check that fails this way lets general requests through and refuses sign-in requests, unless `RATE_LIMIT_FAIL_OPEN=true` | Check Valkey and allow `EVALSHA` for the server's user; signed-in requests keep working, password and TOTP steps do not. |
+| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable, or Valkey refuses to run the rate limiter's scripts (`EVALSHA` not allowed for the server's Valkey user). A limit check that fails this way lets general requests through and refuses sign-in, registration, password reset and token refresh, unless `RATE_LIMIT_FAIL_OPEN=true` | Check Valkey and allow `EVALSHA` for the server's user. Signed-in requests keep working until the access token runs out (15 minutes by default); unless `RATE_LIMIT_FAIL_OPEN=true` it cannot be renewed while the limit check fails. Password and TOTP steps do not work. |
 
 ### Other symptoms
 

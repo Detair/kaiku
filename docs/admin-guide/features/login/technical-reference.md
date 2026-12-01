@@ -816,10 +816,13 @@ pushes and the notice in the Kaiku DM are not affected. The order is deliberate:
 push as sent, then send it, so the server sends each push once. A stop loses every push not yet
 sent: those of the sweep runs still sending (up to 100 follow-ups and the pushes of up to 500 outbox
 events per run) and those of deliveries still running. The 30 s limit per recipient applies only to
-the pushes the sweep sends (follow-ups and outbox); a delivery that a request starts, for its own
-events or for left-over ones, sends each push right after its event and has no such limit. A
-recipient's subscriptions are sent to at the same time; a send ends when the slowest address
-answers or times out, so addresses that never answer do not keep a working phone from its push. A push recorded as sent that then fails, times out, is cut off by the limit or
+the sweep's outbox and follow-up pushes; every other delivery (the one a request starts, for its own
+events or for left-over ones, and the events the sweep's account-request and reminder steps record)
+sends each push right after its event, without that limit. A recipient's subscriptions are sent to
+at the same time; a send ends when the slowest address answers or times out (a request that gets no
+answer times out after 10 s). In the sweep's senders a recipient's pushes go one after another
+within the 30 s, so an address that never answers still slows each of them, and those that have not
+started by then are not sent. A push recorded as sent that then fails, times out, is cut off by the limit or
 by a server stop is not sent again; this holds for the immediate push too. A refused or timed-out push leaves a WARN line with the notice id and the
 provider kind (never the address or the content). Only a push that failed has a line of its own; a
 push that went out has none. When the 30 s limit cuts a recipient off, one WARN line names the
