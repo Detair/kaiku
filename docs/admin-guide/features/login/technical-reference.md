@@ -1082,8 +1082,46 @@ lost while the request is open; and a device just removed by its owner, an admin
 because its key became invalid, whose subscription is deleted only after the notice's delivery —
 without a push of its own when the notice was pushed less than 60 s earlier, and possibly without
 one while the minute sweep is delivering it; a device removed by a completed account request or by
-"That wasn't me" has lost its subscription by then). IP and place only in the owner's own copy and
-the admin log.
+"That wasn't me" has lost its subscription by then). An update within the 60 s is not pushed at once: it sets
+`push_due_at` to the last push plus 60 s, and the minute sweep, which runs once a minute, sends one
+follow-up push with the count at that moment and the same collapse key once that time has passed
+(row lock with `SKIP LOCKED`, so concurrent sweeps send it once; after downtime each due notice gets
+one). The minute sweep never waits for a push service on any of its steps: the pushes of events it
+delivers from the outbox and its follow-ups are recorded and committed first and then handed to a
+background task, so no later step waits for a push service. One run
+claims at most 100 follow-ups, and only when the previous follow-up batch has finished sending
+(otherwise they stay due for a later run). A sweep run can have two background senders in flight:
+one for the pushes of the events it delivered from the outbox, and the follow-up sender (one per
+process). Each sends for at most 8 recipients at a time, each recipient's pushes one after another
+for at most 30 s; an outbox sender of an earlier run that is still sending keeps its own 8. So a
+recipient whose push addresses never answer delays only its own pushes, unless many such
+recipients fill all slots of a sender: then a follow-up batch (at most 100 notices) can take up to
+13 rounds of 30 s and other accounts' follow-ups (never an immediate push) wait for a later run,
+and an outbox batch can take up to one round of 30 s per 8 of its recipients.
+When more than 100 follow-ups fall due within a minute (a large server, or
+after downtime), they queue up, oldest first, and are worked off at most 100 a minute; immediate
+pushes and the notice in the Kaiku DM are not affected. The order is deliberate: first record the
+push as sent, then send it, so the server sends each push once. A stop loses every push not yet
+sent: those of the sweep runs still sending (up to 100 follow-ups and the pushes of up to 500 outbox
+events per run) and those of deliveries still running. The 30 s limit per recipient applies only to
+the pushes the sweep sends (follow-ups and outbox); a delivery that a request starts, for its own
+events or for left-over ones, sends each push right after its event and has no such limit. A
+recipient's subscriptions are sent to at the same time; a send ends when the slowest address
+answers or times out, so addresses that never answer do not keep a working phone from its push. A push recorded as sent that then fails, times out, is cut off by the limit or
+by a server stop is not sent again; this holds for the immediate push too. A refused or timed-out push leaves a WARN line with the notice id and the
+provider kind (never the address or the content). Only a push that failed has a line of its own; a
+push that went out has none. When the 30 s limit cuts a recipient off, one WARN line names the
+recipient and every notice of its pushes in that batch, those already sent included, without a
+provider kind. A stop logs nothing about pushes not yet sent.
+The notice in the Kaiku DM stays correct. "Push now", "due" and
+"dealt with" are decided on the database clock at the moment of the statement; an event's
+`delivered_at` is the moment it joined its notices. The time of the owner's report is the start of
+the report's transaction. An event whose `delivered_at` (stamped inside its delivery, just before
+that commits) is later than that time still gets its follow-up; an event stamped earlier does not,
+even if its delivery commits a moment after the report began. No follow-up when the owner reported one of the
+notice's events ("That wasn't me") after its newest event joined (also for the admin and
+recovery-contact copies); the read position in the Kaiku DM
+does not count, since any session of the account can move it. IP and place only in the owner's own copy and the admin log.
 
 **Actions** are computed per reader on every read: `repudiate` (`via: step_up|part2`, with the
 warning), `cancel_request`, `remove_device`, `confirm_contact`. `repudiate` is listed only on the
