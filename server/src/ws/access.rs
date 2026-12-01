@@ -661,22 +661,41 @@ pub async fn bump_after_if<T, E>(
 /// participants who lost access (removed before this returns; rooms are in
 /// this process). It never fails the request. Call it right after the bump,
 /// before any other post-commit work.
+///
+/// The voice removal runs in a task of its own that this waits for: a
+/// request abandoned by its client (which drops this future) does not stop a
+/// removal half way.
 #[tracing::instrument(skip(state))]
 pub async fn access_changed(state: &AppState, bumped: Bumped) {
+    use tracing::Instrument;
+
     let change = bumped.0;
     if let Some((scope, id)) = change.scope() {
         publish_notice_detached(&state.redis, scope, id);
     }
 
     if let Some((scope, reason)) = change.voice() {
-        crate::voice::revoke::enforce_voice_access(
-            &state.sfu,
-            &state.db,
-            state.screen_share_limiter.as_ref(),
-            scope,
-            reason,
-        )
-        .await;
+        let (sfu, db, limiter) = (
+            state.sfu.clone(),
+            state.db.clone(),
+            state.screen_share_limiter.clone(),
+        );
+        let removal = tokio::spawn(
+            async move {
+                crate::voice::revoke::enforce_voice_access(
+                    &sfu,
+                    &db,
+                    limiter.as_ref(),
+                    scope,
+                    reason,
+                )
+                .await;
+            }
+            .in_current_span(),
+        );
+        if let Err(e) = removal.await {
+            tracing::error!(error = %e, ?change, "Voice removal after an access change failed");
+        }
     }
 }
 

@@ -406,6 +406,120 @@ async fn kicked_voice_member_is_removed_with_voice_removed(pool: PgPool) {
     assert_eq!(left["user_id"], fx.member.to_string());
 }
 
+/// A kick whose request is abandoned while the kicked member is being
+/// removed from voice still completes the removal: the others are told,
+/// the member's connections are closed and the member's share slot is free
+/// again.
+#[sqlx::test]
+async fn abandoned_kick_still_completes_the_voice_removal(pool: PgPool) {
+    use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
+
+    let app =
+        TestApp::with_config_and_screen_share_limiter(pool.clone(), Config::default_for_test())
+            .await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let (owner, _) = create_test_user(&pool).await;
+    let (member, _) = create_test_user(&pool).await;
+    let guild = create_guild_with_default_role(
+        &pool,
+        owner,
+        member_perms() | GuildPermissions::SCREEN_SHARE,
+    )
+    .await;
+    add_guild_member(&pool, guild, member).await;
+    let voice = create_voice_channel(&pool, guild, "voice").await;
+    sqlx::query("UPDATE channels SET max_screen_shares = 1 WHERE id = $1")
+        .bind(voice)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owner_token = generate_access_token(&app.config, owner);
+    let member_token = generate_access_token(&app.config, member);
+    // Only the kick's own removal may remove the member here.
+    vc_server::ws::test_hooks::disable_access_wake(member);
+    let mut owner_ws = connect_ready(&server, &owner_token).await;
+    let mut member_ws = connect_ready(&server, &member_token).await;
+    join_voice(&mut owner_ws, voice).await;
+    join_voice(&mut member_ws, voice).await;
+    send(
+        &mut member_ws,
+        json!({
+            "type": "voice_screen_share_start", "channel_id": voice, "stream_id": Uuid::new_v4(),
+            "quality": "medium", "has_audio": false, "source_label": "Display 1",
+        }),
+    )
+    .await;
+    next_ws_event(&mut owner_ws, "screen_share_started", EVENT_TIMEOUT).await;
+    let room = app.state.sfu.get_room(voice).await.expect("room");
+    let seat = room.get_peer(member).await.expect("member's seat");
+    drop(room);
+
+    // The removal is held after the seat left the room; the request's
+    // client gives up meanwhile.
+    let pause = vc_server::ws::test_hooks::pause_voice_step(member, "leave");
+    let kick = tokio::spawn(spawn_request(
+        format!("{}/api/guilds/{guild}/members/{member}", server.url),
+        owner_token.clone(),
+        reqwest::Method::DELETE,
+        None,
+    ));
+    tokio::time::timeout(EVENT_TIMEOUT, pause.reached.notified())
+        .await
+        .expect("the removal reached the pause point");
+    kick.abort();
+    let _ = kick.await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    pause.release.notify_one();
+
+    let left = next_ws_event(&mut owner_ws, "voice_user_left", EVENT_TIMEOUT).await;
+    assert_eq!(left["user_id"], member.to_string());
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    while seat.publisher_pc.connection_state() != RTCPeerConnectionState::Closed
+        || seat.subscriber_pc.connection_state() != RTCPeerConnectionState::Closed
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the removed seat's connections stayed open"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The member's slot is free again: at a limit of one, a new share starts.
+    let stream = Uuid::new_v4();
+    send(
+        &mut owner_ws,
+        json!({
+            "type": "voice_screen_share_start", "channel_id": voice, "stream_id": stream,
+            "quality": "medium", "has_audio": false, "source_label": "Display 1",
+        }),
+    )
+    .await;
+    loop {
+        let ev = next_any_ws_event(&mut owner_ws).await;
+        match ev["type"].as_str() {
+            Some("screen_share_started") if ev["stream_id"] == stream.to_string() => break,
+            Some("voice_error") => panic!("the new share was refused: {ev}"),
+            _ => {}
+        }
+    }
+}
+
+/// The next JSON event on `ws`, whatever its type.
+async fn next_any_ws_event(ws: &mut WsClient) -> Value {
+    use futures::StreamExt;
+    loop {
+        let msg = tokio::time::timeout(EVENT_TIMEOUT, ws.next())
+            .await
+            .expect("an event")
+            .expect("socket open")
+            .expect("a frame");
+        if let Message::Text(text) = msg {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                return value;
+            }
+        }
+    }
+}
+
 #[sqlx::test]
 async fn channel_delete_removes_everyone(pool: PgPool) {
     let fx = fixture(&pool).await;
