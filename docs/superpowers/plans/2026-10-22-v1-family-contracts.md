@@ -170,6 +170,7 @@ unchanged, so the firewall forwards the same UDP port numbers 1:1.
 
 - **C19 amendment (2026-10-24, server security review):** registering a `device_id` does NOT remove other users' rows with the same `device_id` (client-asserted; would let anyone disable another user's push). Cross-user cleanup only on an exact `(provider, endpoint)` match. Android uses a random per-install UUID as push `device_id`, never the E2EE device id; logout deletes the device row.
 - **C19 amendment 2 (2026-10-24):** push token/endpoint max 2048 bytes (PostgreSQL B-tree index limit on the unique (user_id, endpoint) index); longer → 400 `VALIDATION_ERROR`.
+- **C19 amendment 4 (2026-11-21, revised 2026-11-22):** a key phone's notification registration belongs to its key device and to no sign-in; every other registration belongs to the sign-in that made it. A row whose `device_id` is the install of an active or pending key device of the account belongs to the device: no session end touches it, it goes with the device's revocation (C19 amendment 3) and with the account, and within the account only a full session may register, overwrite or delete it (a probation session naming such an install id: register → 403 `FULL_SESSION_REQUIRED` with nothing changed, also when no row exists; delete-by-device → skipped, 204). Every other row belongs to the session that registered it and is deleted when that session ends, for every end reason, except that the rows of a key phone's own install stay with a session ended because that phone was removed; the removal deletes them. Listing and deleting by id need a full session (C27). A probation session may overwrite (same `device_id` or same endpoint) or delete by `device_id` only its own rows, rows without owner and rows whose session is no longer live; registering otherwise → 403 `FULL_SESSION_REQUIRED`, delete-by-device skips the row and still answers 204. A probation session's own pruning keeps the row it just registered and its most recently used other row (a key phone's row is neither counted nor pruned); at the account cap a probation caller prunes only rows that are not a key phone's and that are its own or whose owner is missing or no longer live when checked, a full caller the oldest rows whatever they are. A device-key sign-in takes over the install's rows that have no owner or whose owner is a session, still on record, of a key device of that install. "End all other sessions" also deletes every row of the account that is not a key phone's and not the acting session's, whoever owns it; removing an expired session row removes its rows (never a key phone's). Request and response bodies are unchanged.
 - **C20 note 1 (2026-10-24):** FCM keeps at most 4 collapse keys per offline device (Firebase docs, "Non-collapsible and collapsible messages") (collapse_key = channel id) with no guarantee which survive → clients must never rely on push for completeness; app start/reconnect always runs C1 catch-up.
 - **C20 note 2 (2026-10-24):** wake/read ordering is not guaranteed; on a wake the client fetches the channel and notifies only for messages newer than the server read cursor — if there are none, it shows no notification; on `read` it clears the channel notification. A trailing wake is only a fetch hint.
 - **C20 note 3 (2026-10-24):** `read` and wakes share collapse_key = channel id, so FCM may drop a `read` offline: on a wake with nothing unread after the read cursor, the client actively clears any existing notification for that channel.
@@ -390,7 +391,10 @@ revoked_at|null, revoke_reason: "owner"|"admin"|"request"|"repudiated"|"key_inva
 `KEY_DEVICE_PENDING {ready_at}`, 403 `KEY_DEVICE_REVOKED` (the app deletes its key and shows setup),
 403 `ACCOUNT_BANNED`. **C19 amendment 3:** on a key device a plain sign-out keeps the push
 subscription (lapsed key devices still get call wakes and C28 notices, B.4); "Sign out and remove
-this phone" and every revocation delete it, after the last notice.
+this phone" and every revocation delete it, after the removal notice's delivery (2026-11-21: a
+revocation for cause, "That wasn't me" or an account request naming the phone lost, deletes it in
+the revoking transaction, without a last notice; a re-enrolment of the same install keeps it; no
+session end removes it, a sign-out from another device included; C19 amendment 4).
 
 **Delivery (v1.0).** No approval push and no approval list (B.2 "Delivery"). Reserved for v1.1 M2,
 never sent in v1.0, ignored by clients: push `{"t":"approval","approval_id":"<uuid>"}` (HIGH,
@@ -565,7 +569,7 @@ active at once; an existing account gets an `admin` request (SM3), and the new p
 |---|---|
 | any session, probation included | chat, DMs, voice and calls, WebSocket; `GET /auth/me`, `POST /auth/me` (name), `/auth/me/avatar`; notification and preference settings; the own-account reads of C26–C29 (`/api/me/security`, `/api/me/security-events`, `/api/approval-devices`, `/auth/passkeys`, `/auth/sessions`, `/api/me/account-requests`); `POST /auth/logout`; owner rule part 2 (cancel, repudiate with a fresh factor) |
 | full + step-up grant | every action of the step-up table (common rules) |
-| full | the contact's confirmation (C28); `/api/admin/*` (with the elevation window where it applies today); creating bot, webhook or other long-lived tokens (contract call: they would outlive a relayed probation session) |
+| full | the contact's confirmation (C28); `/api/admin/*` (with the elevation window where it applies today); creating bot, webhook or other long-lived tokens (contract call: they would outlive a relayed probation session); `GET /api/me/push-subscriptions`, `DELETE /api/me/push-subscriptions/{id}`; `DELETE /api/guilds/{id}`; `POST /api/keys/upload`, replacing an existing backup with `POST /api/keys/backup` (2026-11-21 amendment; 403 `FULL_SESSION_REQUIRED` as for the other full routes; a probation session may create the account's first backup, version 1 only, 201 as today; a full session may replace a backup a probation session made with any version) |
 | unchanged | every other route keeps its existing permission checks and is open to probation (B.4's "cannot" list read as exhaustive) |
 
 - Existing routes behind the guards: `POST /auth/me/password` `{new_password}` (`password.set`;
@@ -726,9 +730,14 @@ answer; it is hidden from user lists, search, presence, mentions, friend and bot
   acted); UnifiedPush: the same JSON with `count` as a number. Always HIGH priority, collapse key
   `security-<notice_id>`, TTL `86400s`; not gated by the C20 coalescer or notification settings;
   `high` also ignores quiet hours. One push when a notice is created, then at most one per notice per
-  60 s while it is updated. Sent to every push subscription of the recipient: lapsed key devices,
-  devices named lost, and once to a device that "Remove device now" removed, before its subscription
-  is deleted (C19 amendment 3 in C26). No content beyond these fields; the app renders text itself.
+  60 s while it is updated. Sent to every push subscription the recipient has at that moment: lapsed
+  key devices, devices named lost while the request is open, and a device just removed by its owner,
+  an admin, `kaiku-admin` or because its key became invalid, whose subscription is deleted only
+  after the notice's delivery — without a push of its own when the notice was pushed less than 60 s
+  earlier, and possibly without one while the minute sweep is delivering it (C19 amendment 3 in
+  C26); a device removed by a completed request or by
+  "That wasn't me" has lost its subscription by then. No content beyond these fields; the app
+  renders text itself.
 - **Text keys** (C15): web `security.notice.<event_type>` and `security.push.<event_type>`, Android
   `security_notice_<event_type>` and `security_push_<event_type>`, with placeholders `{subject}`,
   `{actor}`, `{device}`, `{count}` filled from the payload and the local user cache; an unknown

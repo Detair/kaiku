@@ -135,9 +135,79 @@ the committed `sessions` row, read by primary key:
 | Class | Allowed |
 |---|---|
 | any session, probation included | chat, DMs, voice and calls, WebSocket; `GET /auth/me`, profile name and avatar; notification and preference settings; own-account reads (`/api/me/security`, `/api/me/security-events`, `/api/approval-devices`, `/auth/passkeys`, `/auth/sessions`, `/api/me/account-requests`); `POST /auth/logout`; owner-rule part 2 actions (section 10) |
-| full | the recovery contact's confirmation; `/api/admin/*` except `/api/admin/status` (with elevation where it applies); bot token creation and reset, incoming-webhook creation |
+| full | the recovery contact's confirmation; `/api/admin/*` except `/api/admin/status` (with elevation where it applies); bot token creation and reset, incoming-webhook creation; `GET /api/me/push-subscriptions` and `DELETE /api/me/push-subscriptions/{id}`; `DELETE /api/guilds/{id}` (the owner still decides); `POST /api/keys/upload`; replacing an existing key backup with `POST /api/keys/backup` (a probation session may create the account's first backup, only as version 1 and in one statement, so two first uploads at once store exactly one; the backup remembers that, and a full session may replace it with any version, after which the version rule applies as before; reading keys and the backup, and claiming another user's prekey, stay open) |
 | full + step-up | every action of the step-up table (section 9) |
 | unchanged | every other route keeps its own permission checks and is open to probation |
+
+**Who a push subscription belongs to.** A key phone's notification registration belongs to its key
+device and to no sign-in; every other registration belongs to the sign-in that made it.
+
+- *A key phone's row* is a row whose install id is the install of an active or pending key device of
+  the account. It belongs to the device: no session end touches it, whatever the reason; it goes when
+  the device is revoked (for cause in the revoking transaction, also when an account request
+  withdraws or replaces its pending phone; otherwise in a second step after the removal notice's
+  delivery) and with the account. What removes any row removes it too: a full session's delete or
+  new registration, a full caller's pruning at the account cap, the same address registered in
+  another account, the provider reporting the address dead. Within the account, only a full session
+  may register, overwrite or delete it. A
+  probation caller that names such an install id is refused (register: 403 `FULL_SESSION_REQUIRED`,
+  nothing changed, also when no row exists yet; delete-by-install: skipped, 204), and neither its
+  same-endpoint path nor its pruning touches such a row, whoever owns it. A revoked device's install
+  is not protected.
+- *Every other row* belongs to the session that registered it (`push_subscriptions.session_id`, no
+  foreign key; a missing or ended session counts as not live) and is deleted in the transaction
+  that ends that session, for every end reason (`approvals::cascade::on_sessions_ended`), except
+  that the rows of a key phone's own install stay with a session ended because that phone was
+  removed; the removal deletes them. A session ended from another device loses its rows too; the
+  released app on that phone registers again at its next registration pass once its record is older
+  than a day; a phone signed out from elsewhere whose app keeps running can be without
+  notifications for longer than a day.
+- "End all other sessions" (`DELETE /auth/sessions`) also deletes, in the same transaction, every
+  registration of the account that is not a key phone's and not the acting session's, whoever owns
+  it (an ended, lapsed or already removed session, or none).
+- The routine that removes expired session rows (30 days after the end or the last expiry) deletes
+  their registrations in the same transaction, never a key phone's.
+- Registering stores the caller's `sid` as the owner, under the caller's session row lock (`FOR
+  SHARE`), so a session that is being ended either waits for the registration and then deletes the
+  row, or has ended and the registration answers 401 `INVALID_TOKEN`.
+- A probation caller may overwrite (same install id, or same endpoint) or delete a row that is not
+  a key phone's only if it is its own, has no owner, or its owner is no longer live; otherwise
+  registering answers 403 `FULL_SESSION_REQUIRED` and changes nothing, and delete-by-install skips
+  the row (still 204). Full sessions may overwrite and delete any row of the account, as before.
+- A probation session's own pruning keeps the row it just registered and its most recently used
+  other row; a key phone's row is neither counted nor pruned there. At the account cap of 10, a
+  probation caller prunes only rows that are not a key phone's and that are its own or whose owner
+  is missing or no longer live when the registration checks it; a full caller prunes the oldest
+  rows, whatever they are. The owner's liveness is read without a lock, so a sign-in whose refresh
+  crosses its own inactivity instant at that moment can lose its row.
+- A device-key sign-in takes over the install's rows that have no owner or whose owner is a session,
+  still on record, of a key device of that install (the released Android app does not register
+  again by itself while its local record is younger than a day and its provider, address, account
+  and server are unchanged).
+- The upgrade gives rows of an active key device's install that device's newest live session; all
+  other rows start without owner. Nothing is deleted.
+
+What stays (residual):
+
+- The registration of a sign-in that lapsed without an end, unless it is a key phone's, keeps
+  receiving content-free wakes until something deletes it, for example "end all other sessions",
+  the clean-up of its session row (from 30 days after its last expiry), a takeover or deletion by
+  another session of the account, the account cap, or the provider reporting the address dead.
+- A registration without an owner from before the upgrade that is not a key phone's keeps receiving
+  wakes until something deletes it, for example its phone registering again, "end all other
+  sessions", another session taking it over or deleting it, the same address registered in another
+  account, or the provider reporting the address dead. Under a key phone's install it is that
+  phone's registration (see below).
+- Whoever holds a phone's exact endpoint (FCM token or UnifiedPush URL) can move it to another
+  account by registering it there, as before.
+- Any address registered under an install id before that install became a key phone counts as the
+  key phone's registration once it is one: at a first setup, when a removed phone is set up again,
+  and for rows that existed before the upgrade. Normally that is the phone's own address. If it is
+  another, the phone gets no notifications through it and that address receives the account's
+  content-free wakes, without a fixed time limit. The phone's next own registration from its full
+  session replaces it, removing the phone as a key deletes it, and a full session can also replace
+  or delete it; the provider reporting that address dead deletes it too. Session ends, "end all
+  other sessions" and setting the same install up again do not remove it.
 
 ## 4. Sessions: refresh rotation and caps
 
@@ -793,8 +863,13 @@ contact and every admin other than the subject, each as their own notice. Coales
 recipient, subject and event type, events within 600 s of a notice's first event update that notice
 (count, up to 50 events, `events_truncated`). Push `t=security` (FCM data or UnifiedPush JSON),
 always high priority, collapse key `security-<notice_id>`, TTL 86400 s, at most one per notice per
-60 s, to every push subscription (lapsed key devices, devices named lost, and once to a device that
-"Remove device now" just removed). IP and place only in the owner's own copy and the admin log.
+60 s, to every push subscription the recipient has at that moment (lapsed key devices; devices named
+lost while the request is open; and a device just removed by its owner, an admin, `kaiku-admin` or
+because its key became invalid, whose subscription is deleted only after the notice's delivery —
+without a push of its own when the notice was pushed less than 60 s earlier, and possibly without
+one while the minute sweep is delivering it; a device removed by a completed account request or by
+"That wasn't me" has lost its subscription by then). IP and place only in the owner's own copy and
+the admin log.
 
 **Actions** are computed per reader on every read and listed only where usable: `repudiate`
 (`via: step_up|part2`, with the warning), `cancel_request`, `remove_device`, `confirm_contact`.
