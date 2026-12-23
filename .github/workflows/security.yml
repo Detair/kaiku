@@ -12,6 +12,8 @@ on:
     paths:
       - 'Cargo.lock'
       - 'client/bun.lock'
+      - 'deny.toml'
+      - '.osv-scanner.toml'
 
 permissions:
   contents: read
@@ -144,15 +146,15 @@ jobs:
         # warns that behaviour can change in a patch update.
         uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         with:
-          # Gates on ANY unignored vulnerability of both lock files, incl.
+          # Gates on ANY unignored vulnerability in the repository, incl.
           # GitHub-only advisories (GHSA) and npm development packages.
           # Accepted advisories: .osv-scanner.toml.
           scan-args: |-
+            --recursive
             --config=/github/workspace/.osv-scanner.toml
             --format=sarif
             --output=osv-results.sarif
-            --lockfile=client/bun.lock
-            --lockfile=Cargo.lock
+            ./
 
       - name: Upload SARIF to Code Scanning
         if: always()

@@ -47,7 +47,7 @@ dependencies for `ci.yml`, `tauri-build.yml` and `release.yml`.
 
 ### CI Pipeline (`ci.yml`)
 
-Jobs: `rust-lint`, `docs-governance`, `rust-test`, `licenses`, `secrets`,
+Jobs: `rust-lint`, `docs-governance`, `rust-test`, `licenses`, `advisories`, `secrets`,
 `observability-contract`, `frontend`, `docker`, `tauri`, `android`.
 
 ### Release Pipeline (`release.yml`)
