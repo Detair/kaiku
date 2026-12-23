@@ -12,6 +12,8 @@ on:
     paths:
       - 'Cargo.lock'
       - 'client/bun.lock'
+      - 'deny.toml'
+      - '.osv-scanner.toml'
 
 permissions:
   contents: read
@@ -21,62 +23,9 @@ env:
 
 jobs:
   # ===========================================================================
-  # Rust Security Audit
-  # ===========================================================================
-  rust-audit:
-    name: Rust Security Audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-        with:
-          toolchain: stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Run security audit
-        # NOTE: Keep --ignore list in sync with deny.toml [advisories].ignore
-        run: >-
-          cargo audit
-          --ignore RUSTSEC-2025-0008
-          --ignore RUSTSEC-2023-0071
-          --ignore RUSTSEC-2026-0387
-          --ignore RUSTSEC-2026-0009
-          --ignore RUSTSEC-2026-0367
-          --ignore RUSTSEC-2026-0368
-          --ignore RUSTSEC-2026-0369
-          --ignore RUSTSEC-2026-0429
-          --ignore RUSTSEC-2026-0446
-          --ignore RUSTSEC-2026-0447
-          --ignore RUSTSEC-2026-0448
-          --ignore RUSTSEC-2026-0455
-          --ignore RUSTSEC-2026-0459
-
-      - name: Check for yanked crates
-        run: >-
-          cargo audit --deny yanked
-          --ignore RUSTSEC-2025-0008
-          --ignore RUSTSEC-2023-0071
-          --ignore RUSTSEC-2026-0387
-          --ignore RUSTSEC-2026-0009
-          --ignore RUSTSEC-2026-0367
-          --ignore RUSTSEC-2026-0368
-          --ignore RUSTSEC-2026-0369
-          --ignore RUSTSEC-2026-0429
-          --ignore RUSTSEC-2026-0446
-          --ignore RUSTSEC-2026-0447
-          --ignore RUSTSEC-2026-0448
-          --ignore RUSTSEC-2026-0455
-          --ignore RUSTSEC-2026-0459
-
-  # ===========================================================================
-  # Dependency Vulnerability Scan
+  # Rust Dependencies: advisories, yanked crates, licenses, bans.
+  # (No cargo-audit: it reads the same RustSec database as cargo-deny. The
+  # second source for Rust is the OSV job below.)
   # ===========================================================================
   dependencies:
     name: Dependency Check (cargo-deny)
@@ -163,20 +112,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
 
       - name: Autobuild
-        uses: github/codeql-action/autobuild@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/autobuild@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:${{ matrix.language }}"
 
   # ===========================================================================
-  # OSV Scanner — independent advisory source (OSV database)
+  # OSV Scanner: independent advisory source for both lock files (OSV database)
   # ===========================================================================
   osv-scan:
     name: OSV Scanner
@@ -193,21 +142,13 @@ jobs:
         # SARIF upload below uses if: always() to publish results
         # to Code Scanning even on scanner failure.
         #
-        # Pinned to v2.3.5 specifically because:
-        # 1. Upstream has no `v2` floating tag — only patch tags exist.
-        # 2. Upstream warns: "the scanner action behavior might change in
-        #    a minor patch update." Pin precisely.
-        #
-        # Before merging this PR, check
-        # https://github.com/google/osv-scanner-action/releases for any
-        # newer patch tag and update if appropriate.
-        uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+        # Pinned to an exact release: upstream has no floating major tag and
+        # warns that behaviour can change in a patch update.
+        uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         with:
-          # Gates on ANY unignored vulnerability via exit code.
-          # .osv-scanner.toml at the repo root contains the ignore list
-          # (cargo-deny/rust-audit ignores + justified transitive exceptions).
-          # osv-scanner v2.3.5 does NOT support --skip-git or
-          # --severity — both were invalid flags in the first attempt.
+          # Gates on ANY unignored vulnerability in the repository, incl.
+          # GitHub-only advisories (GHSA) and npm development packages.
+          # Accepted advisories: .osv-scanner.toml.
           scan-args: |-
             --recursive
             --config=/github/workspace/.osv-scanner.toml
@@ -217,7 +158,7 @@ jobs:
 
       - name: Upload SARIF to Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           sarif_file: osv-results.sarif
           category: osv-scanner

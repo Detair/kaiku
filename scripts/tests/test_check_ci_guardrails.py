@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import check_ci_guardrails as guardrails  # noqa: E402
 from check_ci_guardrails import (  # noqa: E402
     check_actions_pinned,
+    check_advisories_stand_alone,
     check_ci_never_tags_latest,
     check_env_doc,
     check_native_deps_usage,
@@ -774,6 +775,71 @@ class RepoTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rc = guardrails.main()
         self.assertEqual(rc, 0, out.getvalue())
+
+
+class AdvisoriesStandAloneTests(unittest.TestCase):
+    """New advisories must not switch off builds and tests."""
+
+    VALID = """
+jobs:
+  licenses:
+    steps:
+      - run: cargo deny check licenses
+  advisories:
+    steps:
+      - run: cargo deny check advisories
+      - run: bun audit --prod --audit-level=moderate
+  docker:
+    needs: [licenses]
+    steps: []
+"""
+
+    def _errors(self, text: str) -> list[str]:
+        errors: list[str] = []
+        check_advisories_stand_alone(yaml.safe_load(text), errors)
+        return errors
+
+    def test_own_job_passes(self):
+        self.assertEqual(self._errors(self.VALID), [])
+
+    def test_dependent_job_rejected(self):
+        errors = self._errors(self.VALID.replace("needs: [licenses]", "needs: [licenses, advisories]"))
+        self.assertTrue(any("'docker' must not depend" in e for e in errors), errors)
+
+    def _with_licenses_step(self, step: str) -> list[str]:
+        line = "      - run: cargo deny check licenses\n"
+        return self._errors(self.VALID.replace(line, line + f"      - {step}\n"))
+
+    def test_check_inside_another_job_rejected(self):
+        for step in (
+            "run: cargo deny check advisories",
+            "run: cargo deny check",
+            "run: cargo deny --all-features check licenses advisories",
+            "run: cargo audit --deny yanked",
+            "run: bun audit --prod",
+            f"uses: EmbarkStudios/cargo-deny-action@{SHA}",
+        ):
+            with self.subTest(step=step):
+                errors = self._with_licenses_step(step)
+                self.assertTrue(any("'licenses' checks advisories" in e for e in errors), errors)
+
+    def test_other_checks_and_comments_allowed(self):
+        for step in (
+            "run: cargo deny check bans licenses",
+            'run: "# bun audit runs in the job advisories"',
+        ):
+            with self.subTest(step=step):
+                self.assertEqual(self._with_licenses_step(step), [])
+
+    def test_failures_must_be_reported(self):
+        errors = self._errors(
+            self.VALID.replace("  advisories:\n", "  advisories:\n    continue-on-error: true\n")
+        )
+        self.assertTrue(any("continue-on-error" in e for e in errors), errors)
+
+    def test_missing_job_rejected(self):
+        errors = self._errors("jobs: {}")
+        self.assertEqual(len(errors), 2, errors)
 
 
 if __name__ == "__main__":

@@ -1,13 +1,12 @@
-# osv-scanner ignore list
+# osv-scanner ignore list (client/bun.lock and Cargo.lock, see security.yml)
 #
-# This file is NOT authoritative — cargo-deny and cargo-audit remain the
-# primary advisory gates for Rust, and `bun audit` is the primary gate for
-# npm. This config just tells osv-scanner to match their tolerance so the
-# third-source check doesn't permanently block CI.
+# osv-scanner is the second, independent source: it also knows advisories that
+# only exist on GitHub (GHSA) and covers npm development packages. The gates on
+# pull requests are cargo-deny (deny.toml) and `bun audit --prod`.
 #
-# When a new advisory appears in this file's gate, osv-scanner will fail
-# the build. Investigate, then either fix the dep or add a new entry here
-# with justification.
+# A Rust exception therefore has two places: deny.toml with the full reason,
+# and a short entry here. When the scan fails: update the package, or add an
+# entry with a date and the reason. Remove entries whose package is gone.
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2023-0071"
@@ -39,51 +38,8 @@ id = "RUSTSEC-2026-0369"
 reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
 
 # ---------------------------------------------------------------------------
-# Tauri gtk-rs 0.18 family — Linux-only deps, all marked unmaintained by
-# RustSec because gtk-rs moved to 0.20+. Tauri pins 0.18. Not runtime-critical
-# because gtk is Linux window integration, and we don't expose user-controlled
-# input to gtk APIs. Upgrade blocked on Tauri.
+# Tauri pins the gtk-rs 0.18 stack (Linux window integration)
 # ---------------------------------------------------------------------------
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0411"
-reason = "gdkwayland-sys unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0412"
-reason = "gdk unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0413"
-reason = "atk unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0414"
-reason = "gdkx11-sys unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0415"
-reason = "gtk unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0416"
-reason = "atk-sys unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0417"
-reason = "gdkx11 unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0418"
-reason = "gdk-sys unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0419"
-reason = "gtk3-macros unmaintained; Linux-only Tauri dep."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2024-0420"
-reason = "gtk-sys unmaintained; Linux-only Tauri dep."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2024-0429"
@@ -169,15 +125,6 @@ id = "RUSTSEC-2026-0372"
 reason = "zvariant_derive unmaintained (merged into zbus 6); Linux-only Tauri/keyring transitive, no vuln."
 
 [[IgnoredVulns]]
-id = "GHSA-238p-pmpm-9mq7"
-# KaTeX: an *already existing* prototype pollution can bypass trust
-# restrictions (fix only in 0.18.2). katex is a transitive dep of mermaid,
-# which pins ^0.16 (mermaid 11.17.2 -> katex 0.16.47). Exploitation needs a
-# separate prototype-pollution primitive first; none known in the client.
-# Re-evaluate when mermaid moves to katex 0.18.
-reason = "katex 0.16.x via mermaid (pins ^0.16); requires a pre-existing prototype pollution, fix only in 0.18.2."
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0387"
 # crypto-bigint 0.5.5 timing variability (2026-10-24). Fix only in 0.7.6;
 # pulled via elliptic-curve 0.13 (dtls, jsonwebtoken, openidconnect).
@@ -192,35 +139,20 @@ id = "RUSTSEC-2026-0429"
 reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
 
 [[IgnoredVulns]]
-id = "GHSA-m665-v7pm-7grj"
-reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
-
-[[IgnoredVulns]]
-id = "GHSA-8hxf-qr8p-62x4"
-reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0446"
-# actix-http/actix-web are locked but not built for any target (optional dep
-# of utoipa-swagger-ui 9; `cargo tree --locked --offline --target all -i
-# actix-http` prints nothing).
-reason = "Accepted via deny.toml; actix-http locked but not compiled for any target."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0447"
-reason = "Accepted via deny.toml; actix-web locked but not compiled for any target."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0448"
-reason = "Accepted via deny.toml; actix-http locked but not compiled for any target."
-
-[[IgnoredVulns]]
-id = "RUSTSEC-2026-0455"
-reason = "Accepted via deny.toml; actix-http locked but not compiled for any target."
-
-[[IgnoredVulns]]
 id = "RUSTSEC-2026-0459"
 reason = "Accepted via deny.toml; libsqlite3-sys 0.36 blocked by sqlx-sqlite 0.9 (<0.38); desktop client opens only its own database."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0545"
+reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0548"
+reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "Accepted via deny.toml; chrono 0.4.44 unmaintained notice only (2026-11-19), no vulnerability, no patched release; direct dependency."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0441"
@@ -232,3 +164,23 @@ id = "RUSTSEC-2026-0441"
 # reports it as a warning and cargo-deny does not gate it, so only OSV needs
 # this entry. Re-check when the AWS SDK / webrtc stack drop pin-utils.
 reason = "pin-utils unmaintained, no patched release; transitive via the AWS SDK smithy crates and nix 0.26 (webrtc-util), no vulnerability."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "Accepted via deny.toml; curve25519-dalek 4.1.3 AVX-512 backend exists only in nightly builds, no fixed 4.x."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+# tao 0.35.2 (2026-12-23), notice "unsound": the desktop app crashes when it
+# starts on Linux/X11 and no X11 display can be opened. It could not show a
+# window then anyway. The fix (0.37.2) needs a newer tauri-runtime-wry; remove
+# with the next Tauri 2.x refresh. cargo-deny does not gate this kind.
+reason = "tao 0.35.2 crashes on X11 without a reachable display; no window possible then anyway, fix comes with the next Tauri 2.x refresh."
+
+[[IgnoredVulns]]
+id = "GHSA-wp8c-jm64-5g84"
+# parse5 7.3.0 (2026-12-23): slow parsing of crafted text. There is no fixed
+# 7.x. This copy belongs to babel-plugin-jsx-dom-expressions (vite-plugin-solid)
+# and parses only our own JSX templates while building. The jsdom copy is on
+# the fixed 8.1.1. Remove when the Solid compiler moves to parse5 8.
+reason = "parse5 7.3.0 only parses our own JSX templates at build time; no fixed 7.x release."
