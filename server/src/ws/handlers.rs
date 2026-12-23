@@ -2018,19 +2018,16 @@ pub(crate) async fn forward_pubsub_messages(
                     if from_blocked {
                         continue;
                     }
-                    // Handle block/unblock events to update in-memory set
+                    // Handle block events to update the in-memory set. An
+                    // unblock changes nothing here: the other side may have
+                    // a block of its own, so the audience notice that comes
+                    // with it re-checks the pair in the database first.
                     match &event {
                         ServerEvent::UserBlocked {
                             user_id: blocked_id,
                         } => {
                             params.blocked_users.write().await.insert(*blocked_id);
-                            audience_mod::set_blocked(&params.presence, *blocked_id, true).await;
-                        }
-                        ServerEvent::UserUnblocked {
-                            user_id: unblocked_id,
-                        } => {
-                            params.blocked_users.write().await.remove(unblocked_id);
-                            audience_mod::set_blocked(&params.presence, *unblocked_id, false).await;
+                            audience_mod::set_blocked(&params.presence, *blocked_id).await;
                         }
                         // Subscribe before forwarding: Redis keeps publish
                         // order on this connection, so the DM's first

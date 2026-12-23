@@ -58,9 +58,11 @@ pub async fn send_friend_request(
         }
     }
 
-    // Check if friendship already exists (in either direction)
-    if let Some(friendship) =
-        queries::find_friendship_between(&state.db, auth.id, target_id).await?
+    // Check if friendship already exists (in either direction), one request
+    // or block of this pair at a time.
+    let mut tx = state.db.begin().await?;
+    queries::lock_friendship_pair(&mut tx, auth.id, target_id).await?;
+    if let Some(friendship) = queries::find_friendship_between(&mut *tx, auth.id, target_id).await?
     {
         // Check if blocked
         if friendship.status == FriendshipStatus::Blocked {
@@ -73,7 +75,8 @@ pub async fn send_friend_request(
     // Create new friendship request
     let friendship_id = Uuid::now_v7();
     let friendship =
-        queries::insert_pending_friendship(&state.db, friendship_id, auth.id, target_id).await?;
+        queries::insert_pending_friendship(&mut *tx, friendship_id, auth.id, target_id).await?;
+    tx.commit().await?;
 
     // Send WebSocket notification to addressee
     // Fetch requester's info for the notification
@@ -167,6 +170,7 @@ pub async fn list_blocked(
     params(("id" = Uuid, Path, description = "Friendship ID")),
     responses(
         (status = 200, description = "Friend request accepted"),
+        (status = 404, description = "No pending request with this ID"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -190,8 +194,10 @@ pub async fn accept_friend_request(
         return Err(SocialError::Unauthorized);
     }
 
-    // Update status to accepted
-    let updated = queries::accept_friendship(&state.db, friendship_id).await?;
+    // Update status to accepted (unless it changed since the check)
+    let updated = queries::accept_friendship(&state.db, friendship_id)
+        .await?
+        .ok_or(SocialError::FriendshipNotFound)?;
 
     // Send WebSocket notification to the original requester
     // Fetch accepter's info for the notification
@@ -228,6 +234,7 @@ pub async fn accept_friend_request(
     params(("id" = Uuid, Path, description = "Friendship ID")),
     responses(
         (status = 200, description = "Friend request rejected"),
+        (status = 404, description = "No pending request with this ID"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -252,7 +259,7 @@ pub async fn reject_friend_request(
     }
 
     // Delete the friendship
-    queries::delete_friendship(&state.db, friendship_id).await?;
+    queries::delete_friendship(&state.db, friendship_id, FriendshipStatus::Pending).await?;
 
     // Notify the other party so their UI updates in real time
     let other_user_id = if friendship.requester_id == auth.id {
@@ -304,28 +311,7 @@ pub async fn block_user(
         crate::presence::connections::begin_pair_revocation(&state.redis, auth.id, user_id, true)
             .await;
     crate::ws::test_hooks::before_revocation_commit(auth.id).await;
-    let committed = async {
-        // Check if friendship already exists
-        let existing = queries::find_friendship_between(&state.db, auth.id, user_id).await?;
-
-        if let Some(friendship) = existing {
-            // If we're the requester, update status to blocked
-            if friendship.requester_id == auth.id {
-                queries::set_friendship_blocked(&state.db, friendship.id).await
-            } else {
-                // If they're the requester, delete and create new blocked entry
-                queries::delete_friendship(&state.db, friendship.id).await?;
-
-                let friendship_id = Uuid::now_v7();
-                queries::insert_blocked_friendship(&state.db, friendship_id, auth.id, user_id).await
-            }
-        } else {
-            // Create new blocked friendship
-            let friendship_id = Uuid::now_v7();
-            queries::insert_blocked_friendship(&state.db, friendship_id, auth.id, user_id).await
-        }
-    }
-    .await;
+    let committed = queries::block(&state.db, auth.id, user_id).await;
 
     if committed.is_ok() {
         // Update Redis block cache
@@ -362,7 +348,8 @@ pub async fn block_user(
     tag = "social",
     params(("id" = Uuid, Path, description = "User ID")),
     responses(
-        (status = 200, description = "User unblocked"),
+        (status = 200, description = "Own block lifted (a block of the other side stays in force)"),
+        (status = 404, description = "The caller has not blocked this user"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -376,8 +363,8 @@ pub async fn unblock_user(
         .await?
         .ok_or(SocialError::FriendshipNotFound)?;
 
-    // Delete the blocked friendship row
-    queries::delete_friendship(&state.db, friendship.id).await?;
+    // Delete the blocked friendship row (a block of the other side stays)
+    queries::delete_friendship(&state.db, friendship.id, FriendshipStatus::Blocked).await?;
 
     // Update Redis block cache
     if let Err(e) = block_cache::remove_block(&state.redis, auth.id, user_id).await {
@@ -403,6 +390,7 @@ pub async fn unblock_user(
     params(("id" = Uuid, Path, description = "Friendship ID")),
     responses(
         (status = 200, description = "Friend removed"),
+        (status = 404, description = "No friendship with this ID"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -435,7 +423,8 @@ pub async fn remove_friend(
         false,
     )
     .await;
-    let deleted = queries::delete_friendship(&state.db, friendship_id).await;
+    let deleted =
+        queries::delete_friendship(&state.db, friendship_id, FriendshipStatus::Accepted).await;
     crate::presence::connections::finish_pair_revocation(
         &state.redis,
         revocation,

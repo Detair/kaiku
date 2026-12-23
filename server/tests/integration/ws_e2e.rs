@@ -1964,6 +1964,78 @@ async fn test_stale_reload_cannot_undo_applied_block(pool: PgPool) {
     read2.release.notify_one();
 }
 
+/// After both sides blocked each other, lifting the own block does not let
+/// channel messages of the other side through: their block still stands.
+/// Nothing passes before the socket's re-check either.
+#[sqlx::test]
+async fn test_unblock_keeps_the_block_of_the_other_side(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let (u, b, channel) = shared_channel(&pool).await;
+    let token_u = generate_access_token(&app.config, u);
+    let token_b = generate_access_token(&app.config, b);
+    let post = |content: &'static str| {
+        reqwest::Client::new()
+            .post(format!("{}/api/messages/channel/{channel}", server.url))
+            .bearer_auth(&token_u)
+            .json(&serde_json::json!({ "content": content }))
+            .send()
+    };
+
+    let mut ws_b = connect_ready(&server, &token_b).await;
+    let subscribe = serde_json::json!({ "type": "subscribe", "channel_id": channel }).to_string();
+    ws_b.send(Message::Text(subscribe.into()))
+        .await
+        .expect("subscribe");
+    next_ws_event(&mut ws_b, "subscribed", EVENT_TIMEOUT).await;
+    post_ok(format!("{}/api/friends/{u}/block", server.url), &token_b).await;
+    next_ws_event(&mut ws_b, "user_blocked", EVENT_TIMEOUT).await;
+    post_ok(format!("{}/api/friends/{b}/block", server.url), &token_u).await;
+
+    // `b` lifts its block; the re-check that follows stops after its read.
+    let recheck = vc_server::ws::test_hooks::pause_in_audience_reload(b);
+    let resp = reqwest::Client::new()
+        .delete(format!("{}/api/friends/{u}/block", server.url))
+        .bearer_auth(&token_b)
+        .send()
+        .await
+        .expect("unblock");
+    assert!(resp.status().is_success(), "unblock: {}", resp.status());
+    next_ws_event(&mut ws_b, "user_unblocked", EVENT_TIMEOUT).await;
+    reached(&recheck).await;
+    let resp = post("before the re-check").await.expect("POST message");
+    assert!(resp.status().is_success(), "POST: {}", resp.status());
+    expect_no_ws_event(&mut ws_b, "message_new", QUIET_WINDOW).await;
+
+    recheck.release.notify_one();
+    let resp = post("after the re-check").await.expect("POST message");
+    assert!(resp.status().is_success(), "POST: {}", resp.status());
+    expect_no_ws_event(&mut ws_b, "message_new", QUIET_WINDOW).await;
+
+    // Once `u` lifts its block too, messages arrive again.
+    let resp = reqwest::Client::new()
+        .delete(format!("{}/api/friends/{b}/block", server.url))
+        .bearer_auth(&token_u)
+        .send()
+        .await
+        .expect("unblock");
+    assert!(resp.status().is_success(), "unblock: {}", resp.status());
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let resp = post("both unblocked").await.expect("POST message");
+        assert!(resp.status().is_success(), "POST: {}", resp.status());
+        let next = tokio::time::timeout(
+            Duration::from_millis(500),
+            next_ws_event(&mut ws_b, "message_new", EVENT_TIMEOUT),
+        );
+        if let Ok(event) = next.await {
+            assert_eq!(event["message"]["content"], "both unblocked", "{event}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no message arrived");
+    }
+}
+
 /// Wait for a pause hook.
 async fn reached(pause: &vc_server::ws::test_hooks::Pause) {
     tokio::time::timeout(EVENT_TIMEOUT, pause.reached.notified())
