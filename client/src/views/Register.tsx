@@ -9,11 +9,12 @@ import { Github, Chrome } from "@/components/icons/BrandIcons";
 import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
-import { isTauri } from "@/lib/tauri/common";
+import { HttpError, isTauri } from "@/lib/tauri/common";
 import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
 import { REGISTER_ERRORS, REGISTER_STATUS_ERRORS } from "@/lib/authErrors";
+import { resolveSignInServer } from "@/lib/signInServer";
 
 /** Map icon_hint to a Lucide icon component. */
 function providerIcon(hint: string | null) {
@@ -56,18 +57,22 @@ const Register: Component = () => {
     const back = safeReturnUrl(searchParams.returnUrl);
     return back ? `/login?returnUrl=${encodeURIComponent(back)}` : "/login";
   };
-  const defaultServerUrl = import.meta.env.VITE_SERVER_URL || window.location.origin;
-  const [serverUrl] = createSignal(defaultServerUrl);
+  // The server the sign-in page talks to (on the desktop also the native
+  // override): the settings, the registration and the SSO start all go there.
+  const [serverChoice] = createResource(() => resolveSignInServer());
+  const serverUrl = () => serverChoice() ?? "";
   const [username, setUsername] = createSignal("");
   const [email, setEmail] = createSignal("");
   const [displayName, setDisplayName] = createSignal("");
   const [password, setPassword] = createSignal("");
   const [confirmPassword, setConfirmPassword] = createSignal("");
+  const [setupCode, setSetupCode] = createSignal("");
+  /** The server refused a registration for the missing setup code. */
+  const [codeAsked, setCodeAsked] = createSignal(false);
   const [localError, setLocalError] = createSignal("");
   const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
-  // Fetch server settings from hardcoded beta URL
-  const [settings] = createResource(() => defaultServerUrl, async (url) => {
+  const [settings] = createResource(serverChoice, async (url) => {
     if (!url.trim()) return null;
     try {
       return await fetchServerSettings(url);
@@ -111,17 +116,25 @@ const Register: Component = () => {
       return;
     }
 
+    // Nothing goes out before the server is known, or without one.
+    const server = serverUrl();
+    if (!server) {
+      setLocalError(t("auth.register.failed"));
+      return;
+    }
+
     // Registering is a choice too: a running SSO sign-up is stale now, and
-    // this one is once the user picks SSO or leaves (Codex r3 M1).
+    // this one is once the user picks SSO or leaves.
     const choice = beginSignInChoice();
     const stale = () => disposed || !choice.isCurrent();
     try {
       await register(
-        serverUrl(),
+        server,
         username(),
         password(),
         email() || undefined,
         displayName() || undefined,
+        needsSetupCode() ? setupCode().trim() : undefined,
       );
       // The ticket waits in Rust or memory (30 min); a later sign-up replaces it.
       if (stale()) return;
@@ -130,6 +143,8 @@ const Register: Component = () => {
       navigate(back ? `/register/bind?returnUrl=${encodeURIComponent(back)}` : "/register/bind", { replace: true });
     } catch (err) {
       if (stale()) return;
+      const cause = err instanceof Error && err.cause !== undefined ? err.cause : err;
+      if (cause instanceof HttpError && cause.code === "SETUP_CODE_REQUIRED") setCodeAsked(true);
       if (!authState.error) {
         setLocalError(
           errorText(
@@ -147,11 +162,15 @@ const Register: Component = () => {
     setLocalError("");
     clearError();
 
-    // One choice at a time (Codex review M1, Argon 10 #4): the result of an
-    // SSO sign-up the user left (another choice, or this page went away) is
-    // never applied, and its attempt is cancelled.
-    const choice = beginSignInChoice();
+    // One choice at a time: the result of an SSO sign-up the user left
+    // (another choice, or this page went away) is never applied, and its
+    // attempt is cancelled.
     const server = serverUrl();
+    if (!server) {
+      setLocalError(t("auth.register.ssoFailed"));
+      return;
+    }
+    const choice = beginSignInChoice();
     oidcCtl?.abort();
     const ctl = new AbortController();
     oidcCtl = ctl;
@@ -242,14 +261,22 @@ const Register: Component = () => {
     }
   };
 
+  /** The server has no account yet (its settings say so, or it refused a
+   *  registration for the code, also when the settings could not be read):
+   *  the first one needs the server setup code, whatever the policy and the
+   *  local-accounts switch (and never comes from SSO). */
+  const needsSetupCode = () => settings()?.setup_code_required === true || codeAsked();
+
   const isClosed = () => {
     const s = settings();
-    return s?.registration_policy === "closed";
+    return s?.registration_policy === "closed" && !needsSetupCode();
   };
 
   const showLocalRegister = () => {
     const s = settings();
-    return !s || (s.auth_methods.local && s.registration_policy !== "closed");
+    return (
+      !s || needsSetupCode() || (s.auth_methods.local && s.registration_policy !== "closed")
+    );
   };
 
   const showOidc = () => {
@@ -257,7 +284,8 @@ const Register: Component = () => {
     return (
       s?.oidc_enabled &&
       s.oidc_providers.length > 0 &&
-      s.registration_policy !== "closed"
+      s.registration_policy !== "closed" &&
+      !needsSetupCode()
     );
   };
 
@@ -276,8 +304,6 @@ const Register: Component = () => {
         <p class="text-text-secondary text-center mb-6">
           {t("auth.register.subtitle")}
         </p>
-
-        {/* Server URL input hidden during beta — hardcoded to kaiku.pmind.de */}
 
         {/* Registration closed message */}
         <Show when={isClosed()}>
@@ -352,6 +378,29 @@ const Register: Component = () => {
         {/* Local Registration Form */}
         <Show when={showLocalRegister()}>
           <form onSubmit={handleRegister} method="post" noValidate class="space-y-4">
+            <Show when={needsSetupCode()}>
+              <div>
+                <label for="register-setup-code" class="block text-sm font-medium text-text-secondary mb-1">
+                  {t("auth.register.setupCode")} <span class="text-error-text">*</span>
+                </label>
+                <input
+                  id="register-setup-code"
+                  type="text"
+                  class="input-field font-mono"
+                  name="setup-code"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck={false}
+                  data-testid="register-setup-code"
+                  value={setupCode()}
+                  onInput={(e) => setSetupCode(e.currentTarget.value)}
+                  disabled={authState.isLoading}
+                  required
+                />
+                <p class="text-xs text-text-muted mt-1">{t("auth.register.setupCodeHint")}</p>
+              </div>
+            </Show>
+
             <div>
               <label for="register-username" class="block text-sm font-medium text-text-secondary mb-1">
                 {t("common.username")} <span class="text-error-text">*</span>

@@ -194,5 +194,6 @@ export const admin = {
   "admin.reports.resolve.saving": "Saving...",
   "admin.reports.loadFailed": "Could not load the reports. Check that admin mode is on, then reload.",
   "admin.error.notAllowed": "Your account may not do this. Check that you are still an admin and admin mode is on.",
+  "admin.setupWizard.policyClosed": "Closed – only admins add people (recommended)",
   "admin.settings.needsMode": "Turn on admin mode to change these settings. It stays on for {{minutes}} minutes.",
 } as const satisfies Record<`admin.${string}`, string>;

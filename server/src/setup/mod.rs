@@ -2,6 +2,7 @@
 //!
 //! Endpoints for the first-time setup wizard that configures the server.
 
+pub mod code;
 pub mod error;
 pub mod handlers;
 pub mod types;

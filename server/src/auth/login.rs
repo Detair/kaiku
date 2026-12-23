@@ -869,7 +869,8 @@ pub async fn oidc_callback(
             .clone()
             .unwrap_or_else(|| base_username.clone());
 
-        // Use a transaction for atomic first-user detection + user creation.
+        // Use a transaction so the account check and the user creation are
+        // atomic (a sign-in through single sign-on never grants admin rights).
         // Retry on username collision (UNIQUE constraint violation).
         let mut username = base_username;
         let mut new_user = None;
@@ -883,15 +884,18 @@ pub async fn oidc_callback(
                 AuthError::Database(e)
             })?;
 
-            // Lock setup_complete to serialize first-user detection (same pattern as local
-            // register)
+            // Lock setup_complete to serialize against a first local registration
+            // (same lock as `register`)
             queries::lock_setup_complete(&mut tx).await.map_err(|e| {
                 tracing::error!(error = ?e, "Failed to lock setup_complete during OIDC registration");
                 e
             })?;
 
-            let user_count = queries::count_users(&mut tx).await?;
-            let is_first_user = user_count == 0;
+            // The first account of a server is made by a local registration
+            // with the setup code, never by a sign-in through single sign-on.
+            if crate::setup::code::no_accounts(&mut tx).await? {
+                return Err(AuthError::RegistrationDisabled);
+            }
 
             match queries::insert_oidc_user(
                 &mut tx,
@@ -928,17 +932,6 @@ pub async fn oidc_callback(
                             tracing::error!(error = %e, user_id = %user.id, provider = %flow_state.slug, "Failed to record OIDC identity");
                             return Err(AuthError::Database(e));
                         }
-                    }
-
-                    // Grant admin to first user
-                    if is_first_user {
-                        queries::grant_first_user_admin(&mut tx, user.id)
-                            .await
-                            .map_err(|e| {
-                                tracing::error!(error = ?e, user_id = %user.id, "Failed to grant admin to first OIDC user");
-                                e
-                            })?;
-                        tracing::info!(user_id = %user.id, "First user registered via OIDC and granted system admin");
                     }
 
                     tx.commit().await.map_err(AuthError::Database)?;

@@ -106,6 +106,11 @@ pub enum AuthError {
     #[error("Registration is disabled")]
     RegistrationDisabled,
 
+    /// The server has no account yet: the first one needs the server setup code.
+    /// One answer for a missing, wrong or expired code.
+    #[error("The first account needs the server setup code")]
+    SetupCodeRequired,
+
     /// This authentication method is disabled.
     #[error("This authentication method is disabled")]
     AuthMethodDisabled,
@@ -357,6 +362,7 @@ impl AuthError {
             Self::OidcClientOutdated => (StatusCode::BAD_REQUEST, "OIDC_CLIENT_OUTDATED"),
             Self::OidcHandoffInvalid => (StatusCode::BAD_REQUEST, "OIDC_HANDOFF_INVALID"),
             Self::RegistrationDisabled => (StatusCode::FORBIDDEN, "REGISTRATION_DISABLED"),
+            Self::SetupCodeRequired => (StatusCode::FORBIDDEN, "SETUP_CODE_REQUIRED"),
             Self::AuthMethodDisabled => (StatusCode::FORBIDDEN, "AUTH_METHOD_DISABLED"),
             Self::PasswordChangeRequired => (StatusCode::FORBIDDEN, "PASSWORD_CHANGE_REQUIRED"),
             Self::AccountBanned => (StatusCode::FORBIDDEN, "ACCOUNT_BANNED"),

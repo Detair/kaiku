@@ -1766,11 +1766,15 @@ pub async fn get_guild_channels(pool: &PgPool, guild_id: Uuid) -> sqlx::Result<V
 // Server Configuration
 // ============================================================================
 
-/// Get a server configuration value by key.
-pub async fn get_config_value(pool: &PgPool, key: &str) -> sqlx::Result<serde_json::Value> {
+/// Get a server configuration value by key (through the pool, a connection
+/// or an open transaction).
+pub async fn get_config_value(
+    exec: impl sqlx::PgExecutor<'_>,
+    key: &str,
+) -> sqlx::Result<serde_json::Value> {
     let row = sqlx::query("SELECT value FROM server_config WHERE key = $1")
         .bind(key)
-        .fetch_one(pool)
+        .fetch_one(exec)
         .await
         .map_err(|e| {
             tracing::error!(
@@ -2227,9 +2231,12 @@ pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Get auth methods configuration.
-pub async fn get_auth_methods_allowed(pool: &PgPool) -> sqlx::Result<AuthMethodsConfig> {
-    match get_config_value(pool, "auth_methods_allowed").await {
+/// Get auth methods configuration (through the pool, a connection or an
+/// open transaction).
+pub async fn get_auth_methods_allowed(
+    exec: impl sqlx::PgExecutor<'_>,
+) -> sqlx::Result<AuthMethodsConfig> {
+    match get_config_value(exec, "auth_methods_allowed").await {
         Ok(value) => match serde_json::from_value::<AuthMethodsConfig>(value.clone()) {
             Ok(config) => Ok(config),
             Err(e) => {

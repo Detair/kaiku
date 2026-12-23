@@ -42,6 +42,7 @@ import Login from "../Login";
 import Register from "../Register";
 import { leaveFlow, loginFlow } from "@/stores/loginFlow";
 import { beginSignInChoice, loginWithPasskey, setAuthState } from "@/stores/auth";
+import { forgetSignInServer, setSignInServer } from "@/lib/signInServer";
 
 const SSO_ATTEMPT = "66666666-6666-4666-8666-666666666666";
 const QR_ATTEMPT = "55555555-5555-4555-8555-555555555555";
@@ -75,11 +76,15 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  forgetSignInServer();
   await leaveFlow();
   setAuthState({ error: null, isLoading: false, user: null });
 });
 
 async function renderAt(path: string) {
+  // The desktop reaches the register page from the sign-in page, which has
+  // named its server by then (the page's own origin is never a server).
+  if (path === "/register") setSignInServer("https://chat.example.com");
   window.history.pushState({}, "", path);
   render(() => (
     <Router>

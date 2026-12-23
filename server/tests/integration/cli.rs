@@ -134,7 +134,9 @@ fn parse_commands_and_usage() {
             session: None
         }
     );
+    assert_eq!(p(&["setup-code"]).unwrap(), Command::SetupCode);
     for bad in [
+        &["setup-code", "extra"][..],
         &[][..],
         &["enroll"][..],
         &["enroll", "a", "b"][..],
@@ -413,4 +415,54 @@ async fn cli_removes_devices_and_ends_sessions(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(audited, 5, "every command is audited");
+}
+
+/// `kaiku-admin setup-code` prints a code the running server accepts at once.
+#[sqlx::test]
+async fn cli_setup_code_prints_a_working_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (mut io, _printed, _answers) = scripted();
+    run(&cli_ctx(&app), Command::SetupCode, &mut io)
+        .await
+        .expect("setup-code");
+    let line = io.out.join("\n");
+    let code = line
+        .split_whitespace()
+        .find(|w| w.len() == 24 && w.matches('-').count() == 4)
+        .unwrap_or_else(|| panic!("no code in {line}"))
+        .to_string();
+    let req = super::helpers::login::peer_request(axum::http::Method::POST, "/auth/register")
+        .header("Content-Type", "application/json")
+        .body(axum::body::Body::from(
+            serde_json::json!({"username": "erster", "setup_code": code}).to_string(),
+        ))
+        .unwrap();
+    let resp = app.oneshot(req).await;
+    assert_eq!(resp.status(), 201);
+    let audited: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM system_audit_log WHERE action = 'cli.setup_code' AND details = '{}'::jsonb",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, 1, "an audit row without the code");
+}
+
+/// With an account, the CLI makes no code.
+#[sqlx::test]
+async fn cli_setup_code_refuses_when_accounts_exist(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    create_test_user(&pool).await;
+    let (mut io, _printed, _answers) = scripted();
+    let err = run(&cli_ctx(&app), Command::SetupCode, &mut io)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("already has accounts"), "{err}");
+    let stored: Value =
+        sqlx::query_scalar("SELECT value FROM server_config WHERE key = 'setup_code'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, Value::Null);
+    assert!(io.out.is_empty());
 }

@@ -134,6 +134,7 @@ async fn passwordless_registration_is_allowed(pool: PgPool) {
 #[sqlx::test]
 async fn registration_policy_still_applies(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
+    not_first(&pool).await;
     sqlx::query(
         "INSERT INTO server_config (key, value) VALUES ('registration_policy', '\"closed\"')
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
@@ -344,9 +345,9 @@ async fn unbound_account_is_deleted_after_30_minutes(pool: PgPool) {
 #[sqlx::test]
 async fn first_admin_must_bind_a_strong_authenticator(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
-    open_registration(&pool).await;
-    // A fresh server: this account becomes the first admin.
-    let (s, body) = register(&app, json!({"username": "erster"})).await;
+    // A fresh server: this account (with the setup code) becomes the first admin.
+    let code = super::first_account::new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
     assert_eq!(s, 201, "{body}");
     let ticket = body["registration_ticket"].as_str().unwrap().to_string();
     let (s, err) = with_ticket(

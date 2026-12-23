@@ -111,17 +111,24 @@ const Login: Component = () => {
   const defaultServerUrl = import.meta.env.VITE_SERVER_URL || window.location.origin;
   const [serverUrl, setServerUrl] = createSignal(defaultServerUrl);
   // Native mode: a tester override (KAIKU_SERVER_URL) beats the build-time default.
+  // Until the app has answered, no server is published (the browser has no
+  // override to wait for).
+  const [overrideSettled, setOverrideSettled] = createSignal(!isTauri());
   onMount(async () => {
     try {
       const override = await getDefaultServerUrl();
       if (override) setServerUrl(override);
     } catch (err) {
       console.warn("[Login] Could not read default server URL:", err instanceof Error ? err.message : err);
+    } finally {
+      setOverrideSettled(true);
     }
   });
   // The pre-session pages (recover, secure my account) use this server on
   // a desktop start without a session (Codex review M3).
-  createEffect(() => setSignInServer(serverUrl()));
+  createEffect(() => {
+    if (overrideSettled()) setSignInServer(serverUrl());
+  });
   const [username, setUsername] = createSignal("");
   /** The password comes last: passkey and phone are the usual ways in. */
   const [passwordShown, setPasswordShown] = createSignal(false);
@@ -501,7 +508,7 @@ const Login: Component = () => {
     return s?.oidc_enabled && s.oidc_providers.length > 0;
   };
 
-  // Offer registration only when the server says it is open.
+  // Offer registration only when the server says it is open (or needs its first account).
   // Invite-only servers need an invite, so offer it only when we came from one.
   const inviteReturnUrl = () => {
     const url = safeReturnUrl(searchParams.returnUrl);
@@ -510,6 +517,8 @@ const Login: Component = () => {
   const cameWithInvite = () => inviteReturnUrl() !== null;
   const showRegisterLink = () => {
     const policy = settings()?.registration_policy;
+    // A server without accounts: its first account is made with the setup code.
+    if (settings()?.setup_code_required === true) return true;
     return policy === "open" || (policy === "invite_only" && cameWithInvite());
   };
 

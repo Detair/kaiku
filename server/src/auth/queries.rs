@@ -31,16 +31,6 @@ pub async fn lock_setup_complete(conn: &mut PgConnection) -> Result<(), AuthErro
     Ok(())
 }
 
-/// Count all users (used for first-user detection inside a registration tx).
-pub async fn count_users(conn: &mut PgConnection) -> Result<i64, AuthError> {
-    // The system account (C28) is not a user: the first registered user
-    // still becomes the admin.
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system")
-        .fetch_one(conn)
-        .await?;
-    Ok(count)
-}
-
 /// Grant the system admin role to the first registered user.
 pub async fn grant_first_user_admin(
     conn: &mut PgConnection,

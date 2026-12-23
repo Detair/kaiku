@@ -197,6 +197,12 @@ describe("Login", () => {
     expect(document.querySelector('a[href^="/register"]')).toBeNull();
   });
 
+  it("register link shown on a closed server that still needs its first account", async () => {
+    settingsMock.mockResolvedValue({ ...serverSettings("closed"), setup_code_required: true });
+    await renderLogin();
+    await waitFor(() => expect(document.querySelector('a[href^="/register"]')).not.toBeNull());
+  });
+
   it("register link shown for invite-only server when arriving with an invite", async () => {
     settingsMock.mockResolvedValue(serverSettings("invite_only"));
     window.history.pushState({}, "", "/?returnUrl=" + encodeURIComponent("/invite/AbCd1234"));

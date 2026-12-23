@@ -199,6 +199,7 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::OidcStateMismatch,
         AuthError::OidcCodeExchangeFailed(s()),
         AuthError::RegistrationDisabled,
+        AuthError::SetupCodeRequired,
         AuthError::AuthMethodDisabled,
         AuthError::PasswordChangeRequired,
         AuthError::AccountBanned,

@@ -71,6 +71,8 @@ pub enum SecretPurpose {
     RegistrationTicket,
     /// The desktop passkey hand-off code (LP, C29 step 4).
     PasskeyHandoffCode,
+    /// The one-time code for the first account of a server.
+    SetupCode,
 }
 
 impl SecretPurpose {
@@ -86,6 +88,7 @@ impl SecretPurpose {
             Self::RequestSecret => "request_secret",
             Self::RegistrationTicket => "registration_ticket",
             Self::PasskeyHandoffCode => "passkey_handoff_code",
+            Self::SetupCode => "setup_code",
         }
     }
 }

@@ -115,13 +115,15 @@ async fn system_account_refused_on_every_auth_path(pool: PgPool) {
     assert_eq!(resp.status(), 401);
     assert_eq!(body_to_json(resp).await["error"], "INVALID_TOKEN");
 
-    // Registration of the reserved name, like any taken name.
+    // Registration of the reserved name, like any taken name (also as the
+    // first account, with the setup code).
+    let code = super::first_account::new_code(&app).await;
     let (s, b) = send_json(
         &app,
         Method::POST,
         "/auth/register",
         None,
-        serde_json::json!({"username": "kaiku", "password": "long-enough-pw-1"}),
+        serde_json::json!({"username": "kaiku", "password": "long-enough-pw-1", "setup_code": code}),
     )
     .await;
     assert_eq!(s, 409, "{b}");
