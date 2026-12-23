@@ -33,7 +33,7 @@ axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 axum-extra = { version = "0.12", features = ["cookie", "query"] }
 time = "0.3"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace", "compression-gzip", "request-id", "util"] }
+tower-http = { version = "0.6", features = ["catch-panic", "cors", "trace", "compression-gzip", "request-id", "util"] }
 
 # WebSocket
 tokio-tungstenite = "0.29"
@@ -222,7 +222,6 @@ env-libvpx-sys = { path = "third_party/env-libvpx-sys" }
 [profile.release]
 lto = true
 codegen-units = 1
-panic = "abort"
 strip = true
 
 [profile.dev]

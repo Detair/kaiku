@@ -10,6 +10,8 @@ use fred::clients::Client;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::util::keep_running;
+
 /// How long before `starts_at` a reminder fires.
 const REMINDER_WINDOW_MINUTES: i64 = 15;
 /// Default duration used to complete an event that has no explicit `ends_at`.
@@ -17,7 +19,7 @@ const DEFAULT_DURATION_HOURS: i64 = 2;
 
 /// Spawn the periodic event scheduler. Call once at startup.
 pub fn spawn(db: PgPool, redis: Client) {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("event_scheduler", async move || {
         let mut ticker = tokio::time::interval(Duration::from_mins(1));
         loop {
             ticker.tick().await;
@@ -25,7 +27,7 @@ pub fn spawn(db: PgPool, redis: Client) {
                 tracing::warn!(error = %e, "guild-event scheduler tick failed");
             }
         }
-    });
+    }));
 }
 
 /// One scheduler pass. Exposed for integration tests.

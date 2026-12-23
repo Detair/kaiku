@@ -8,6 +8,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
+use crate::util::keep_running;
+
 /// Clock ticks per second (`sysconf(_SC_CLK_TCK)`). 100 on every mainstream
 /// Linux; the server only ever runs on Linux (container + CI).
 const USER_HZ: f64 = 100.0;
@@ -109,7 +111,9 @@ pub fn process_cpu_percent() -> Option<f64> {
 
     let ticks = process_cpu_ticks()?;
     let now = Instant::now();
-    let mut guard = PREV.lock().ok()?;
+    let mut guard = PREV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let pct = match *guard {
         Some((prev_ticks, prev_t)) => {
             let dt = now.duration_since(prev_t).as_secs_f64();
@@ -151,14 +155,14 @@ pub const CPU_SAMPLE_INTERVAL: std::time::Duration = std::time::Duration::from_s
 /// value. The first tick fires immediately and establishes the baseline, so a
 /// value is available after one `interval`.
 pub fn spawn_cpu_sampler(interval: std::time::Duration) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("cpu_sampler", async move || {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
             let _ = process_cpu_percent();
         }
-    })
+    }))
 }
 
 #[cfg(test)]

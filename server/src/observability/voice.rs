@@ -23,6 +23,8 @@ use std::time::Duration;
 use sqlx::PgPool;
 use tokio::sync::RwLock;
 
+use crate::util::keep_running;
+
 /// Cached voice health score (0–100), refreshed every 10 seconds.
 static HEALTH_SCORE: OnceLock<RwLock<Option<f64>>> = OnceLock::new();
 
@@ -42,7 +44,7 @@ pub async fn get_voice_health_score() -> Option<f64> {
 /// 10 seconds. Returns a `JoinHandle` that should be stored alongside other
 /// background task handles and aborted on graceful shutdown.
 pub fn spawn_voice_health_task(pool: PgPool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("voice_health", async move || {
         let mut interval = tokio::time::interval(Duration::from_secs(10));
         loop {
             interval.tick().await;
@@ -56,7 +58,7 @@ pub fn spawn_voice_health_task(pool: PgPool) -> tokio::task::JoinHandle<()> {
                 }
             }
         }
-    })
+    }))
 }
 
 /// Voice latency SLA threshold in milliseconds (from project spec).

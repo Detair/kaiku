@@ -8,13 +8,14 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, FromRef, State};
 use axum::http::{Request, StatusCode};
 use axum::middleware::{from_fn, from_fn_with_state, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use axum_tracing_opentelemetry::middleware::{OtelAxumLayer, OtelInResponseLayer};
 use fred::interfaces::ClientLike;
 use serde::Serialize;
 use sqlx::PgPool;
+use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
@@ -384,6 +385,8 @@ pub fn create_router(state: AppState) -> Router {
         .merge(api_docs(state.config.enable_api_docs))
         .layer(OtelInResponseLayer)
         .layer(OtelAxumLayer::default());
+    #[cfg(test)]
+    let app_routes = app_routes.merge(panic_tests::routes());
 
     Router::new()
         // Health check
@@ -394,6 +397,9 @@ pub fn create_router(state: AppState) -> Router {
         )
         .merge(app_routes)
         // Middleware
+        // Innermost: the answer to a panic passes every layer below, so it
+        // is counted and has the CORS, request-id and security headers.
+        .layer(CatchPanicLayer::custom(panic_response))
         .layer(from_fn(security_headers))
         .layer(from_fn(http_metrics))
         .layer(TraceLayer::new_for_http())
@@ -459,6 +465,24 @@ pub(crate) async fn health_check(
             rate_limiting: state.rate_limiter.is_some(),
         }),
     )
+}
+
+/// Answer to a request whose handler panicked. The panic text only goes to
+/// the log.
+#[allow(clippy::needless_pass_by_value)] // signature given by `CatchPanicLayer`
+fn panic_response(panic: Box<dyn std::any::Any + Send>) -> Response {
+    tracing::error!(
+        panic = crate::util::panic_message(&*panic),
+        "Request handler panicked"
+    );
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(serde_json::json!({
+            "error": "INTERNAL_ERROR",
+            "message": "Internal server error",
+        })),
+    )
+        .into_response()
 }
 
 /// Middleware that records request count, latency and 4xx/5xx errors.
@@ -620,5 +644,79 @@ mod http_metrics_tests {
         let (status, route) = label_for("GET", "/nope/12345").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(route, crate::observability::metrics::UNMATCHED_ROUTE);
+    }
+}
+
+#[cfg(test)]
+mod panic_tests {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use axum::routing::get;
+    use axum::Router;
+    use sqlx::PgPool;
+    use tower::ServiceExt as _;
+
+    use super::{create_router, AppState, AppStateConfig};
+    use crate::config::Config;
+
+    async fn panicking() -> &'static str {
+        panic!("detail for the log")
+    }
+
+    /// A route of the real router that panics (test builds only).
+    pub(super) fn routes() -> Router<AppState> {
+        Router::new().route("/test/panic", get(panicking))
+    }
+
+    #[sqlx::test]
+    async fn panic_in_a_handler_is_answered_as_internal_error(db: PgPool) {
+        let mut config = Config::default_for_test();
+        config.cors_allowed_origins = vec!["https://app.example".to_string()];
+        let redis = crate::db::create_redis_client(&config.redis_url)
+            .await
+            .expect("test Valkey");
+        let sfu =
+            crate::voice::SfuServer::new(std::sync::Arc::new(config.clone()), None).expect("SFU");
+        let app = create_router(AppState::new(AppStateConfig {
+            db,
+            redis,
+            config,
+            s3: None,
+            sfu,
+            rate_limiter: None,
+            screen_share_limiter: None,
+            email: None,
+            oidc_manager: None,
+            http_client: reqwest::Client::new(),
+        }));
+        let get = |uri: &str| {
+            Request::get(uri)
+                .header("origin", "https://app.example")
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        let resp = app.clone().oneshot(get("/test/panic")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let headers = resp.headers().clone();
+        assert_eq!(headers["content-type"], "application/json");
+        assert_eq!(
+            headers["access-control-allow-origin"],
+            "https://app.example"
+        );
+        assert!(headers.contains_key("x-request-id"));
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+        let body = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({
+                "error": "INTERNAL_ERROR",
+                "message": "Internal server error",
+            })
+        );
+
+        // The next request is served as usual.
+        let resp = app.oneshot(get("/health")).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
     }
 }

@@ -21,6 +21,7 @@ use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
 
 use super::tracing::is_forbidden_attribute_key;
+use crate::util::keep_running;
 
 // ============================================================================
 // Channel message types
@@ -762,7 +763,7 @@ pub fn spawn_ingestion_workers(
     mut metric_rx: mpsc::Receiver<CapturedMetricSample>,
 ) -> IngestionHandles {
     let log_pool = pool.clone();
-    let log_handle = tokio::spawn(async move {
+    let log_handle = tokio::spawn(keep_running("log_ingestion", async move || {
         let empty_attrs = serde_json::Value::Object(serde_json::Map::new());
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
         loop {
@@ -799,10 +800,10 @@ pub fn spawn_ingestion_workers(
                 tracing::debug!(error = %e, batch_size = batch.len(), "Failed to persist native log events");
             }
         }
-    });
+    }));
 
     let span_pool = pool.clone();
-    let span_handle = tokio::spawn(async move {
+    let span_handle = tokio::spawn(keep_running("span_ingestion", async move || {
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
         loop {
             batch.clear();
@@ -834,9 +835,9 @@ pub fn spawn_ingestion_workers(
                 tracing::debug!(error = %e, batch_size = batch.len(), "Failed to persist native trace index entries");
             }
         }
-    });
+    }));
 
-    let metric_handle = tokio::spawn(async move {
+    let metric_handle = tokio::spawn(keep_running("metric_ingestion", async move || {
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
         loop {
             batch.clear();
@@ -869,7 +870,7 @@ pub fn spawn_ingestion_workers(
                 tracing::debug!(error = %e, batch_size = batch.len(), "Failed to persist native metric samples");
             }
         }
-    });
+    }));
 
     IngestionHandles {
         log_handle,

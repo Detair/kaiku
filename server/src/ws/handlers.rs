@@ -29,6 +29,7 @@ use crate::auth::jwt;
 use crate::db;
 use crate::presence::connections::stored_presence_sql;
 use crate::social::block_cache;
+use crate::util::keep_running;
 
 /// Minimum interval between activity updates (10 seconds).
 const ACTIVITY_UPDATE_INTERVAL: Duration = Duration::from_secs(10);
@@ -475,6 +476,16 @@ async fn check_session(state: &AppState, sid: Option<&str>, user_id: Uuid) -> Se
     }
 }
 
+/// Aborts a task of a socket when the socket's own task ends, also by a
+/// panic: otherwise the task would keep a connection open that nobody reads.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Handle WebSocket connection.
 ///
 /// `session_id` is the `sid` of the token the socket authenticated with; the
@@ -533,6 +544,8 @@ async fn handle_socket(
             }
         }
     });
+
+    let _abort_sender = AbortOnDrop(sender_handle.abort_handle());
 
     // Presence peers (friends, then members of the user's servers; capped):
     // the socket subscribes to their presence and gets their snapshot.
@@ -628,6 +641,7 @@ async fn handle_socket(
         ready_tx,
         start_rx,
     ));
+    let _abort_pubsub = AbortOnDrop(pubsub_handle.abort_handle());
 
     // `Ready` promises that the socket's subscriptions are live, so wait for
     // the pub/sub task before announcing it.
@@ -2123,7 +2137,7 @@ pub fn spawn_custom_status_sweep(
     db: sqlx::PgPool,
     redis: fred::clients::Client,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("custom_status_sweep", async move || {
         let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));
         loop {
             interval.tick().await;
@@ -2190,7 +2204,7 @@ pub fn spawn_custom_status_sweep(
                 }
             }
         }
-    })
+    }))
 }
 
 /// Store the status the user chose (`online`, `away`, `busy`). Bumps

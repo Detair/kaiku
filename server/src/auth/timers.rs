@@ -8,13 +8,14 @@
 use std::time::Duration;
 
 use crate::api::AppState;
+use crate::util::keep_running;
 
 /// Interval between two sweeps.
 pub const SWEEP_INTERVAL: Duration = Duration::from_mins(1);
 
 /// Start the sweep.
 pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("auth_timers", async move || {
         let mut interval = tokio::time::interval(SWEEP_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -23,7 +24,7 @@ pub fn spawn(state: AppState) -> tokio::task::JoinHandle<()> {
                 tracing::warn!(error = %e, "auth sweep step failed; retrying next minute");
             }
         }
-    })
+    }))
 }
 
 /// One sweep: every step in order. The first failing step's error is
