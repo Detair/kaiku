@@ -23,6 +23,7 @@ use super::types::{
     GlobalBanRequest, SystemAdminUser,
 };
 use crate::api::AppState;
+use crate::governance;
 use crate::permissions::queries::write_audit_log;
 use crate::ws::{broadcast_admin_event, ServerEvent};
 
@@ -633,13 +634,18 @@ pub async fn bulk_ban_users(
 
 /// Permanently delete a user and all associated data.
 ///
+/// Refused while the user owns servers: those are deleted on their own first.
+///
 /// `DELETE /api/admin/users/:id`
 #[utoipa::path(
     delete,
     path = "/api/admin/users/{id}",
     tag = "admin",
     params(("id" = Uuid, Path, description = "User ID")),
-    responses((status = 200, description = "User deleted", body = DeleteResponse)),
+    responses(
+        (status = 200, description = "User deleted", body = DeleteResponse),
+        (status = 409, description = "The user owns servers (`OWNS_GUILDS` with `guilds: [{id, name}]`); nothing was changed"),
+    ),
     security(("bearer_auth" = []))
 )]
 #[tracing::instrument(skip(state))]
@@ -669,6 +675,11 @@ pub async fn delete_user(
     // then deleting the user row was sessions → users, the reverse of every
     // transition, and deadlocked with them).
     crate::approvals::transition::lock_accounts(&mut tx, &[admin.user_id, user_id]).await?;
+    // Before anything changes: a server is never deleted along with its owner.
+    let guilds = governance::queries::lock_owned_guilds(&mut tx, user_id).await?;
+    if !guilds.is_empty() {
+        return Err(AdminError::OwnsGuilds(guilds));
+    }
     crate::auth::revocation::end_all_sessions_tx(
         &mut tx,
         &crate::auth::ctx::AuthCtx::from(&state),
@@ -678,7 +689,14 @@ pub async fn delete_user(
     )
     .await
     .map_err(|e| AdminError::Internal(e.to_string()))?;
-    let deleted = queries::delete_user(&mut tx, user_id).await?;
+    let deleted = match queries::delete_user(&mut tx, user_id).await {
+        Err(e) if queries::is_guild_owner_violation(&e) => {
+            drop(tx);
+            let guilds = governance::queries::list_owned_guilds(&state.db, user_id).await?;
+            return Err(AdminError::OwnsGuilds(guilds));
+        }
+        result => result?,
+    };
     if deleted == 0 {
         return Err(AdminError::NotFound("User".to_string()));
     }

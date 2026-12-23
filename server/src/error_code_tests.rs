@@ -128,6 +128,7 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AdminError::InvalidMfaCode,
         AdminError::NotFound(s()),
         AdminError::Conflict(s()),
+        AdminError::OwnsGuilds(vec![(uuid::Uuid::nil(), s())]),
         AdminError::Validation(s()),
         AdminError::UnknownServer,
         AdminError::InvalidRequest(s()),

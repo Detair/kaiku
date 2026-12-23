@@ -341,6 +341,35 @@ async fn unbound_account_is_deleted_after_30_minutes(pool: PgPool) {
     assert!(exists(kept).await, "bound account kept");
 }
 
+/// An unbound account that owns a server is kept, and does not stop the sweep
+/// for the others.
+#[sqlx::test]
+async fn unbound_server_owner_does_not_stop_the_sweep(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    open_registration(&pool).await;
+    not_first(&pool).await;
+    let mut users = Vec::new();
+    for name in ["mit_server", "ohne_server"] {
+        let (_, body) = register(&app, json!({"username": name})).await;
+        users.push(body["user_id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    super::helpers::create_guild(&pool, users[0]).await;
+    sqlx::query(
+        "UPDATE registration_tickets SET created_at = created_at - INTERVAL '31 minutes',
+                expires_at = expires_at - INTERVAL '31 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = ANY($1)")
+        .bind(&users)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![users[0]]);
+}
+
 #[sqlx::test]
 async fn first_admin_must_bind_a_strong_authenticator(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;

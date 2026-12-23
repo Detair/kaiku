@@ -202,11 +202,15 @@ pub async fn mark_bound_tx(conn: &mut PgConnection, user_id: Uuid) -> sqlx::Resu
 
 /// The minute sweep (F8): delete accounts whose ticket bound nothing within
 /// 30 minutes, and the tickets of bound accounts once they expired.
+///
+/// An account that owns a server is kept (`guilds.owner_id` is RESTRICT, and
+/// one such account would fail the statement for all others).
 pub async fn delete_unbound_due(conn: &mut PgConnection) -> sqlx::Result<u64> {
     let deleted = sqlx::query(
         "DELETE FROM users u USING registration_tickets t
           WHERE t.user_id = u.id AND t.bound_at IS NULL
-            AND t.created_at <= NOW() - make_interval(mins => $1) AND NOT u.is_system",
+            AND t.created_at <= NOW() - make_interval(mins => $1) AND NOT u.is_system
+            AND NOT EXISTS (SELECT 1 FROM guilds g WHERE g.owner_id = u.id)",
     )
     .bind(i32::try_from(TICKET_MINUTES).unwrap_or(30))
     .execute(&mut *conn)

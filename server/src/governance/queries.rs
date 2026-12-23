@@ -347,16 +347,33 @@ pub async fn mark_export_jobs_expired(pool: &PgPool, job_ids: &[Uuid]) -> sqlx::
 // ============================================================================
 
 /// List the (id, name) of guilds owned by the user.
-#[tracing::instrument(skip(pool))]
+#[tracing::instrument(skip(ex))]
 pub async fn list_owned_guilds(
-    pool: &PgPool,
+    ex: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
-) -> Result<Vec<(Uuid, String)>, GovernanceError> {
-    let rows = sqlx::query_as("SELECT id, name FROM guilds WHERE owner_id = $1")
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query_as("SELECT id, name FROM guilds WHERE owner_id = $1 ORDER BY name, id")
         .bind(user_id)
-        .fetch_all(pool)
+        .fetch_all(ex)
+        .await
+}
+
+/// [`list_owned_guilds`] for a user who is about to be deleted in this
+/// transaction: the answer holds until it ends.
+///
+/// `FOR UPDATE` waits for a guild that is being created for the user and
+/// keeps out later ones; the account lock (`lock_accounts`) lets inserts
+/// that reference the user pass. Take that lock first.
+#[tracing::instrument(skip(conn))]
+pub async fn lock_owned_guilds(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *conn)
         .await?;
-    Ok(rows)
+    list_owned_guilds(&mut *conn, user_id).await
 }
 
 /// Schedule an account deletion by setting the deletion timestamps.
@@ -397,27 +414,43 @@ pub async fn cancel_account_deletion(pool: &PgPool, user_id: Uuid) -> Result<u64
 pub async fn list_due_deletions(pool: &PgPool) -> sqlx::Result<Vec<(Uuid, String)>> {
     sqlx::query_as(
         "SELECT id, username FROM users
-         WHERE deletion_scheduled_at IS NOT NULL AND deletion_scheduled_at <= NOW()",
+         WHERE deletion_scheduled_at IS NOT NULL AND deletion_scheduled_at <= NOW()
+         ORDER BY deletion_scheduled_at, id",
     )
     .fetch_all(pool)
     .await
 }
 
+/// Whether the user's deletion is (still) scheduled and due.
+#[tracing::instrument(skip(ex))]
+pub async fn is_deletion_due(ex: impl sqlx::PgExecutor<'_>, user_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users
+                         WHERE id = $1 AND deletion_scheduled_at <= NOW())",
+    )
+    .bind(user_id)
+    .fetch_one(ex)
+    .await
+}
+
 /// Fetch the avatar URL for a user.
-#[tracing::instrument(skip(pool))]
-pub async fn get_user_avatar_url(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Option<String>> {
+#[tracing::instrument(skip(ex))]
+pub async fn get_user_avatar_url(
+    ex: impl sqlx::PgExecutor<'_>,
+    user_id: Uuid,
+) -> sqlx::Result<Option<String>> {
     let row: Option<Option<String>> =
         sqlx::query_scalar("SELECT avatar_url FROM users WHERE id = $1")
             .bind(user_id)
-            .fetch_optional(pool)
+            .fetch_optional(ex)
             .await?;
     Ok(row.flatten())
 }
 
 /// List the S3 keys for all file attachments authored by the user.
-#[tracing::instrument(skip(pool))]
+#[tracing::instrument(skip(ex))]
 pub async fn list_user_attachment_s3_keys(
-    pool: &PgPool,
+    ex: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
 ) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
@@ -426,28 +459,31 @@ pub async fn list_user_attachment_s3_keys(
          WHERE m.user_id = $1",
     )
     .bind(user_id)
-    .fetch_all(pool)
+    .fetch_all(ex)
     .await
 }
 
 /// List the S3 keys for the user's data export archives.
-#[tracing::instrument(skip(pool))]
-pub async fn list_user_export_s3_keys(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Vec<String>> {
+#[tracing::instrument(skip(ex))]
+pub async fn list_user_export_s3_keys(
+    ex: impl sqlx::PgExecutor<'_>,
+    user_id: Uuid,
+) -> sqlx::Result<Vec<String>> {
     sqlx::query_scalar(
         "SELECT s3_key FROM data_export_jobs
          WHERE user_id = $1 AND s3_key IS NOT NULL",
     )
     .bind(user_id)
-    .fetch_all(pool)
+    .fetch_all(ex)
     .await
 }
 
 /// Delete a user row, cascading to all dependent tables. Returns rows affected.
-#[tracing::instrument(skip(pool))]
-pub async fn delete_user(pool: &PgPool, user_id: Uuid) -> sqlx::Result<u64> {
+#[tracing::instrument(skip(ex))]
+pub async fn delete_user(ex: impl sqlx::PgExecutor<'_>, user_id: Uuid) -> sqlx::Result<u64> {
     let result = sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(user_id)
-        .execute(pool)
+        .execute(ex)
         .await?;
     Ok(result.rows_affected())
 }
