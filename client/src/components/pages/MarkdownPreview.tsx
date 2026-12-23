@@ -24,8 +24,9 @@ function loadMermaid(): Promise<Mermaid> {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
-        // What a diagram's own settings cannot change: mermaid's defaults and
-        // everything that takes CSS.
+        // What a diagram's own settings cannot change: mermaid's defaults,
+        // everything that takes CSS, and the colours, which have to fit the
+        // dark box of `.mermaid-diagram`.
         secure: [
           "secure",
           "securityLevel",
@@ -37,6 +38,9 @@ function loadMermaid(): Promise<Mermaid> {
           "themeCSS",
           "fontFamily",
           "altFontFamily",
+          "theme",
+          "themeVariables",
+          "darkMode",
         ],
         // A diagram with a mistake is reported below, not drawn as an error picture.
         suppressErrorRendering: true,
@@ -351,9 +355,9 @@ export default function MarkdownPreview(props: MarkdownPreviewProps) {
     gfm: true,
     breaks: true,
     renderer: {
-      heading({ text, depth }: { text: string; depth: number }) {
+      heading({ tokens, text, depth }) {
         const id = slugify(text, headingSlugs);
-        return `<h${depth} id="${id}">${text}</h${depth}>`;
+        return `<h${depth} id="${id}">${this.parser.parseInline(tokens)}</h${depth}>`;
       },
     },
   });

@@ -123,6 +123,20 @@ describe("Admin settings with admin mode", () => {
     expect(api.adminGetAuthSettings).toHaveBeenCalledTimes(2);
   });
 
+  it("drops the answer to a load from before admin mode ended", async () => {
+    let answerFirst!: (value: typeof closedServer) => void;
+    api.adminGetAuthSettings.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }));
+    await openSettings();
+    await waitFor(() => expect(api.adminGetAuthSettings).toHaveBeenCalledTimes(1));
+    markElevationEnded();
+    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "invite_only" }));
+    await elevateWithStepUp();
+    expect((await policy(/^Invite Only/)).getAttribute("aria-pressed")).toBe("true");
+    answerFirst(closedServer);
+    await settle();
+    expect((await policy(/^Invite Only/)).getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("offers a retry instead of a form when loading fails", async () => {
     api.adminGetAuthSettings.mockRejectedValueOnce(new HttpError(500, "raw", "INTERNAL_ERROR"));
     await openSettings();

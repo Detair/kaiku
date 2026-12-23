@@ -34,6 +34,14 @@ describe("MarkdownPreview content", () => {
     expect(container.querySelector("strong")?.textContent).toBe("kind");
   });
 
+  it("formats the text of a heading", async () => {
+    const { container } = render(() => <MarkdownPreview content={"## **Be** `kind` & <em>fair</em>"} />);
+    const heading = await waitFor(() => container.querySelector("h2")!);
+    expect(heading.querySelector("strong")?.textContent).toBe("Be");
+    expect(heading.querySelector("code")?.textContent).toBe("kind");
+    expect(heading.textContent).toContain("Be kind & fair");
+  });
+
   it("follows the content; the last of two fast changes wins", async () => {
     const [content, setContent] = createSignal("first");
     const { container } = render(() => <MarkdownPreview content={content()} />);
@@ -109,7 +117,7 @@ describe("MarkdownPreview diagrams", () => {
     );
     const locked = mermaid.initialize.mock.calls[0][0].secure;
     expect(locked).toEqual(
-      expect.arrayContaining(["secure", "securityLevel", "maxTextSize", "maxEdges", "htmlLabels", "themeCSS"]),
+      expect.arrayContaining(["secure", "securityLevel", "maxTextSize", "maxEdges", "htmlLabels", "themeCSS", "theme", "themeVariables"]),
     );
     expect(container.querySelector("pre")).toBeNull();
     expect(container.querySelector("svg text")?.textContent).toContain("A --> B");
