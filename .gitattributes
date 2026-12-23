@@ -1,0 +1,3 @@
+# Branches all add lines to the [Unreleased] section. Keep both sides instead of
+# reporting a conflict; check the order of the entries after a merge.
+CHANGELOG.md merge=union
