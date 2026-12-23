@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod postgres_tests {
     use sqlx::PgPool;
+    use uuid::Uuid;
 
     use super::super::*;
 
@@ -51,6 +52,58 @@ mod postgres_tests {
             .expect("Query failed")
             .expect("User not found");
         assert_eq!(found.email.as_deref(), Some("test@example.com"));
+    }
+
+    /// Replies whose author was deleted, and replies of a webhook, have no
+    /// `user_id`: they name no participant, and the others stay.
+    #[sqlx::test]
+    async fn thread_participants_leave_out_replies_without_author(pool: PgPool) {
+        let mut users = Vec::new();
+        for name in ["stays", "leaves"] {
+            let user = create_user(&pool, name, name, None, "hash").await.unwrap();
+            users.push(user.id);
+        }
+        let (stays, leaves) = (users[0], users[1]);
+        let channel = Uuid::now_v7();
+        sqlx::query("INSERT INTO channels (id, name, channel_type) VALUES ($1, 'c', 'text')")
+            .bind(channel)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (mixed, orphaned) = (Uuid::now_v7(), Uuid::now_v7());
+        for (id, author, parent) in [
+            (mixed, Some(stays), None),
+            (orphaned, Some(stays), None),
+            (Uuid::now_v7(), Some(leaves), Some(mixed)),
+            (Uuid::now_v7(), None, Some(mixed)),
+            (Uuid::now_v7(), Some(stays), Some(mixed)),
+            (Uuid::now_v7(), Some(leaves), Some(orphaned)),
+        ] {
+            sqlx::query(
+                "INSERT INTO messages (id, channel_id, user_id, content, parent_id)
+                 VALUES ($1, $2, $3, 'text', $4)",
+            )
+            .bind(id)
+            .bind(channel)
+            .bind(author)
+            .bind(parent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(leaves)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let single = get_thread_participants(&pool, mixed, 5).await.unwrap();
+        assert_eq!(single, vec![stays]);
+        let batch = get_batch_thread_participants(&pool, &[mixed, orphaned], 5)
+            .await
+            .unwrap();
+        assert_eq!(batch.get(&mixed), Some(&vec![stays]));
+        assert_eq!(batch.get(&orphaned), None);
     }
 
     #[sqlx::test]

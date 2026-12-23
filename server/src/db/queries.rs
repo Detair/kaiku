@@ -1198,6 +1198,8 @@ pub async fn decrement_thread_counters(pool: &PgPool, parent_id: Uuid) -> sqlx::
 }
 
 /// Get distinct participant `user_ids` for a thread.
+///
+/// Replies without an author (deleted account, webhook) name no participant.
 pub async fn get_thread_participants(
     pool: &PgPool,
     parent_id: Uuid,
@@ -1206,7 +1208,7 @@ pub async fn get_thread_participants(
     sqlx::query_scalar::<_, Uuid>(
         r"
         SELECT DISTINCT user_id FROM messages
-        WHERE parent_id = $1 AND deleted_at IS NULL
+        WHERE parent_id = $1 AND deleted_at IS NULL AND user_id IS NOT NULL
         ORDER BY user_id
         LIMIT $2
         ",
@@ -1220,7 +1222,8 @@ pub async fn get_thread_participants(
 /// Batch-fetch distinct participant user IDs for multiple threads.
 ///
 /// Returns a map of `parent_id -> Vec<user_id>` with up to `limit_per_thread` participants each.
-/// Uses a window function to avoid N+1 queries.
+/// Uses a window function to avoid N+1 queries. Replies without an author
+/// (deleted account, webhook) name no participant.
 pub async fn get_batch_thread_participants(
     pool: &PgPool,
     parent_ids: &[Uuid],
@@ -1239,7 +1242,7 @@ pub async fn get_batch_thread_participants(
                 user_id,
                 ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY MIN(created_at) DESC) as rn
             FROM messages
-            WHERE parent_id = ANY($1) AND deleted_at IS NULL
+            WHERE parent_id = ANY($1) AND deleted_at IS NULL AND user_id IS NOT NULL
             GROUP BY parent_id, user_id
         ) ranked
         WHERE rn <= $2
@@ -1253,8 +1256,8 @@ pub async fn get_batch_thread_participants(
 
     let mut result: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
     for row in rows {
-        let parent_id: Uuid = row.get("parent_id");
-        let user_id: Uuid = row.get("user_id");
+        let parent_id: Uuid = row.try_get("parent_id")?;
+        let user_id: Uuid = row.try_get("user_id")?;
         result.entry(parent_id).or_default().push(user_id);
     }
 
