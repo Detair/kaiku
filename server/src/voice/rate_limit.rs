@@ -15,6 +15,7 @@ use tracing::debug;
 use uuid::Uuid;
 
 use super::error::VoiceError;
+use crate::util::keep_running;
 
 /// Rate limiter for voice stats operations.
 pub struct VoiceStatsLimiter {
@@ -40,7 +41,7 @@ impl VoiceStatsLimiter {
     /// Returns a handle to the spawned task.
     pub fn start_cleanup_task(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let limiter = Arc::clone(self);
-        tokio::spawn(async move {
+        tokio::spawn(keep_running("voice_stats_cleanup", async move || {
             let mut interval = tokio::time::interval(limiter.cleanup_interval);
             loop {
                 interval.tick().await;
@@ -55,7 +56,7 @@ impl VoiceStatsLimiter {
                     );
                 }
             }
-        })
+        }))
     }
 
     /// Check if a user can report voice stats (rate limit check).
@@ -157,7 +158,10 @@ impl TokenBucket {
     pub(crate) fn try_acquire(&self) -> bool {
         let now = TokioInstant::now();
         {
-            let mut last = self.last_refill.lock().unwrap();
+            let mut last = self
+                .last_refill
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let elapsed_ms = now.duration_since(*last).as_millis() as u64;
             if elapsed_ms > 0 {
                 let tokens_to_add = ((elapsed_ms * u64::from(self.refill_per_sec)) / 1000) as u32;

@@ -48,6 +48,8 @@ use fred::interfaces::LuaInterface;
 use fred::prelude::*;
 use uuid::Uuid;
 
+use crate::util::keep_running;
+
 /// How long a socket counts as live after its last heartbeat. Three server
 /// heartbeat intervals (30 s), so one late pong never flips presence.
 pub const SOCKET_TTL: Duration = Duration::from_secs(90);
@@ -978,7 +980,7 @@ pub async fn reconcile_users(db: &sqlx::PgPool, redis: &Client, users: &[Uuid]) 
 /// [`reconcile_connected`] every [`RECONCILE_INTERVAL`] (first run after a
 /// random offset, so servers do not run it in step).
 pub fn spawn_presence_sweep(db: sqlx::PgPool, redis: Client) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("presence_sweep", async move || {
         let mut sweep = tokio::time::interval(SWEEP_INTERVAL);
         sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let offset =
@@ -1003,7 +1005,7 @@ pub fn spawn_presence_sweep(db: sqlx::PgPool, redis: Client) -> tokio::task::Joi
                 }
             }
         }
-    })
+    }))
 }
 
 /// How many connected users one periodic reconcile handles at most.

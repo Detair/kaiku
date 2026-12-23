@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
 
+use crate::util::keep_running;
+
 const RETENTION_DAYS: i32 = 30;
 const DELETE_BATCH_SIZE: i64 = 10_000;
 
@@ -22,14 +24,14 @@ const DELETE_BATCH_SIZE: i64 = 10_000;
 /// The returned `JoinHandle` should be stored alongside other background
 /// task handles in `main`.
 pub fn spawn_retention_task(pool: PgPool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("telemetry_retention", async move || {
         let mut interval = tokio::time::interval(Duration::from_hours(1));
         interval.tick().await; // consume immediate first tick
         loop {
             interval.tick().await;
             run_retention_cycle(&pool).await;
         }
-    })
+    }))
 }
 
 /// Execute one retention + rollup refresh cycle.

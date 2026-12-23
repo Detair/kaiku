@@ -429,18 +429,14 @@ pub async fn forward_presence(
     Ok(())
 }
 
-/// Forwarder: a block or unblock of the own user's sessions.
+/// Forwarder: a block by the own user's sessions.
 ///
 /// Also invalidates `user` (epoch bump), so a read that started before the
 /// change can neither undo an applied block nor authorize on stale data; the
 /// accompanying audience notice re-checks the user.
-pub async fn set_blocked(presence: &PresenceState, user: Uuid, blocked: bool) {
+pub async fn set_blocked(presence: &PresenceState, user: Uuid) {
     let mut audience = presence.audience.lock().await;
-    if blocked {
-        audience.blocked.insert(user);
-    } else {
-        audience.blocked.remove(&user);
-    }
+    audience.blocked.insert(user);
     audience.invalidate(Some(user));
 }
 

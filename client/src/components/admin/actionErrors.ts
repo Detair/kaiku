@@ -4,7 +4,8 @@
  * out is the most common cause and gets its own sentence.
  */
 import { errorText } from "@/i18n/errors";
-import type { MessageKey } from "@/i18n";
+import { formatList } from "@/i18n/format";
+import { t, type MessageKey } from "@/i18n";
 import { HttpError } from "@/lib/tauri/common";
 import { codeIs } from "@/lib/errorCode";
 import { markElevationEnded } from "@/stores/admin";
@@ -40,6 +41,16 @@ const ADMIN_BY_CODE: Partial<Record<string, MessageKey>> = {
 };
 const ADMIN_BY_STATUS: Partial<Record<number, MessageKey>> = { ...BY_STATUS, 403: "admin.error.notAllowed" };
 
+/** 409 `OWNS_GUILDS`: the refusal names the servers in `guilds`, when it can. */
+function ownsServersText(details: Record<string, unknown>): string {
+  const names = (Array.isArray(details.guilds) ? details.guilds : [])
+    .map((guild: { name?: unknown } | null) => guild?.name)
+    .filter((name): name is string => typeof name === "string" && name !== "");
+  return names.length > 0
+    ? t("admin.users.ownsServersNamed", { servers: formatList(names) })
+    : t("admin.users.ownsServers");
+}
+
 /**
  * Sentence for a failed action; `fallback` when the cause is unknown.
  * Fallbacks from the admin area (`admin.*`) get admin sentences for a 403,
@@ -50,6 +61,7 @@ export function actionErrorText(
   fallback: MessageKey = "guildSettings.error.tryAgain",
 ): string {
   noteElevationEnded(err);
+  if (err instanceof HttpError && codeIs(err.code, "OWNS_GUILDS")) return ownsServersText(err.details);
   const admin = fallback.startsWith("admin.");
   return errorText(err, fallback, admin ? ADMIN_BY_CODE : BY_CODE, admin ? ADMIN_BY_STATUS : BY_STATUS);
 }

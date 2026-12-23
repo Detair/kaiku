@@ -4,6 +4,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::permissions::PermissionError;
 
@@ -33,6 +34,11 @@ pub enum AdminError {
     /// Resource already exists.
     #[error("{0}")]
     Conflict(String),
+
+    /// A person who owns servers (id, name) cannot be deleted; they are
+    /// deleted first (`DELETE /api/admin/guilds/{id}`).
+    #[error("Cannot delete a user who owns servers")]
+    OwnsGuilds(Vec<(Uuid, String)>),
 
     /// Validation error.
     #[error("Validation failed: {0}")]
@@ -93,6 +99,24 @@ impl IntoResponse for AdminError {
                 StatusCode::CONFLICT,
                 serde_json::json!({"error": "CONFLICT", "message": msg}),
             ),
+            Self::OwnsGuilds(guilds) => {
+                let names: Vec<&str> = guilds.iter().map(|(_, name)| name.as_str()).collect();
+                let guilds: Vec<_> = guilds
+                    .iter()
+                    .map(|(id, name)| serde_json::json!({"id": id, "name": name}))
+                    .collect();
+                (
+                    StatusCode::CONFLICT,
+                    serde_json::json!({
+                        "error": "OWNS_GUILDS",
+                        "message": format!(
+                            "This user owns servers and cannot be deleted. Delete the servers first: {}",
+                            names.join(", ")
+                        ),
+                        "guilds": guilds,
+                    }),
+                )
+            }
             Self::Validation(msg) => (
                 StatusCode::BAD_REQUEST,
                 serde_json::json!({"error": "VALIDATION_ERROR", "message": msg}),

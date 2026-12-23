@@ -3,6 +3,7 @@ mod guarded_routes;
 mod guild_member_privacy;
 mod helpers;
 
+mod account_deletion;
 mod account_request_client;
 mod account_requests;
 mod admin_create_user;

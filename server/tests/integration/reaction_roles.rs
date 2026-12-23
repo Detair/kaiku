@@ -390,3 +390,42 @@ async fn admin_assign_role_persists(pool: PgPool) {
     assert_eq!(app.oneshot(req).await.status(), StatusCode::OK);
     assert!(has_role(&pool, guild, member, role).await);
 }
+
+/// Whoever offers a role by reaction must have every permission it grants.
+#[sqlx::test]
+async fn binding_a_role_needs_its_permissions(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (owner, _) = create_test_user(&pool).await;
+    let everyone = GuildPermissions::VIEW_CHANNEL | GuildPermissions::SEND_MESSAGES;
+    let guild = create_guild_with_default_role(&pool, owner, everyone).await;
+    let (manager, _) = create_test_user(&pool).await;
+    add_guild_member(&pool, guild, manager).await;
+    let managers = insert_role(&pool, guild, GuildPermissions::MANAGE_ROLES, 1).await;
+    sqlx::query("INSERT INTO guild_member_roles (guild_id, user_id, role_id) VALUES ($1, $2, $3)")
+        .bind(guild)
+        .bind(manager)
+        .bind(managers)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let channel = create_channel(&pool, guild, "general").await;
+    let msg = insert_message(&pool, channel, owner, "react").await;
+    let writers = insert_role(&pool, guild, GuildPermissions::SEND_MESSAGES, 5).await;
+    let uploaders = insert_role(&pool, guild, GuildPermissions::ATTACH_FILES, 6).await;
+
+    let token = token_for(&app, manager);
+    for (role, emoji, expected) in [(uploaders, "📎", 403), (writers, "🎨", 200)] {
+        let req = TestApp::request(Method::POST, &format!("/api/guilds/{guild}/reaction-roles"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                json!({ "channel_id": channel, "message_id": msg, "emoji": emoji, "role_id": role })
+                    .to_string(),
+            ))
+            .unwrap();
+        let res = app.oneshot(req).await;
+        let status = res.status().as_u16();
+        let body = body_to_json(res).await;
+        assert_eq!(status, expected, "{body}");
+    }
+}

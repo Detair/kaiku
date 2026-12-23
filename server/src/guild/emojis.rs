@@ -417,7 +417,7 @@ pub async fn update_emoji(
     // Check ownership or MANAGE_GUILD permission
     let emoji = queries::fetch_guild_emoji(&state.db, guild_id, emoji_id).await?;
 
-    if emoji.uploaded_by != auth_user.id {
+    if emoji.uploaded_by != Some(auth_user.id) {
         // Fallback: allow guild admins with MANAGE_GUILD permission
         crate::permissions::require_guild_permission(
             &state.db,
@@ -485,7 +485,7 @@ pub async fn delete_emoji(
     // Check existence and ownership or MANAGE_GUILD permission
     let emoji = queries::fetch_guild_emoji(&state.db, guild_id, emoji_id).await?;
 
-    if emoji.uploaded_by != auth_user.id {
+    if emoji.uploaded_by != Some(auth_user.id) {
         crate::permissions::require_guild_permission(
             &state.db,
             guild_id,

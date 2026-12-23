@@ -44,7 +44,8 @@ fn default_limit() -> i64 {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct AuditLogEntryResponse {
     pub id: Uuid,
-    pub actor_id: Uuid,
+    /// `None` once the person was deleted.
+    pub actor_id: Option<Uuid>,
     pub actor_username: Option<String>,
     pub action: String,
     pub target_type: Option<String>,
@@ -99,7 +100,7 @@ pub async fn get_audit_log(
     // Collect unique actor IDs for username lookup (deduplicated)
     let actor_ids: Vec<Uuid> = entries
         .iter()
-        .map(|e| e.actor_id)
+        .filter_map(|e| e.actor_id)
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
@@ -116,7 +117,7 @@ pub async fn get_audit_log(
         .map(|e| AuditLogEntryResponse {
             id: e.id,
             actor_id: e.actor_id,
-            actor_username: usernames.get(&e.actor_id).cloned(),
+            actor_username: e.actor_id.and_then(|id| usernames.get(&id).cloned()),
             action: e.action,
             target_type: e.target_type,
             target_id: e.target_id,

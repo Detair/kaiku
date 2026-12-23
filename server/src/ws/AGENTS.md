@@ -298,10 +298,11 @@ while let Some(msg) = ws_receiver.next().await {
 - **Snapshots** (`send_states`: at connect, for new peers, and the backstop) read the published state, then **fence** the forwarder: the socket publishes a `presence_fence` on its own user channel and waits until the forwarder has seen it, so every notice published before is applied. Then each entry is authorized and version-checked under the lock.
 - **At connect** the audience is revalidated after the subscription barrier and before `Ready`, the snapshot or any forwarding; a database error there closes with 1011.
 - **Periodic revalidation**: each socket's backstop (about every minute) first revalidates the whole audience against the database (`presence_audience::backstop` → `refresh_full`), then re-sends what advanced. This catches an audience notice that was lost after its change committed. Notices are published with a bounded retry (3 attempts).
-- A block or unblock processed by the socket (`set_blocked`) also invalidates the user, so a read started earlier cannot overwrite it. Re-authorized peers (a suspension lifted) are re-sent what advanced, not only new peers.
+- A block processed by the socket (`set_blocked`) also invalidates the user, so a read started earlier cannot overwrite it. An unblock is applied only by the re-check its audience notice triggers, because the other side may have a block of its own. Re-authorized peers (a suspension lifted) are re-sent what advanced, not only new peers.
 - **Block state is freshness-checked**: a reload or re-check applies a block or unblock it read, both to the presence block set and to the `blocked_users` set used for channel events, only if the read is fresh for that user (no invalidation since it began) and no revocation is pending (`apply_block_read`). A stale read never undoes a block the socket already applied.
 - Test hooks (`ws::test_hooks`, `#[doc(hidden)]`):
   - `pause_after_audience_read`: connect, between the audience read and subscribing
+  - `panic_in_audience_reload`: the next reload or re-check panics in the socket's own task
   - `pause_in_audience_reload`: after a reload's or re-check's read
   - `pause_after_audience_barrier`: after a round's subscription barrier
   - `pause_in_snapshot`: after the fence, before queuing

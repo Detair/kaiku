@@ -16,6 +16,16 @@ use crate::auth::AuthUser;
 use crate::db::{self, ChannelType};
 use crate::ws::{broadcast_to_user, ServerEvent};
 
+/// Refuse a direct message on the channel management routes: it belongs to
+/// no server, so nobody manages it (its participants use `/api/dm`).
+async fn ensure_server_channel(pool: &sqlx::PgPool, id: Uuid) -> Result<(), ChatError> {
+    queries::find_channel_guild_id(pool, id)
+        .await?
+        .flatten()
+        .map(|_| ())
+        .ok_or(ChatError::ChannelNotFound)
+}
+
 // ============================================================================
 // Handlers
 // ============================================================================
@@ -189,6 +199,7 @@ pub async fn get(
     request_body = UpdateChannelRequest,
     responses(
         (status = 200, body = ChannelResponse),
+        (status = 404, description = "No such channel in a server (direct messages are not managed here)"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -213,6 +224,7 @@ pub async fn update(
         .map_err(|_| ChatError::Forbidden)?;
     // The Kaiku DM is read-only (C28).
     super::read_only::ensure_writable(&state.db, id).await?;
+    ensure_server_channel(&state.db, id).await?;
 
     if !ctx.has_permission(crate::permissions::GuildPermissions::MANAGE_CHANNELS) {
         return Err(ChatError::Forbidden);
@@ -242,6 +254,7 @@ pub async fn update(
     params(("id" = Uuid, Path, description = "Channel ID")),
     responses(
         (status = 204, description = "Channel deleted"),
+        (status = 404, description = "No such channel in a server (direct messages are not managed here)"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -256,6 +269,7 @@ pub async fn delete(
         .map_err(|_| ChatError::Forbidden)?;
     // The Kaiku DM is read-only (C28).
     super::read_only::ensure_writable(&state.db, id).await?;
+    ensure_server_channel(&state.db, id).await?;
 
     if !ctx.has_permission(crate::permissions::GuildPermissions::MANAGE_CHANNELS) {
         return Err(ChatError::Forbidden);
@@ -317,6 +331,7 @@ pub async fn list_members(
     request_body = AddMemberRequest,
     responses(
         (status = 201, description = "Member added"),
+        (status = 404, description = "No such channel in a server (direct messages are not managed here)"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -330,6 +345,7 @@ pub async fn add_member(
     let ctx = crate::permissions::require_channel_access(&state.db, auth_user.id, id)
         .await
         .map_err(|_| ChatError::Forbidden)?;
+    ensure_server_channel(&state.db, id).await?;
 
     if !ctx.has_permission(crate::permissions::GuildPermissions::MANAGE_CHANNELS) {
         return Err(ChatError::Forbidden);
@@ -357,6 +373,7 @@ pub async fn add_member(
     ),
     responses(
         (status = 204, description = "Member removed"),
+        (status = 404, description = "No such channel in a server (direct messages are not managed here)"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -369,6 +386,7 @@ pub async fn remove_member(
     let ctx = crate::permissions::require_channel_access(&state.db, auth_user.id, channel_id)
         .await
         .map_err(|_| ChatError::Forbidden)?;
+    ensure_server_channel(&state.db, channel_id).await?;
 
     if !ctx.has_permission(crate::permissions::GuildPermissions::MANAGE_CHANNELS) {
         return Err(ChatError::Forbidden);

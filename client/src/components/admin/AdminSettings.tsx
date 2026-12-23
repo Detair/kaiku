@@ -1,10 +1,12 @@
 /**
  * AdminSettings - Auth methods, registration policy, and OIDC provider management.
  *
- * Requires elevated admin session. All mutations reload the provider list.
+ * Reading and changing the settings needs admin mode, so the form is shown
+ * only while it is on and after the real values arrived. All mutations reload
+ * the provider list.
  */
 
-import { Component, createSignal, For, Show, onMount } from "solid-js";
+import { Component, createEffect, createSignal, For, on, Show } from "solid-js";
 import { createStore } from "solid-js/store";
 import {
   Plus,
@@ -25,7 +27,7 @@ import {
   adminDeleteOidcProvider,
 } from "@/lib/tauri";
 import type { AuthMethodsConfig, AdminOidcProvider } from "@/lib/types";
-import { adminState, checkAdminStatus, ADMIN_MODE_MINUTES } from "@/stores/admin";
+import { adminState, ADMIN_MODE_MINUTES } from "@/stores/admin";
 import ElevateDialog from "./ElevateDialog";
 import { t } from "@/i18n";
 import { createConfirm } from "./confirmHost";
@@ -48,7 +50,8 @@ interface SettingsState {
   authMethods: AuthMethodsConfig;
   registrationPolicy: string;
   providers: AdminOidcProvider[];
-  isLoading: boolean;
+  /** `idle`: admin mode is off, so the settings were not asked for. */
+  load: "idle" | "loading" | "loaded" | "failed";
   isSaving: boolean;
   error: string | null;
   success: string | null;
@@ -59,7 +62,7 @@ const AdminSettings: Component = () => {
     authMethods: { local: true, oidc: false },
     registrationPolicy: "open",
     providers: [],
-    isLoading: true,
+    load: "idle",
     isSaving: false,
     error: null,
     success: null,
@@ -83,33 +86,46 @@ const AdminSettings: Component = () => {
     preset: "" as "" | "github" | "google" | "custom",
   });
 
+  // An answer to an earlier load (before admin mode ended) must not count.
+  let currentLoad = 0;
   const loadSettings = async () => {
-    setState({ isLoading: true, error: null });
+    if (!adminState.isElevated) return; // it ended while a change was saved
+    const thisLoad = ++currentLoad;
+    setState({ load: "loading", error: null });
     try {
       const [settings, providers] = await Promise.all([
         adminGetAuthSettings(),
         adminListOidcProviders(),
       ]);
+      if (thisLoad !== currentLoad) return;
       setState({
         authMethods: settings.auth_methods,
         registrationPolicy: settings.registration_policy,
         providers,
-        isLoading: false,
+        load: "loaded",
       });
     } catch (err) {
+      if (thisLoad !== currentLoad) return;
       setState({
-        isLoading: false,
+        load: "failed",
         error: actionErrorText(err, "admin.action.failed"),
       });
     }
   };
 
-  onMount(() => {
-    if (!adminState.isElevated) {
-      checkAdminStatus();
-    }
-    loadSettings();
-  });
+  createEffect(
+    on(
+      () => adminState.isElevated,
+      (elevated) => {
+        if (elevated) {
+          void loadSettings();
+        } else {
+          currentLoad++;
+          setState({ load: "idle", error: null, success: null });
+        }
+      },
+    ),
+  );
 
   const saveAuthSettings = async (
     methods?: AuthMethodsConfig,
@@ -126,16 +142,16 @@ const AdminSettings: Component = () => {
       setState({
         authMethods: result.auth_methods,
         registrationPolicy: result.registration_policy,
-        isSaving: false,
         success: t("admin.settings.saved"),
       });
       setTimeout(() => setState({ success: null }), 3000);
     } catch (err) {
       setState({
-        isSaving: false,
         error: rethrow ? null : actionErrorText(err, "admin.action.failed"),
       });
       if (rethrow) throw err;
+    } finally {
+      setState({ isSaving: false });
     }
   };
 
@@ -240,9 +256,10 @@ const AdminSettings: Component = () => {
       setTimeout(() => setState({ success: null }), 3000);
     } catch (err) {
       setState({
-        isSaving: false,
         error: actionErrorText(err, "admin.action.failed"),
       });
+    } finally {
+      setState({ isSaving: false });
     }
   };
 
@@ -314,7 +331,7 @@ const AdminSettings: Component = () => {
         </Show>
 
         {/* Loading */}
-        <Show when={state.isLoading}>
+        <Show when={state.load === "loading"}>
           <div class="flex items-center justify-center py-12">
             <Loader2 class="w-6 h-6 text-text-muted animate-spin" />
           </div>
@@ -329,13 +346,22 @@ const AdminSettings: Component = () => {
             {state.error}
           </div>
         </Show>
+        <Show when={adminState.isElevated && state.load === "failed"}>
+          <button
+            type="button"
+            onClick={() => void loadSettings()}
+            class="px-3 py-1.5 rounded-lg bg-white/10 text-text-primary text-sm hover:bg-white/20"
+          >
+            {t("common.tryAgain")}
+          </button>
+        </Show>
         <Show when={state.success}>
           <div class="p-3 rounded-lg text-sm bg-status-success/10 border border-status-success/30 text-text-primary">
             {state.success}
           </div>
         </Show>
 
-        <Show when={!state.isLoading}>
+        <Show when={adminState.isElevated && state.load === "loaded"}>
           {/* Auth Methods */}
           <section class="space-y-4">
             <h3 class="text-sm font-semibold text-text-primary uppercase tracking-wider">

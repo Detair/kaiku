@@ -1817,7 +1817,10 @@ mod tests {
         use crate::permissions::GuildPermissions;
         let state = create_test_state(pool.clone()).await;
 
-        // Create user
+        // Create the server owner and a member who writes
+        let owner = db::create_user(&pool, "owneruser", "Owner User", None, "hash")
+            .await
+            .expect("Failed to create owner");
         let user = db::create_user(&pool, "deleteuser", "Delete User", None, "hash")
             .await
             .expect("Failed to create user");
@@ -1825,7 +1828,7 @@ mod tests {
         // Create guild with VIEW_CHANNEL permission
         let guild_id = create_test_guild_with_permissions(
             &pool,
-            user.id,
+            owner.id,
             GuildPermissions::VIEW_CHANNEL.bits() as i64,
         )
         .await;
@@ -1859,7 +1862,7 @@ mod tests {
         .await
         .expect("Failed to create message");
 
-        // Delete the user (CASCADE will also delete messages)
+        // Delete the user (messages stay, without author)
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(user.id)
             .execute(&pool)
@@ -1876,24 +1879,16 @@ mod tests {
 
         let result = list(
             State(state),
-            test_auth_user(&user),
+            test_auth_user(&owner),
             Path(channel.id),
             Query(query),
         )
         .await;
 
-        // Due to CASCADE DELETE, when user is deleted:
-        // 1. Guild is deleted (user is owner)
-        // 2. Channel is deleted (guild is deleted)
-        // 3. Messages are deleted (channel is deleted)
-        // So the handler should return ChannelNotFound error
-        assert!(result.is_err(), "Should fail with ChannelNotFound");
-        match result.unwrap_err() {
-            ChatError::ChannelNotFound => {
-                // Expected - channel was CASCADE deleted
-            }
-            other => panic!("Expected ChannelNotFound, got: {other:?}"),
-        }
+        let response = result.expect("Handler should succeed").0;
+        assert_eq!(response.items.len(), 1);
+        assert_eq!(response.items[0].content, "Message before delete");
+        assert_eq!(response.items[0].author.display_name, "Deleted User");
     }
 
     #[sqlx::test]

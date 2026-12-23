@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use super::ctx::AuthCtx;
 use super::error::AuthResult;
+use crate::util::keep_running;
 
 /// Denylist TTL beyond the access-token lifetime.
 const DENYLIST_LEEWAY_SECS: i64 = 60;
@@ -238,7 +239,7 @@ async fn denylist_and_drop_elevation(ctx: &AuthCtx<'_>, user_id: Uuid, ended: &[
 /// Republish committed session ends to the user's WebSocket channel and
 /// clear their elevation cache (best effort). Reconnects with backoff.
 pub fn spawn_session_end_listener(pool: PgPool, redis: Client) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("session_end_listener", async move || {
         let mut backoff = Duration::from_millis(250);
         loop {
             match listen(&pool, &redis).await {
@@ -250,7 +251,7 @@ pub fn spawn_session_end_listener(pool: PgPool, redis: Client) -> tokio::task::J
                 }
             }
         }
-    })
+    }))
 }
 
 async fn listen(pool: &PgPool, redis: &Client) -> Result<(), sqlx::Error> {

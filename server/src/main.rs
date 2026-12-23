@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 
 use anyhow::Result;
 use tracing::info;
+use vc_server::util::keep_running;
 use vc_server::{api, chat, config, db, email, voice};
 
 #[tokio::main]
@@ -189,18 +190,18 @@ async fn main() -> Result<()> {
     let voice_cleanup_handle = sfu.start_cleanup_task();
 
     // Start RTP packet counter flush task (every 5 seconds)
-    let rtp_flush_handle = tokio::spawn(async {
+    let rtp_flush_handle = tokio::spawn(keep_running("rtp_flush", async || {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             interval.tick().await;
             vc_server::observability::metrics::flush_rtp_counter();
         }
-    });
+    }));
 
     // Start background cleanup task for database (sessions, prekeys, device transfers, governance)
     let db_pool_clone = db_pool.clone();
     let s3_clone = s3.clone();
-    let db_cleanup_handle = tokio::spawn(async move {
+    let db_cleanup_handle = tokio::spawn(keep_running("db_cleanup", async move || {
         let mut interval = tokio::time::interval(std::time::Duration::from_hours(1)); // Every hour
         loop {
             interval.tick().await;
@@ -300,7 +301,7 @@ async fn main() -> Result<()> {
                 _ => {}
             }
         }
-    });
+    }));
 
     // Start custom status expiry sweep (every 60 seconds)
     let custom_status_sweep_handle =
@@ -412,12 +413,16 @@ async fn main() -> Result<()> {
         .and_then(|hex_str| hex::decode(hex_str).ok())
         .filter(|k| k.len() == 32)
         .map(std::sync::Arc::new);
-    let webhook_worker_handle = tokio::spawn(vc_server::webhooks::delivery::spawn_delivery_worker(
-        db_pool.clone(),
-        redis_webhook,
-        webhook_http_client,
-        webhook_encryption_key,
-    ));
+    let webhook_db = db_pool.clone();
+    let webhook_worker_handle = tokio::spawn(keep_running("webhook_delivery", async move || {
+        vc_server::webhooks::delivery::spawn_delivery_worker(
+            webhook_db.clone(),
+            redis_webhook.clone(),
+            webhook_http_client.clone(),
+            webhook_encryption_key.clone(),
+        )
+        .await;
+    }));
     info!("Webhook delivery worker started");
 
     // Build application state

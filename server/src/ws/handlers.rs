@@ -29,6 +29,7 @@ use crate::auth::jwt;
 use crate::db;
 use crate::presence::connections::stored_presence_sql;
 use crate::social::block_cache;
+use crate::util::keep_running;
 
 /// Minimum interval between activity updates (10 seconds).
 const ACTIVITY_UPDATE_INTERVAL: Duration = Duration::from_secs(10);
@@ -475,6 +476,94 @@ async fn check_session(state: &AppState, sid: Option<&str>, user_id: Uuid) -> Se
     }
 }
 
+/// What a socket gives back when it ends.
+#[derive(Clone)]
+struct SocketResources {
+    state: AppState,
+    user_id: Uuid,
+    socket_id: Uuid,
+    tx: mpsc::Sender<OutboundMsg>,
+    subscriber: Client,
+    sender: tokio::task::AbortHandle,
+    pubsub: tokio::task::AbortHandle,
+    /// Whether the socket counts as a device for presence.
+    presence_registered: bool,
+}
+
+impl SocketResources {
+    async fn release(self) {
+        let Self {
+            state, user_id, tx, ..
+        } = self;
+        self.pubsub.abort();
+        self.sender.abort();
+        // Close the subscriber connection on every path (including ConnectFailed
+        // and setup failures); bounded so a hung Valkey cannot hold the task.
+        let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, self.subscriber.quit()).await;
+
+        // Remove this device from the user's presence first (bounded by the
+        // Valkey command timeout); the last one announces `offline`.
+        if self.presence_registered {
+            presence_socket_down(&state, user_id, self.socket_id).await;
+        }
+
+        // Free per-peer voice rate-limit buckets in case the socket dropped without
+        // an explicit VoiceLeave (ping timeout, TCP drop, app crash). The explicit
+        // VoiceLeave path also calls `forget_peer`; calling it here too is idempotent.
+        state.sfu.voice_rate_limiter().forget_peer(user_id);
+
+        // Remove this socket's voice peer so the room never keeps a ghost
+        // participant. Runs before presence goes offline.
+        crate::voice::leave::leave_voice_on_socket_close(
+            &state.sfu,
+            &state.db,
+            user_id,
+            &tx,
+            state.screen_share_limiter.as_ref(),
+        )
+        .await;
+
+        // A caller whose last socket closed cannot be reached: cancel their
+        // ringing DM calls after a grace period (see `caller_socket_closed`).
+        // Runs after the subscriber quit, so this socket no longer counts as open.
+        if crate::voice::call_service::may_have_ringing_calls(&state.redis, user_id).await {
+            let calls = crate::voice::call_service::CallService::for_state(&state);
+            tokio::spawn(async move {
+                if let Err(e) =
+                    crate::voice::call_service::caller_socket_closed(&calls, user_id).await
+                {
+                    warn!("Failed to cancel ringing calls on disconnect: {}", e);
+                }
+            });
+        }
+
+        info!("WebSocket disconnected: user={}", user_id);
+        crate::observability::metrics::record_ws_disconnect();
+    }
+}
+
+/// Releases the resources of a socket exactly once: with [`Self::release`]
+/// at its regular end, or on drop when its task panicked.
+struct SocketGuard(Option<SocketResources>);
+
+impl SocketGuard {
+    async fn release(mut self) {
+        if let Some(resources) = self.0.take() {
+            resources.release().await;
+        }
+    }
+}
+
+impl Drop for SocketGuard {
+    fn drop(&mut self) {
+        if let Some(resources) = self.0.take() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(resources.release());
+            }
+        }
+    }
+}
+
 /// Handle WebSocket connection.
 ///
 /// `session_id` is the `sid` of the token the socket authenticated with; the
@@ -628,6 +717,16 @@ async fn handle_socket(
         ready_tx,
         start_rx,
     ));
+    let mut guard = SocketGuard(Some(SocketResources {
+        state: state.clone(),
+        user_id,
+        socket_id,
+        tx: tx.clone(),
+        subscriber: subscriber.clone(),
+        sender: sender_handle.abort_handle(),
+        pubsub: pubsub_handle.abort_handle(),
+        presence_registered: false,
+    }));
 
     // `Ready` promises that the socket's subscriptions are live, so wait for
     // the pub/sub task before announcing it.
@@ -739,8 +838,10 @@ async fn handle_socket(
     }
 
     // Only a fully set up socket counts as a device for presence.
-    let presence_registered = exit.is_none();
-    let mut announce_pending = if presence_registered {
+    let mut announce_pending = if exit.is_none() {
+        if let Some(resources) = guard.0.as_mut() {
+            resources.presence_registered = true;
+        }
         presence_socket_up(&state, user_id, socket_id).await
     } else {
         false
@@ -927,50 +1028,7 @@ async fn handle_socket(
         close_and_flush(&tx, &mut sender_handle, code, reason).await;
     }
 
-    // Cleanup
-    pubsub_handle.abort();
-    sender_handle.abort();
-    // Close the subscriber connection on every path (including ConnectFailed
-    // and setup failures); bounded so a hung Valkey cannot hold the task.
-    let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, subscriber.quit()).await;
-
-    // Remove this device from the user's presence first (bounded by the
-    // Valkey command timeout); the last one announces `offline`.
-    if presence_registered {
-        presence_socket_down(&state, user_id, socket_id).await;
-    }
-
-    // Free per-peer voice rate-limit buckets in case the socket dropped without
-    // an explicit VoiceLeave (ping timeout, TCP drop, app crash). The explicit
-    // VoiceLeave path also calls `forget_peer`; calling it here too is idempotent.
-    state.sfu.voice_rate_limiter().forget_peer(user_id);
-
-    // Remove this socket's voice peer so the room never keeps a ghost
-    // participant. Runs before presence goes offline.
-    crate::voice::leave::leave_voice_on_socket_close(
-        &state.sfu,
-        &state.db,
-        user_id,
-        &tx,
-        state.screen_share_limiter.as_ref(),
-    )
-    .await;
-
-    // A caller whose last socket closed cannot be reached: cancel their
-    // ringing DM calls after a grace period (see `caller_socket_closed`).
-    // Runs after the subscriber quit, so this socket no longer counts as open.
-    if crate::voice::call_service::may_have_ringing_calls(&state.redis, user_id).await {
-        let calls = crate::voice::call_service::CallService::for_state(&state);
-        tokio::spawn(async move {
-            if let Err(e) = crate::voice::call_service::caller_socket_closed(&calls, user_id).await
-            {
-                warn!("Failed to cancel ringing calls on disconnect: {}", e);
-            }
-        });
-    }
-
-    info!("WebSocket disconnected: user={}", user_id);
-    crate::observability::metrics::record_ws_disconnect();
+    guard.release().await;
 }
 
 /// Why a bounded outbound send failed.
@@ -2004,19 +2062,16 @@ pub(crate) async fn forward_pubsub_messages(
                     if from_blocked {
                         continue;
                     }
-                    // Handle block/unblock events to update in-memory set
+                    // Handle block events to update the in-memory set. An
+                    // unblock changes nothing here: the other side may have
+                    // a block of its own, so the audience notice that comes
+                    // with it re-checks the pair in the database first.
                     match &event {
                         ServerEvent::UserBlocked {
                             user_id: blocked_id,
                         } => {
                             params.blocked_users.write().await.insert(*blocked_id);
-                            audience_mod::set_blocked(&params.presence, *blocked_id, true).await;
-                        }
-                        ServerEvent::UserUnblocked {
-                            user_id: unblocked_id,
-                        } => {
-                            params.blocked_users.write().await.remove(unblocked_id);
-                            audience_mod::set_blocked(&params.presence, *unblocked_id, false).await;
+                            audience_mod::set_blocked(&params.presence, *blocked_id).await;
                         }
                         // Subscribe before forwarding: Redis keeps publish
                         // order on this connection, so the DM's first
@@ -2123,7 +2178,7 @@ pub fn spawn_custom_status_sweep(
     db: sqlx::PgPool,
     redis: fred::clients::Client,
 ) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    tokio::spawn(keep_running("custom_status_sweep", async move || {
         let mut interval = tokio::time::interval(std::time::Duration::from_mins(1));
         loop {
             interval.tick().await;
@@ -2190,7 +2245,7 @@ pub fn spawn_custom_status_sweep(
                 }
             }
         }
-    })
+    }))
 }
 
 /// Store the status the user chose (`online`, `away`, `busy`). Bumps

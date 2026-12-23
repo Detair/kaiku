@@ -38,6 +38,7 @@ use super::track_types::{Layer, TrackSource};
 use super::webcam::WebcamInfo;
 use crate::config::{Config, IceIpFamily};
 use crate::ratelimit::{RateLimitCategory, RateLimiter};
+use crate::util::keep_running;
 use crate::ws::handlers::{send_outbound, send_outbound_within, OutboundSendError};
 use crate::ws::{OutboundMsg, ServerEvent};
 
@@ -595,14 +596,14 @@ impl SfuServer {
         pool: PgPool,
         limiter: Option<ScreenShareLimiter>,
     ) -> JoinHandle<()> {
-        let rx = self
+        let mut rx = self
             .stale_rx
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         let sfu = Arc::downgrade(self);
-        tokio::spawn(async move {
-            let Some(mut rx) = rx else {
+        tokio::spawn(keep_running("stale_peer_reaper", async move || {
+            let Some(rx) = rx.as_mut() else {
                 warn!("Stale voice peer reaper already running");
                 return;
             };
@@ -636,7 +637,7 @@ impl SfuServer {
                     ),
                 }
             }
-        })
+        }))
     }
 
     /// Find the voice peer of `user_id` whose signaling queue is `tx`, i.e. the

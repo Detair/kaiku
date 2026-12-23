@@ -332,7 +332,7 @@ async fn handle_bot_socket(
     // Handle incoming messages from bot
     let state_clone = state.clone();
     let (error_tx, mut error_rx) = tokio::sync::mpsc::unbounded_channel::<BotServerEvent>();
-    let bot_receiver = tokio::spawn(async move {
+    let mut bot_receiver = tokio::spawn(async move {
         while let Some(Ok(msg)) = receiver.next().await {
             if let Message::Text(text) = msg {
                 match serde_json::from_str::<BotClientEvent>(&text) {
@@ -362,6 +362,9 @@ async fn handle_bot_socket(
         let event = tokio::select! {
             Some(evt) = rx.recv() => evt,
             Some(err_evt) = error_rx.recv() => err_evt,
+            // The bot closed the connection, or its reader panicked: without
+            // a reader the bot's commands would be ignored silently.
+            _ = &mut bot_receiver => break,
             else => break,
         };
 

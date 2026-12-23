@@ -1,10 +1,10 @@
 //! Database queries for the social module.
 
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::error::SocialError;
-use super::types::{Friend, Friendship};
+use super::types::{Friend, Friendship, FriendshipStatus};
 
 // ============================================================================
 // User lookups
@@ -66,27 +66,47 @@ pub async fn find_user_profile_snippet(
 // Friendship CRUD
 // ============================================================================
 
-/// Find an existing friendship between two users in either direction.
+/// Serialize blocks and friend requests between two users until the
+/// transaction ends (seed 69). The same lock for both orders of the pair, so
+/// two opposite calls neither deadlock nor miss each other's row.
+pub async fn lock_friendship_pair(
+    tx: &mut Transaction<'_, Postgres>,
+    user_a: Uuid,
+    user_b: Uuid,
+) -> Result<(), SocialError> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text || ':' || $2::text, 69))")
+        .bind(user_a.min(user_b))
+        .bind(user_a.max(user_b))
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// Find what is between two users, in either direction. There can be two
+/// rows (both blocked each other): a block comes first, then the row of
+/// `user_a`.
 pub async fn find_friendship_between(
-    pool: &PgPool,
+    ex: impl PgExecutor<'_>,
     user_a: Uuid,
     user_b: Uuid,
 ) -> Result<Option<Friendship>, SocialError> {
     let friendship = sqlx::query_as::<_, Friendship>(
         r"SELECT * FROM friendships
            WHERE (requester_id = $1 AND addressee_id = $2)
-              OR (requester_id = $2 AND addressee_id = $1)",
+              OR (requester_id = $2 AND addressee_id = $1)
+           ORDER BY (status = 'blocked') DESC, (requester_id = $1) DESC
+           LIMIT 1",
     )
     .bind(user_a)
     .bind(user_b)
-    .fetch_optional(pool)
+    .fetch_optional(ex)
     .await?;
     Ok(friendship)
 }
 
 /// Insert a new pending friendship from `requester_id` to `addressee_id`.
 pub async fn insert_pending_friendship(
-    pool: &PgPool,
+    ex: impl PgExecutor<'_>,
     friendship_id: Uuid,
     requester_id: Uuid,
     addressee_id: Uuid,
@@ -99,7 +119,7 @@ pub async fn insert_pending_friendship(
     .bind(friendship_id)
     .bind(requester_id)
     .bind(addressee_id)
-    .fetch_one(pool)
+    .fetch_one(ex)
     .await?;
     Ok(friendship)
 }
@@ -120,67 +140,75 @@ pub async fn find_friendship_by_id(
     Ok(friendship)
 }
 
-/// Update a friendship's status to `accepted`.
+/// Accept a pending request. `None` if it is no longer pending.
 pub async fn accept_friendship(
     pool: &PgPool,
     friendship_id: Uuid,
-) -> Result<Friendship, SocialError> {
+) -> Result<Option<Friendship>, SocialError> {
     let updated = sqlx::query_as::<_, Friendship>(
         r"UPDATE friendships
            SET status = 'accepted', updated_at = NOW()
-           WHERE id = $1
+           WHERE id = $1 AND status = 'pending'
            RETURNING id, requester_id, addressee_id, status, created_at, updated_at",
     )
     .bind(friendship_id)
-    .fetch_one(pool)
+    .fetch_optional(pool)
     .await?;
     Ok(updated)
 }
 
-/// Delete a friendship by id.
-pub async fn delete_friendship(pool: &PgPool, friendship_id: Uuid) -> Result<(), SocialError> {
-    sqlx::query!("DELETE FROM friendships WHERE id = $1", friendship_id)
+/// Delete a friendship row while it has the status the caller saw. An error
+/// if it does not exist any more or became something else (e.g. a block).
+pub async fn delete_friendship(
+    pool: &PgPool,
+    friendship_id: Uuid,
+    expected: FriendshipStatus,
+) -> Result<(), SocialError> {
+    let result = sqlx::query("DELETE FROM friendships WHERE id = $1 AND status = $2")
+        .bind(friendship_id)
+        .bind(expected)
         .execute(pool)
         .await?;
+    if result.rows_affected() == 0 {
+        return Err(SocialError::FriendshipNotFound);
+    }
     Ok(())
 }
 
-/// Update a friendship's status to `blocked`.
-pub async fn set_friendship_blocked(
+/// Block `target_id` for `blocker_id`.
+///
+/// Each side owns the row it is the requester of, so both can block each
+/// other and lift only their own block. The own row becomes `blocked`; a
+/// friendship or request in the other direction ends, a block there stays.
+pub async fn block(
     pool: &PgPool,
-    friendship_id: Uuid,
+    blocker_id: Uuid,
+    target_id: Uuid,
 ) -> Result<Friendship, SocialError> {
-    let updated = sqlx::query_as::<_, Friendship>(
-        r"UPDATE friendships
-           SET status = 'blocked', updated_at = NOW()
-           WHERE id = $1
-           RETURNING id, requester_id, addressee_id, status, created_at, updated_at",
-    )
-    .bind(friendship_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(updated)
-}
-
-/// Insert a new blocked friendship from `requester_id` (the blocker) to
-/// `addressee_id` (the blocked user).
-pub async fn insert_blocked_friendship(
-    pool: &PgPool,
-    friendship_id: Uuid,
-    requester_id: Uuid,
-    addressee_id: Uuid,
-) -> Result<Friendship, SocialError> {
-    let friendship = sqlx::query_as::<_, Friendship>(
+    let mut tx = pool.begin().await?;
+    lock_friendship_pair(&mut tx, blocker_id, target_id).await?;
+    let own = sqlx::query_as::<_, Friendship>(
         r"INSERT INTO friendships (id, requester_id, addressee_id, status)
            VALUES ($1, $2, $3, 'blocked')
+           ON CONFLICT (requester_id, addressee_id)
+           DO UPDATE SET status = 'blocked', updated_at = NOW()
            RETURNING id, requester_id, addressee_id, status, created_at, updated_at",
     )
-    .bind(friendship_id)
-    .bind(requester_id)
-    .bind(addressee_id)
-    .fetch_one(pool)
+    .bind(Uuid::now_v7())
+    .bind(blocker_id)
+    .bind(target_id)
+    .fetch_one(&mut *tx)
     .await?;
-    Ok(friendship)
+    sqlx::query(
+        r"DELETE FROM friendships
+           WHERE requester_id = $1 AND addressee_id = $2 AND status <> 'blocked'",
+    )
+    .bind(target_id)
+    .bind(blocker_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(own)
 }
 
 /// Find the blocked friendship row where `blocker_id` is the requester and

@@ -155,6 +155,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Admin mode has one name, says it lasts 15 minutes before you turn it on, turns on from the header badge in one step, can be turned off there, and announces when it runs out. The bulk ban names everyone, never includes people on other pages and lists who could not be banned.
 - Removing something in the admin area or server settings asks in one dialog that names it; opening registration to everyone asks first; closing server settings with unsaved changes asks first; expert tabs moved under "Advanced". Rules and info pages and the admin area follow the chosen theme's colors.
 - Windows that open on demand (channel settings, new channel, new message, search, pinned messages, custom status, keyboard shortcuts, report and block, the first-run setup and tour) load when first opened, so the app has less to download at start. If one cannot load, the page says so and offers a reload.
+- Deleting an account never deletes servers: an account that still owns servers is kept, and the admin dashboard names the servers that have to be deleted first. A scheduled deletion waits as well.
+- Assigning a role, or binding one to a reaction, now needs every permission that role grants.
+- API: the routes for managing channels and their members answer 404 for direct messages.
 
 ### Security
 - The end-to-end encryption library was updated to a release that clears key material from memory more thoroughly.
@@ -414,6 +417,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The window title names the open channel and server or the person you are writing with; "Skip to content" moves focus to the page.
 - Screen readers hear a person's online status and their name on avatars without a picture; small icon buttons react on a larger area (44 pixels on touch screens) without changing the layout.
 - The text of a page you must accept can be scrolled with the keyboard, so "I accept" can be reached without a mouse.
+- Accounts with wiki page edits can be deleted, and lists stay readable after the account of the person who wrote an entry was deleted: threads, wiki pages, word filters and their log, custom emojis and the audit log. The entry stays, without a name.
+- An unexpected error in a single request or background task no longer stops the whole server; the request is answered with an error and the task starts again.
+- Blocks: when two people block each other, each side now lifts only its own block; the other one stays in force.
+- Scheduled account deletions: an account that cannot be deleted no longer holds up the ones after it, and a cancellation counts until the moment the deletion starts.
+- A new account that adds its first sign-in method in the last moment of the 30 minutes is no longer removed.
+- Client: wiki pages and the page preview show their content again, and diagrams are drawn again. The diagram library is loaded only for pages that contain a diagram.
+- Client: the admin settings show the stored sign-in methods and registration rule once admin mode is on, instead of default values that may be wrong; if they cannot be loaded, the page says so and offers another try.
 
 ### Security
 - E2EE Megolm session cache is now cleared on logout — prevents stale session keys from persisting

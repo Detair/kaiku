@@ -204,3 +204,85 @@ async fn test_get_channel_not_found(pool: PgPool) {
         resp.status()
     );
 }
+
+/// A direct message belongs to no server: the channel management routes do
+/// not know it, and its messages and participants stay as they are.
+#[sqlx::test]
+async fn direct_messages_are_not_managed_as_channels(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let (peer, _) = create_test_user(&pool).await;
+    let (third, _) = create_test_user(&pool).await;
+    let token = generate_access_token(&app.config, user);
+    let dm = super::helpers::create_dm_channel(&pool, user, peer).await;
+    let message = super::helpers::insert_message(&pool, dm, peer, "Hello").await;
+    let name: String = sqlx::query_scalar("SELECT name FROM channels WHERE id = $1")
+        .bind(dm)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let uri = format!("/api/channels/{dm}");
+    for (method, uri, body) in [
+        (
+            Method::PATCH,
+            uri.clone(),
+            serde_json::json!({"name": "renamed", "topic": "changed"}),
+        ),
+        (
+            Method::POST,
+            format!("{uri}/members"),
+            serde_json::json!({"user_id": third}),
+        ),
+        (
+            Method::DELETE,
+            format!("{uri}/members/{peer}"),
+            serde_json::Value::Null,
+        ),
+        (Method::DELETE, uri.clone(), serde_json::Value::Null),
+    ] {
+        let req = TestApp::request(method.clone(), &uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = app.oneshot(req).await;
+        assert_eq!(resp.status(), 404, "{method} {uri}");
+        assert_eq!(
+            body_to_json(resp).await["error"],
+            "CHANNEL_NOT_FOUND",
+            "{method} {uri}"
+        );
+    }
+
+    let (kept, topic): (String, Option<String>) =
+        sqlx::query_as("SELECT name, topic FROM channels WHERE id = $1")
+            .bind(dm)
+            .fetch_one(&pool)
+            .await
+            .expect("the direct message still exists");
+    assert_eq!((kept, topic), (name, None));
+    let messages: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE id = $1")
+        .bind(message)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(messages, 1);
+    let mut people: Vec<Uuid> =
+        sqlx::query_scalar("SELECT user_id FROM dm_participants WHERE channel_id = $1")
+            .bind(dm)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    people.sort();
+    let mut expected = vec![user, peer];
+    expected.sort();
+    assert_eq!(people, expected);
+    let members: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM channel_members WHERE channel_id = $1")
+            .bind(dm)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(members, 0);
+}

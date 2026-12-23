@@ -436,24 +436,31 @@ pub async fn assign_role(
                 other => RoleError::Permission(other),
             })?;
 
-    // Get role to check position
-    let role = queries::fetch_role_position_and_default(&state.db, role_id, guild_id)
-        .await?
-        .ok_or(RoleError::NotFound)?;
+    // Get role to check position and permissions
+    let (position, permissions, is_default) =
+        queries::fetch_role_state(&state.db, role_id, guild_id)
+            .await?
+            .ok_or(RoleError::NotFound)?;
 
-    if role.1 {
+    if is_default {
         return Err(RoleError::Validation(
             "Cannot assign @everyone role".to_string(),
         ));
     }
 
-    // Check hierarchy
+    // Check hierarchy, and that the actor has every permission of the role
     let actor_position = if ctx.is_owner {
         -1
     } else {
         ctx.highest_role_position.unwrap_or(i32::MAX)
     };
-    can_manage_role(ctx.computed_permissions, actor_position, role.0, None)?;
+    let role_permissions = GuildPermissions::from_db(permissions);
+    can_manage_role(
+        ctx.computed_permissions,
+        actor_position,
+        position,
+        Some(role_permissions),
+    )?;
 
     // Check target is a member
     if !queries::is_guild_member(&state.db, guild_id, user_id).await? {

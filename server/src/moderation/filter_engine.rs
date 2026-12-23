@@ -222,7 +222,7 @@ mod tests {
             is_regex,
             description: None,
             enabled: true,
-            created_by: Uuid::new_v4(),
+            created_by: Some(Uuid::new_v4()),
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
         }

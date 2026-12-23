@@ -87,7 +87,8 @@ pub struct GuildFilterPattern {
     pub is_regex: bool,
     pub description: Option<String>,
     pub enabled: bool,
-    pub created_by: Uuid,
+    /// `None` once the author was deleted; the pattern stays active.
+    pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -97,7 +98,8 @@ pub struct GuildFilterPattern {
 pub struct ModerationAction {
     pub id: Uuid,
     pub guild_id: Uuid,
-    pub user_id: Uuid,
+    /// `None` once the person was deleted.
+    pub user_id: Option<Uuid>,
     pub channel_id: Uuid,
     pub action: FilterAction,
     pub category: Option<FilterCategory>,

@@ -26,23 +26,27 @@ Friend management system (friend requests, blocking, presence).
 **Database Schema**:
 ```sql
 CREATE TABLE friendships (
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    friend_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id UUID PRIMARY KEY,
+    requester_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    addressee_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     status friendship_status NOT NULL,  -- 'pending', 'accepted', 'blocked'
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    PRIMARY KEY (user_id, friend_id)
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (requester_id, addressee_id)
 );
 ```
 
 **Status Values**:
 - `pending` — Friend request sent, awaiting response (unidirectional)
-- `accepted` — Both users are friends (bidirectional, two rows: A→B and B→A)
-- `blocked` — User has blocked another user (unidirectional)
+- `accepted` — Both users are friends (one row, in the direction of the request)
+- `blocked` — The requester has blocked the addressee (unidirectional)
 
-**Bidirectional Relationships**:
-- When A sends request to B: `(A, B, pending)` row created
-- When B accepts: Update `(A, B, pending)` → `(A, B, accepted)` AND create `(B, A, accepted)`
-- Both rows ensure efficient querying (`WHERE user_id = ? AND status = 'accepted'`)
+**Rows per pair**:
+- A request or a friendship is **one** row. Queries look at both directions.
+- A block is the blocker's own row (`requester_id` = blocker). If both block each other there are **two** `blocked` rows, one per side.
+- `queries::find_friendship_between(a, b)` returns a block of either side first, then the row of `a`.
+- `queries::lock_friendship_pair` (advisory lock 69) serializes blocks and friend requests of a pair, so no request is stored next to a block.
+- Accept, reject, remove and unblock state the status they expect in the `WHERE` clause; if the row has become something else meanwhile, the answer is 404 `FRIENDSHIP_NOT_FOUND`.
 
 ### Friend Request Flow
 
@@ -55,29 +59,28 @@ POST /api/friends/request
 - Cannot send to yourself
 - Cannot send if already friends or request pending
 - Cannot send if you've blocked them or they've blocked you
-- Creates `(sender_id, recipient_id, 'pending')` row
+- Creates one `pending` row (requester = sender)
 
 **List Pending Requests** (incoming):
 ```
 GET /api/friends/pending
 ```
-Returns requests where `friend_id = current_user AND status = 'pending'`
+Returns requests where `addressee_id = current_user AND status = 'pending'`
 
 **Accept Request**:
 ```
 POST /api/friends/:id/accept
 ```
 **Actions**:
-1. Verify request exists (`friend_id = current_user, user_id = :id, status = pending`)
-2. Update `(sender, recipient, pending)` → `(sender, recipient, accepted)`
-3. Create reciprocal `(recipient, sender, accepted)`
-4. Broadcast WebSocket event to both users (future: `FriendAdded`)
+1. Verify the request exists and is addressed to the current user (`:id` is the friendship ID)
+2. Update the row from `pending` to `accepted`
+3. Broadcast WebSocket event to both users (future: `FriendAdded`)
 
 **Reject Request**:
 ```
 POST /api/friends/:id/reject
 ```
-**Action**: Delete `(sender, recipient, pending)` row
+**Action**: Delete the row while it is `pending`
 
 ### Friend Listing
 
@@ -85,7 +88,7 @@ POST /api/friends/:id/reject
 ```
 GET /api/friends
 ```
-**Query**: `SELECT * FROM friendships WHERE user_id = ? AND status = 'accepted'`
+**Query**: `accepted` rows where the current user is requester or addressee
 
 **Response** (enriched with user data):
 ```json
@@ -109,8 +112,8 @@ GET /api/friends
 POST /api/friends/:id/block
 ```
 **Actions**:
-1. Delete any existing friendship (`(current_user, target, *)` and `(target, current_user, *)`)
-2. Create `(current_user, target, 'blocked')` row
+1. In one transaction, under the pair lock: the own row becomes `blocked` (insert or update)
+2. The row of the other direction is deleted unless it is a block of the target
 3. Target user cannot send friend requests to blocker
 4. Blocker cannot see target's messages (future: filter in chat handlers)
 
@@ -118,13 +121,13 @@ POST /api/friends/:id/block
 ```
 GET /api/friends/blocked
 ```
-**Query**: `SELECT * FROM friendships WHERE user_id = ? AND status = 'blocked'`
+**Query**: `blocked` rows with `requester_id = current_user`
 
-**Unblock** (future):
+**Unblock**:
 ```
-DELETE /api/friends/:id
+DELETE /api/friends/:id/block
 ```
-If `status = 'blocked'`, delete row (allows target to send requests again).
+Deletes only the own block (404 if there is none). A block of the other side stays in force, also on open sockets: they lift a block only after checking both directions in the database.
 
 ### Remove Friend
 
@@ -133,9 +136,8 @@ If `status = 'blocked'`, delete row (allows target to send requests again).
 DELETE /api/friends/:id
 ```
 **Actions**:
-1. Delete `(current_user, friend_id, 'accepted')`
-2. Delete `(friend_id, current_user, 'accepted')`
-3. Broadcast `FriendRemoved` event (future)
+1. Delete the row while it is `accepted` (`:id` is the friendship ID)
+2. Broadcast `FriendRemoved` event (future)
 
 ### Presence System
 
@@ -172,8 +174,8 @@ pub enum UserStatus {
 - Blocked user cannot see blocker's presence (always appears offline)
 
 **Mutual Blocks**:
-- If both users block each other: Both have `(user_id, other_id, 'blocked')` rows
-- No special handling needed (symmetric blocking)
+- If both users block each other, each has their own `blocked` row
+- Each side lifts only their own; everything between them stays blocked until both rows are gone
 
 ### WebSocket Integration (Future)
 
@@ -212,27 +214,26 @@ PresenceUpdate {
 - [ ] Send friend request (success)
 - [ ] Send duplicate request (expect error)
 - [ ] Send request to self (expect error)
-- [ ] Accept friend request (verify bidirectional rows created)
+- [ ] Accept friend request (verify the row is `accepted`)
 - [ ] Reject friend request (verify row deleted)
 - [ ] Block user (verify friendship deleted, block row created)
 - [ ] Blocked user cannot send request (expect error)
-- [ ] Unfriend (verify both rows deleted)
+- [ ] Unfriend (verify row deleted)
 - [ ] List friends (verify only accepted status returned)
 - [ ] List pending (verify only incoming requests returned)
 
 ### Common Pitfalls
 
 **DO NOT**:
-- Use unidirectional relationships for accepted friendships (breaks queries)
+- Look at one direction only (a friendship or a block can be stored in either)
 - Allow blocked users to interact (check block status in all social features)
 - Forget to broadcast WebSocket events (users won't see real-time updates)
 - Return sensitive user data (email, password_hash) in friend lists
 
 **DO**:
-- Create reciprocal rows for accepted friendships
 - Check for existing relationships before creating new ones
 - Filter blocked users in all social queries (messages, voice, profiles)
-- Use transactions for multi-row operations (accept request = 2 inserts)
+- Use transactions for multi-row operations (block = own row + row of the other side)
 - Rate limit friend requests to prevent spam
 
 ### Future Enhancements

@@ -58,6 +58,7 @@ User → JWT Auth → SystemAdminUser (full session) → step-up grant `admin.el
 - Elevation consumes an `admin.elevate` step-up grant (key phone or passkey, F7); no password or TOTP
 - All destructive operations require elevation
 - Ban, bulk ban and deletion lock the admin's and the subject's account rows first (B.7 rule 1), before the ban row and the sessions
+- `DELETE /users/:id` refuses a person who owns servers with 409 `OWNS_GUILDS` (`guilds: [{id, name}]`) and changes nothing; delete those servers first (`DELETE /guilds/:id`). `guilds.owner_id` is `ON DELETE RESTRICT`, so no other path deletes a server along with its owner either
 
 ### Critical Security Paths
 

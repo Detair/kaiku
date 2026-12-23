@@ -31,6 +31,8 @@
 //! - 67 = `push_register_endpoint` (per-(provider, endpoint) registration serialization, always
 //!   taken after the user lock)
 //!   - Called from: `server/src/push/mod.rs`
+//! - 69 = `friendship_pair` (per-pair block and friend request serialization)
+//!   - Called from: `server/src/social/queries.rs`
 
 mod models;
 mod queries;

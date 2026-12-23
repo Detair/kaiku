@@ -341,6 +341,74 @@ async fn unbound_account_is_deleted_after_30_minutes(pool: PgPool) {
     assert!(exists(kept).await, "bound account kept");
 }
 
+/// An unbound account that owns a server is kept, and does not stop the sweep
+/// for the others.
+#[sqlx::test]
+async fn unbound_server_owner_does_not_stop_the_sweep(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    open_registration(&pool).await;
+    not_first(&pool).await;
+    let mut users = Vec::new();
+    for name in ["mit_server", "ohne_server"] {
+        let (_, body) = register(&app, json!({"username": name})).await;
+        users.push(body["user_id"].as_str().unwrap().parse::<Uuid>().unwrap());
+    }
+    super::helpers::create_guild(&pool, users[0]).await;
+    sqlx::query(
+        "UPDATE registration_tickets SET created_at = created_at - INTERVAL '31 minutes',
+                expires_at = expires_at - INTERVAL '31 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    vc_server::auth::timers::run_once(&app.state).await.unwrap();
+    let left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = ANY($1)")
+        .bind(&users)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(left, vec![users[0]]);
+}
+
+/// A sign-in method that is being added while the sweep runs counts.
+#[sqlx::test]
+async fn sweep_keeps_an_account_that_binds_at_the_last_moment(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    open_registration(&pool).await;
+    not_first(&pool).await;
+    let (_, body) = register(&app, json!({"username": "knapp"})).await;
+    let user: Uuid = body["user_id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "UPDATE registration_tickets SET created_at = created_at - INTERVAL '31 minutes',
+                expires_at = expires_at - INTERVAL '31 minutes'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut bind = pool.begin().await.unwrap();
+    vc_server::approvals::transition::lock_accounts(&mut bind, &[user])
+        .await
+        .unwrap();
+    vc_server::auth::registration::mark_bound_tx(&mut bind, user)
+        .await
+        .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    let (swept, ()) = tokio::join!(
+        vc_server::auth::registration::delete_unbound_due(&mut conn),
+        async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            bind.commit().await.unwrap();
+        }
+    );
+    assert_eq!(swept.unwrap(), 0);
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(kept, "the bound account stays");
+}
+
 #[sqlx::test]
 async fn first_admin_must_bind_a_strong_authenticator(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;

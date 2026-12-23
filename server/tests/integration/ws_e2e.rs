@@ -354,6 +354,47 @@ async fn ws_close_releases_valkey_subscriber(pool: PgPool) {
     redis.quit().await.expect("quit test Valkey client");
 }
 
+/// A panic in a socket's own task cleans up like a regular close: the
+/// connection ends, the person goes offline and the subscriber is closed.
+#[sqlx::test]
+async fn ws_panic_cleans_up_like_a_close(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let redis = db::create_redis_client(&app.config.redis_url)
+        .await
+        .expect("connect test Valkey");
+    let (a, b, guild) = presence_pair(&pool, true).await;
+    let (other, _) = create_test_user(&pool).await;
+    let token_a = generate_access_token(&app.config, a);
+    let token_b = generate_access_token(&app.config, b);
+
+    let mut ws_b = connect_ready(&server, &token_b).await;
+    let mut ws_a = connect_ready(&server, &token_a).await;
+    next_presence(&mut ws_b, a, "online").await;
+    let user_channel = vc_server::ws::channels::user_events(a);
+    assert_eq!(numsub(&redis, &user_channel).await, 1, "subscriber live");
+
+    // A block makes the socket re-check its audience.
+    vc_server::ws::test_hooks::panic_in_audience_reload(a);
+    post_ok(
+        format!("{}/api/friends/{other}/block", server.url),
+        &token_a,
+    )
+    .await;
+
+    next_presence(&mut ws_b, a, "offline").await;
+    wait_for_sockets(&redis, a, 0).await;
+    assert_eq!(numsub(&redis, &user_channel).await, 0, "subscriber closed");
+    assert_eq!(member_status(&server, &token_b, guild, a).await, "offline");
+    tokio::time::timeout(EVENT_TIMEOUT, async {
+        while let Some(Ok(_)) = ws_a.next().await {}
+    })
+    .await
+    .expect("the connection ends");
+
+    redis.quit().await.expect("quit test Valkey client");
+}
+
 /// A photo/file upload reaches the other participant live, exactly like a
 /// text message: one `message_new` carrying the attachment.
 #[sqlx::test]
@@ -1962,6 +2003,78 @@ async fn test_stale_reload_cannot_undo_applied_block(pool: PgPool) {
     assert!(resp.status().is_success(), "POST: {}", resp.status());
     expect_no_ws_event(&mut ws_b, "message_new", QUIET_WINDOW).await;
     read2.release.notify_one();
+}
+
+/// After both sides blocked each other, lifting the own block does not let
+/// channel messages of the other side through: their block still stands.
+/// Nothing passes before the socket's re-check either.
+#[sqlx::test]
+async fn test_unblock_keeps_the_block_of_the_other_side(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let (u, b, channel) = shared_channel(&pool).await;
+    let token_u = generate_access_token(&app.config, u);
+    let token_b = generate_access_token(&app.config, b);
+    let post = |content: &'static str| {
+        reqwest::Client::new()
+            .post(format!("{}/api/messages/channel/{channel}", server.url))
+            .bearer_auth(&token_u)
+            .json(&serde_json::json!({ "content": content }))
+            .send()
+    };
+
+    let mut ws_b = connect_ready(&server, &token_b).await;
+    let subscribe = serde_json::json!({ "type": "subscribe", "channel_id": channel }).to_string();
+    ws_b.send(Message::Text(subscribe.into()))
+        .await
+        .expect("subscribe");
+    next_ws_event(&mut ws_b, "subscribed", EVENT_TIMEOUT).await;
+    post_ok(format!("{}/api/friends/{u}/block", server.url), &token_b).await;
+    next_ws_event(&mut ws_b, "user_blocked", EVENT_TIMEOUT).await;
+    post_ok(format!("{}/api/friends/{b}/block", server.url), &token_u).await;
+
+    // `b` lifts its block; the re-check that follows stops after its read.
+    let recheck = vc_server::ws::test_hooks::pause_in_audience_reload(b);
+    let resp = reqwest::Client::new()
+        .delete(format!("{}/api/friends/{u}/block", server.url))
+        .bearer_auth(&token_b)
+        .send()
+        .await
+        .expect("unblock");
+    assert!(resp.status().is_success(), "unblock: {}", resp.status());
+    next_ws_event(&mut ws_b, "user_unblocked", EVENT_TIMEOUT).await;
+    reached(&recheck).await;
+    let resp = post("before the re-check").await.expect("POST message");
+    assert!(resp.status().is_success(), "POST: {}", resp.status());
+    expect_no_ws_event(&mut ws_b, "message_new", QUIET_WINDOW).await;
+
+    recheck.release.notify_one();
+    let resp = post("after the re-check").await.expect("POST message");
+    assert!(resp.status().is_success(), "POST: {}", resp.status());
+    expect_no_ws_event(&mut ws_b, "message_new", QUIET_WINDOW).await;
+
+    // Once `u` lifts its block too, messages arrive again.
+    let resp = reqwest::Client::new()
+        .delete(format!("{}/api/friends/{b}/block", server.url))
+        .bearer_auth(&token_u)
+        .send()
+        .await
+        .expect("unblock");
+    assert!(resp.status().is_success(), "unblock: {}", resp.status());
+    let deadline = tokio::time::Instant::now() + EVENT_TIMEOUT;
+    loop {
+        let resp = post("both unblocked").await.expect("POST message");
+        assert!(resp.status().is_success(), "POST: {}", resp.status());
+        let next = tokio::time::timeout(
+            Duration::from_millis(500),
+            next_ws_event(&mut ws_b, "message_new", EVENT_TIMEOUT),
+        );
+        if let Ok(event) = next.await {
+            assert_eq!(event["message"]["content"], "both unblocked", "{event}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no message arrived");
+    }
 }
 
 /// Wait for a pause hook.

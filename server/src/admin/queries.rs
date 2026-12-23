@@ -543,8 +543,10 @@ pub(super) async fn lookup_usernames(
     Ok(rows)
 }
 
-/// Delete a user by id, cascading to memberships, messages, sessions, etc.
-/// Returns the number of rows deleted (0 or 1).
+/// Delete a user by id, cascading to memberships, sessions, etc. (messages
+/// stay without author). Returns the number of rows deleted (0 or 1). A
+/// server the user owns is refused by the foreign key
+/// ([`is_guild_owner_violation`]).
 pub(super) async fn delete_user(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
@@ -553,6 +555,13 @@ pub(super) async fn delete_user(
         .execute(conn)
         .await?;
     Ok(result.rows_affected())
+}
+
+/// Whether `e` is the foreign key that keeps the owner of a server. By name:
+/// `ON DELETE RESTRICT` has an error code of its own from `PostgreSQL` 18 on.
+pub(super) fn is_guild_owner_violation(e: &AdminError) -> bool {
+    matches!(e, AdminError::Database(sqlx::Error::Database(db))
+        if db.constraint() == Some("guilds_owner_id_fkey"))
 }
 
 // ============================================================================
