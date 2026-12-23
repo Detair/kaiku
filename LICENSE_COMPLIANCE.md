@@ -177,7 +177,7 @@ This document tracks all direct third-party dependencies and their licenses for 
 | @tauri-apps/api | ^2.0.0 | Apache-2.0 OR MIT | Tauri IPC bridge |
 | @tauri-apps/plugin-shell | ^2.0.0 | MIT OR Apache-2.0 | Shell command invocation |
 | @floating-ui/dom | ^1.7.5 | MIT | Tooltip/popover positioning |
-| dompurify | ^3.3.1 | MPL-2.0 OR Apache-2.0 | HTML sanitization (XSS prevention) |
+| dompurify | ^3.5.1 | MPL-2.0 OR Apache-2.0 | HTML sanitization (XSS prevention) |
 | highlight.js | ^11.11.1 | BSD-3-Clause | Syntax highlighting for code blocks |
 | marked | ^17.0.1 | MIT | Markdown rendering |
 | mermaid | ^11.12.2 | MIT | Diagram rendering in messages |
