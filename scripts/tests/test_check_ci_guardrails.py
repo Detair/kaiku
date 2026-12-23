@@ -16,6 +16,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import check_ci_guardrails as guardrails  # noqa: E402
 from check_ci_guardrails import (  # noqa: E402
     check_actions_pinned,
+    check_advisories_stand_alone,
     check_ci_never_tags_latest,
     check_env_doc,
     check_native_deps_usage,
@@ -774,6 +775,49 @@ class RepoTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             rc = guardrails.main()
         self.assertEqual(rc, 0, out.getvalue())
+
+
+class AdvisoriesStandAloneTests(unittest.TestCase):
+    """New advisories must not switch off builds and tests."""
+
+    VALID = """
+jobs:
+  licenses:
+    steps:
+      - run: cargo deny check licenses
+  advisories:
+    steps:
+      - run: cargo deny check advisories
+      - run: bun audit --prod --audit-level=moderate
+  docker:
+    needs: [licenses]
+    steps: []
+"""
+
+    def _errors(self, text: str) -> list[str]:
+        errors: list[str] = []
+        check_advisories_stand_alone(yaml.safe_load(text), errors)
+        return errors
+
+    def test_own_job_passes(self):
+        self.assertEqual(self._errors(self.VALID), [])
+
+    def test_dependent_job_rejected(self):
+        errors = self._errors(self.VALID.replace("needs: [licenses]", "needs: [licenses, advisories]"))
+        self.assertTrue(any("'docker' must not depend" in e for e in errors), errors)
+
+    def test_check_inside_another_job_rejected(self):
+        errors = self._errors(
+            self.VALID.replace(
+                "      - run: cargo deny check licenses\n",
+                "      - run: cargo deny check licenses\n      - run: cargo deny check advisories\n",
+            )
+        )
+        self.assertTrue(any("'licenses' runs" in e for e in errors), errors)
+
+    def test_missing_job_rejected(self):
+        errors = self._errors("jobs: {}")
+        self.assertEqual(len(errors), 2, errors)
 
 
 if __name__ == "__main__":

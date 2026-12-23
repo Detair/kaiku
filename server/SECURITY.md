@@ -339,8 +339,8 @@ CREATE INDEX idx_audit_created ON audit_log(created_at DESC);
 
 **Audit dependencies regularly**:
 ```bash
-# Check for known vulnerabilities
-cargo audit
+# Check for known vulnerabilities (accepted ones are listed in deny.toml)
+cargo deny check advisories
 
 # Update dependencies
 cargo update
@@ -354,7 +354,6 @@ cargo deny check
 # .github/workflows/security.yml
 - name: Security Audit
   run: |
-    cargo audit
     cargo deny check licenses
     cargo deny check advisories
 ```

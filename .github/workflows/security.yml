@@ -21,58 +21,9 @@ env:
 
 jobs:
   # ===========================================================================
-  # Rust Security Audit
-  # ===========================================================================
-  rust-audit:
-    name: Rust Security Audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Run security audit
-        # NOTE: Keep --ignore list in sync with deny.toml [advisories].ignore
-        run: >-
-          cargo audit
-          --ignore RUSTSEC-2025-0008
-          --ignore RUSTSEC-2023-0071
-          --ignore RUSTSEC-2026-0387
-          --ignore RUSTSEC-2026-0009
-          --ignore RUSTSEC-2026-0367
-          --ignore RUSTSEC-2026-0368
-          --ignore RUSTSEC-2026-0369
-          --ignore RUSTSEC-2026-0429
-          --ignore RUSTSEC-2026-0459
-          --ignore RUSTSEC-2026-0545
-          --ignore RUSTSEC-2026-0548
-
-      - name: Check for yanked crates
-        run: >-
-          cargo audit --deny yanked
-          --ignore RUSTSEC-2025-0008
-          --ignore RUSTSEC-2023-0071
-          --ignore RUSTSEC-2026-0387
-          --ignore RUSTSEC-2026-0009
-          --ignore RUSTSEC-2026-0367
-          --ignore RUSTSEC-2026-0368
-          --ignore RUSTSEC-2026-0369
-          --ignore RUSTSEC-2026-0429
-          --ignore RUSTSEC-2026-0459
-          --ignore RUSTSEC-2026-0545
-          --ignore RUSTSEC-2026-0548
-
-  # ===========================================================================
-  # Dependency Vulnerability Scan
+  # Rust Dependencies: advisories, yanked crates, licenses, bans.
+  # deny.toml holds the only ignore list for Rust advisories. (cargo-audit read
+  # the same RustSec database and needed a second copy of that list.)
   # ===========================================================================
   dependencies:
     name: Dependency Check (cargo-deny)
@@ -172,7 +123,7 @@ jobs:
           category: "/language:${{ matrix.language }}"
 
   # ===========================================================================
-  # OSV Scanner — independent advisory source (OSV database)
+  # OSV Scanner: all npm packages, incl. development ones (OSV database)
   # ===========================================================================
   osv-scan:
     name: OSV Scanner
@@ -189,27 +140,18 @@ jobs:
         # SARIF upload below uses if: always() to publish results
         # to Code Scanning even on scanner failure.
         #
-        # Pinned to v2.3.5 specifically because:
-        # 1. Upstream has no `v2` floating tag — only patch tags exist.
-        # 2. Upstream warns: "the scanner action behavior might change in
-        #    a minor patch update." Pin precisely.
-        #
-        # Before merging this PR, check
-        # https://github.com/google/osv-scanner-action/releases for any
-        # newer patch tag and update if appropriate.
+        # Pinned to an exact release: upstream has no floating major tag and
+        # warns that behaviour can change in a patch update.
         uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         with:
-          # Gates on ANY unignored vulnerability via exit code.
-          # .osv-scanner.toml at the repo root contains the ignore list
-          # (cargo-deny/rust-audit ignores + justified transitive exceptions).
-          # osv-scanner v2.3.5 does NOT support --skip-git or
-          # --severity — both were invalid flags in the first attempt.
+          # Gates on ANY unignored vulnerability of the npm lock file, incl.
+          # development packages. Rust is gated by cargo-deny above.
+          # Accepted advisories: .osv-scanner.toml.
           scan-args: |-
-            --recursive
             --config=/github/workspace/.osv-scanner.toml
             --format=sarif
             --output=osv-results.sarif
-            ./
+            --lockfile=client/bun.lock
 
       - name: Upload SARIF to Code Scanning
         if: always()

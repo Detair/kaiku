@@ -151,6 +151,33 @@ def check_no_advisory_gates(ci: dict, errors: list[str]) -> None:
             errors.append(f"{job_name}: Windows job must not set continue-on-error")
 
 
+ADVISORY_COMMANDS = ("cargo deny check advisories", "cargo audit", "bun audit")
+
+
+def check_advisories_stand_alone(ci: dict, errors: list[str]) -> None:
+    """A newly published advisory must not skip or stop builds and tests.
+
+    Advisory checks live in the `advisories` job only, and no job needs it.
+    """
+    jobs = {name: job for name, job in (ci.get("jobs") or {}).items() if isinstance(job, dict)}
+    advisory_job_runs = " ".join(
+        str(step.get("run") or "") for step in _job_steps(jobs.get("advisories"))
+    )
+    for command in ("cargo deny check advisories", "bun audit --prod"):
+        if command not in advisory_job_runs:
+            errors.append(f"ci.yml: job 'advisories' must run `{command}`")
+    for name, job in jobs.items():
+        if "advisories" in _needs(job):
+            errors.append(f"ci.yml: job '{name}' must not depend on 'advisories'")
+        if name == "advisories":
+            continue
+        for step in _job_steps(job):
+            run = str(step.get("run") or "")
+            for command in ADVISORY_COMMANDS:
+                if command in run:
+                    errors.append(f"ci.yml: job '{name}' runs `{command}`; it belongs in 'advisories'")
+
+
 def check_windows_libvpx_guardrails(action_text: str, errors: list[str]) -> None:
     for token in WINDOWS_LIBVPX_TOKENS:
         require_token(action_text, token, "action.yml", errors)
@@ -640,6 +667,7 @@ def main() -> int:
             errors.append(f"ci.yml: invalid YAML: {exc}")
         else:
             check_server_image(ci, "ci.yml", errors)
+            check_advisories_stand_alone(ci, errors)
         check_ci_never_tags_latest(ci_text, errors)
     config_text = read_text(CONFIG_RS, errors)
     env_doc_text = read_text(ENV_DOC, errors)
