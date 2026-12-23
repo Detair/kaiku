@@ -376,6 +376,16 @@ pre {
   overflow-x: auto;
 }
 
+/* Drawn diagrams use mermaid's dark colours, so they sit on its dark
+   background in every theme. */
+.mermaid-diagram {
+  background-color: #333;
+  border: 1px solid var(--color-border-default);
+  border-radius: 8px;
+  padding: 12px 16px;
+  margin: 8px 0;
+}
+
 pre code {
   background-color: transparent;
   border: none;
