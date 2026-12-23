@@ -172,6 +172,8 @@
   "admin.users.noMatch": "",
   "admin.users.noServers": "",
   "admin.users.owner": "",
+  "admin.users.ownsServers": "",
+  "admin.users.ownsServersNamed": "",
   "admin.users.page": "",
   "admin.users.prevPage": "",
   "admin.users.reason": "",

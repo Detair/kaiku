@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   adminUnbanUser: vi.fn(),
   adminBulkBanUsers: vi.fn(),
   adminGetUserDetails: vi.fn(),
+  adminDeleteUser: vi.fn(),
   checkAdminStatus: vi.fn(),
 }));
 vi.mock("@/lib/tauri", async () => {
@@ -97,6 +98,55 @@ describe("UsersPanel ban (ADMIN-1)", () => {
     fireEvent.click(Array.from(dialog.querySelectorAll("button")).find((b) => b.textContent === "Lift ban")!);
     expect((await screen.findByRole("alert")).textContent).toContain("That did not happen");
     expect(toast).not.toHaveBeenCalled();
+  });
+});
+
+describe("UsersPanel delete account", () => {
+  const openDelete = async () => {
+    api.adminListUsers.mockResolvedValue(page([user("oma", "Oma")]));
+    render(() => <UsersPanel />);
+    await screen.findByText("Oma");
+    selectUser("oma");
+    fireEvent.click(await screen.findByRole("button", { name: "Delete account" }));
+    return screen.getByRole("dialog");
+  };
+  const confirmDelete = () => {
+    fireEvent.input(screen.getByPlaceholderText("oma"), { target: { value: "oma" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+  };
+
+  it("says what goes, what stays, and that owners cannot be deleted", async () => {
+    const text = (await openDelete()).textContent;
+    expect(text).toContain("server memberships and sign-ins are removed for good");
+    expect(text).toContain("Messages it wrote in servers and conversations stay, without a name");
+    expect(text).toContain("An account that still owns servers cannot be deleted");
+  });
+
+  it("names the servers the person still owns and says what to do", async () => {
+    api.adminDeleteUser.mockRejectedValue(
+      new HttpError(409, "raw server text", "OWNS_GUILDS", {
+        guilds: [{ id: "g1", name: "Family" }, { id: "g2", name: "Chess club" }],
+      }),
+    );
+    await openDelete();
+    confirmDelete();
+    const alert = (await screen.findByRole("alert")).textContent;
+    expect(alert).toContain("Family and Chess club");
+    expect(alert).toContain("Admin → Servers");
+    expect(alert).not.toContain("raw server text");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(adminState.users).toHaveLength(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("still says what to do when the answer names no servers", async () => {
+    api.adminDeleteUser.mockRejectedValue(new HttpError(409, "raw server text", "OWNS_GUILDS"));
+    await openDelete();
+    confirmDelete();
+    const alert = (await screen.findByRole("alert")).textContent;
+    expect(alert).toContain("still owns servers");
+    expect(alert).toContain("Admin → Servers");
+    expect(alert).not.toContain("raw server text");
   });
 });
 
