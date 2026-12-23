@@ -1,11 +1,181 @@
-# osv-scanner ignore list: npm only (client/bun.lock, see security.yml).
+# osv-scanner ignore list (client/bun.lock and Cargo.lock, see security.yml)
 #
-# Rust advisories are gated by cargo-deny; deny.toml holds their only ignore
-# list. For npm, `bun audit --prod` gates what ships and osv-scanner also
-# covers development packages.
+# osv-scanner is the second, independent source: it also knows advisories that
+# only exist on GitHub (GHSA) and covers npm development packages. The gates on
+# pull requests are cargo-deny (deny.toml) and `bun audit --prod`.
 #
-# When osv-scanner fails the build: update the package, or add an entry here
-# with a date and the reason. Remove entries whose package version is gone.
+# A Rust exception therefore has two places: deny.toml with the full reason,
+# and a short entry here. When the scan fails: update the package, or add an
+# entry with a date and the reason. Remove entries whose package is gone.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2023-0071"
+# rsa crate Marvin Attack. No safe upgrade; used by openidconnect. Already
+# ignored in deny.toml.
+reason = "Accepted via deny.toml; pulled through openidconnect, no fix available."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0097"
+# rand 0.8.5 unsoundness with custom log logger. Not exploitable in Kaiku
+# because we use tracing, not the log facade. Already ignored in deny.toml.
+reason = "Accepted via deny.toml; not exploitable in our configuration (we use tracing, not log facade)."
+
+# zip <9.0.0 extraction flaws (2026-10-22). Server's own zip is 9.x (fixed,
+# write-only); remaining copies are utoipa-swagger-ui 9's build-dep (trusted
+# build-time Swagger UI archive, own enclosed_name loop) and
+# tauri-plugin-updater 2.x (Windows-only, signature-verified bundles).
+# Already ignored in deny.toml with full rationale.
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0367"
+reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0368"
+reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0369"
+reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
+
+# ---------------------------------------------------------------------------
+# Tauri pins the gtk-rs 0.18 stack (Linux window integration)
+# ---------------------------------------------------------------------------
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0429"
+# glib 0.18.5 has a fix (0.20.0) but the upgrade is blocked by Tauri's
+# pin on the gtk-rs 0.18 stack. Track upstream.
+reason = "glib 0.18.5 Iterator soundness issue; fix in 0.20.0, blocked by Tauri's gtk-rs 0.18 pin."
+
+# ---------------------------------------------------------------------------
+# Misc unmaintained crate bindings
+# ---------------------------------------------------------------------------
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0370"
+reason = "proc-macro-error unmaintained; transitive, no runtime impact."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0173"
+reason = "proc-macro-error2 unmaintained; transitive, compile-time only, no runtime impact."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0150"
+# audiopus_sys wraps libopus for the desktop client's audio pipeline.
+# Unmaintained flag only (no vulnerability); replacing it means migrating
+# the Opus FFI layer — tracked as tech debt, not a CI blocker.
+reason = "audiopus_sys unmaintained; Opus FFI for vc-client audio, no runtime vuln, migration tracked separately."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste unmaintained; transitive, no runtime impact."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0057"
+reason = "fxhash unmaintained; transitive, no runtime impact."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0075"
+reason = "unic-char-range unmaintained; transitive."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0080"
+reason = "unic-common unmaintained; transitive."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0081"
+reason = "unic-char-property unmaintained; transitive."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0098"
+reason = "unic-ucd-version unmaintained; transitive."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0100"
+reason = "unic-ucd-ident unmaintained; transitive."
+
+# ---------------------------------------------------------------------------
+# Keep-green 2026-10-22. (The nested test-only vite 7.3.1 and its five
+# dev-server ignores are gone: vitest 4.1.12 now shares the app's patched
+# vite 8.3.x, with vite-plugin-solid added to vitest.config.ts for JSX.)
+# ---------------------------------------------------------------------------
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0253"
+# lru 0.16.4 LruCache::pop() panic-safety UAF (fix: lru 0.18.2). Pulled via
+# aws-sdk-s3 1.132 (S3 Express identity cache) and tantivy 0.26 (via
+# turso_core <- keyring, desktop only). Neither caller uses LruCache::pop().
+# cargo-audit reports it as an "unsound" warning only; cargo-deny does not
+# gate it. Re-check when aws-sdk-s3 >=1.155 / turso_core bumps are adopted.
+reason = "lru unsound (pop panic safety); transitive via aws-sdk-s3 and tantivy, neither calls LruCache::pop()."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+# zvariant/zvariant_derive/zbus_names: unmaintained flag only — merged into
+# zbus 6. Pulled via zbus 5 (notify-rust, secret-service) for the Linux
+# desktop client; migration blocked on tauri-plugin-notification/keyring.
+reason = "zvariant unmaintained (merged into zbus 6); Linux-only Tauri/keyring transitive, no vuln."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names unmaintained (merged into zbus 6); Linux-only Tauri/keyring transitive, no vuln."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive unmaintained (merged into zbus 6); Linux-only Tauri/keyring transitive, no vuln."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0387"
+# crypto-bigint 0.5.5 timing variability (2026-10-24). Fix only in 0.7.6;
+# pulled via elliptic-curve 0.13 (dtls, jsonwebtoken, openidconnect).
+reason = "Accepted via deny.toml; no 0.5.x fix, upstream crates not on elliptic-curve 0.14 yet."
+
+# ---------------------------------------------------------------------------
+# Keep-green 2026-11-11. Full rationale in deny.toml.
+# ---------------------------------------------------------------------------
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0429"
+reason = "Accepted via deny.toml; zip <9 only in utoipa-swagger-ui build-dep (trusted input) and Windows-only signature-verified tauri updater."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0459"
+reason = "Accepted via deny.toml; libsqlite3-sys 0.36 blocked by sqlx-sqlite 0.9 (<0.38); desktop client opens only its own database."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0545"
+reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0548"
+reason = "Same zip 3/4 copies as RUSTSEC-2026-0429 (utoipa-swagger-ui build-dep, Windows-only signature-verified tauri updater); see deny.toml."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "Accepted via deny.toml; chrono 0.4.44 unmaintained notice only (2026-11-19), no vulnerability, no patched release; direct dependency."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0441"
+# pin-utils 0.1.1 (2026-10-01): unmaintained notice only, no vulnerability and
+# no patched release exists (the upgrade to 0.1.1 does not clear it). Pulled in
+# transitively by aws-smithy-http, aws-smithy-runtime, aws-smithy-types (AWS
+# SDK, server) and nix 0.26.4 (webrtc-util), per
+# `cargo tree --locked --offline --target all -i pin-utils`. cargo-audit
+# reports it as a warning and cargo-deny does not gate it, so only OSV needs
+# this entry. Re-check when the AWS SDK / webrtc stack drop pin-utils.
+reason = "pin-utils unmaintained, no patched release; transitive via the AWS SDK smithy crates and nix 0.26 (webrtc-util), no vulnerability."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0620"
+reason = "Accepted via deny.toml; curve25519-dalek 4.1.3 AVX-512 backend exists only in nightly builds, no fixed 4.x."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0717"
+# tao 0.35.2 (2026-12-23), notice "unsound": the desktop app crashes when it
+# starts on Linux/X11 and no X11 display can be opened. It could not show a
+# window then anyway. The fix (0.37.2) needs a newer tauri-runtime-wry; remove
+# with the next Tauri 2.x refresh. cargo-deny does not gate this kind.
+reason = "tao 0.35.2 crashes on X11 without a reachable display; no window possible then anyway, fix comes with the next Tauri 2.x refresh."
 
 [[IgnoredVulns]]
 id = "GHSA-wp8c-jm64-5g84"

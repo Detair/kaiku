@@ -79,10 +79,11 @@ secrets, Environments, tags on `main` or published releases as an agent.
 ### Security Pipeline (`security.yml`)
 
 Jobs: `dependencies` (cargo-deny: Rust advisories, licenses, bans),
-`bun-audit`, `secrets-scan`, `codeql`, `osv-scan` (npm only).
+`bun-audit`, `secrets-scan`, `codeql`, `osv-scan` (both lock files, incl.
+GitHub-only advisories).
 
-Accepted advisories have one place each: Rust in `deny.toml`, npm in
-`.osv-scanner.toml`. On pull requests the job `advisories` in `ci.yml` checks
+Accepted Rust advisories go into `deny.toml` (full reason) and
+`.osv-scanner.toml` (short), npm ones into `.osv-scanner.toml`. On pull requests the job `advisories` in `ci.yml` checks
 both ecosystems; no other job may depend on it.
 
 ### Adding New Workflows

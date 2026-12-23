@@ -22,8 +22,8 @@ env:
 jobs:
   # ===========================================================================
   # Rust Dependencies: advisories, yanked crates, licenses, bans.
-  # deny.toml holds the only ignore list for Rust advisories. (cargo-audit read
-  # the same RustSec database and needed a second copy of that list.)
+  # (No cargo-audit: it reads the same RustSec database as cargo-deny. The
+  # second source for Rust is the OSV job below.)
   # ===========================================================================
   dependencies:
     name: Dependency Check (cargo-deny)
@@ -123,7 +123,7 @@ jobs:
           category: "/language:${{ matrix.language }}"
 
   # ===========================================================================
-  # OSV Scanner: all npm packages, incl. development ones (OSV database)
+  # OSV Scanner: independent advisory source for both lock files (OSV database)
   # ===========================================================================
   osv-scan:
     name: OSV Scanner
@@ -144,14 +144,15 @@ jobs:
         # warns that behaviour can change in a patch update.
         uses: google/osv-scanner-action/osv-scanner-action@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
         with:
-          # Gates on ANY unignored vulnerability of the npm lock file, incl.
-          # development packages. Rust is gated by cargo-deny above.
+          # Gates on ANY unignored vulnerability of both lock files, incl.
+          # GitHub-only advisories (GHSA) and npm development packages.
           # Accepted advisories: .osv-scanner.toml.
           scan-args: |-
             --config=/github/workspace/.osv-scanner.toml
             --format=sarif
             --output=osv-results.sarif
             --lockfile=client/bun.lock
+            --lockfile=Cargo.lock
 
       - name: Upload SARIF to Code Scanning
         if: always()
