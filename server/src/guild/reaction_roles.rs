@@ -232,16 +232,22 @@ pub async fn create_reaction_role(
         return Err(ReactionRoleError::DefaultRoleNotBindable);
     }
 
-    // Hierarchy guard: target role must be strictly below the actor's highest.
+    // Hierarchy guard: target role must be strictly below the actor's highest
+    // and grant nothing the actor lacks.
+    let role_perms = GuildPermissions::from_bits_truncate(perms_bits as u64);
     let actor_position = if ctx.is_owner {
         -1
     } else {
         ctx.highest_role_position.unwrap_or(i32::MAX)
     };
-    can_manage_role(ctx.computed_permissions, actor_position, position, None)?;
+    can_manage_role(
+        ctx.computed_permissions,
+        actor_position,
+        position,
+        Some(role_perms),
+    )?;
 
     // Dangerous-permission guard.
-    let role_perms = GuildPermissions::from_bits_truncate(perms_bits as u64);
     if !is_role_self_assignable(role_perms) {
         return Err(ReactionRoleError::RoleNotSelfAssignable);
     }

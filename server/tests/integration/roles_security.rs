@@ -2,8 +2,16 @@
 //!
 //! Run with: `cargo test --test integration roles_security`
 
+use axum::body::Body;
+use axum::http::Method;
 use sqlx::PgPool;
+use uuid::Uuid;
 use vc_server::permissions::GuildPermissions;
+
+use super::helpers::{
+    add_guild_member, body_to_json, create_guild_with_default_role, create_test_user,
+    generate_access_token, TestApp,
+};
 
 #[sqlx::test]
 async fn test_cannot_grant_dangerous_permissions_to_everyone(_pool: PgPool) {
@@ -192,4 +200,74 @@ async fn migration_strips_forbidden_bits_from_default_role_overrides(
         ((allowed | forbidden).to_db(), deny.to_db())
     );
     Ok(())
+}
+
+/// Whoever assigns a role must have every permission the role grants.
+#[sqlx::test]
+async fn assigning_a_role_needs_its_permissions(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (owner, _) = create_test_user(&pool).await;
+    let guild = create_guild_with_default_role(&pool, owner, GuildPermissions::VIEW_CHANNEL).await;
+    let (manager, _) = create_test_user(&pool).await;
+    add_guild_member(&pool, guild, manager).await;
+    let role = |name: &'static str, perms: GuildPermissions, position: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO guild_roles (guild_id, name, permissions, position)
+                 VALUES ($1, $2, $3, $4) RETURNING id",
+            )
+            .bind(guild)
+            .bind(name)
+            .bind(perms.to_db())
+            .bind(position)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let manage = GuildPermissions::MANAGE_ROLES | GuildPermissions::KICK_MEMBERS;
+    let managers = role("Managers", manage, 1).await;
+    let helpers = role("Helpers", GuildPermissions::KICK_MEMBERS, 2).await;
+    let bans = role(
+        "Bans",
+        GuildPermissions::KICK_MEMBERS | GuildPermissions::BAN_MEMBERS,
+        3,
+    )
+    .await;
+    sqlx::query("INSERT INTO guild_member_roles (guild_id, user_id, role_id) VALUES ($1, $2, $3)")
+        .bind(guild)
+        .bind(manager)
+        .bind(managers)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    for (who, role, expected) in [
+        (manager, bans, 403),
+        (manager, helpers, 200),
+        (owner, bans, 200),
+    ] {
+        let token = generate_access_token(&app.config, who);
+        let uri = format!("/api/guilds/{guild}/members/{manager}/roles/{role}");
+        let req = TestApp::request(Method::POST, &uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await;
+        let status = resp.status().as_u16();
+        let body = body_to_json(resp).await;
+        assert_eq!(status, expected, "{body}");
+        let assigned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM guild_member_roles
+                             WHERE guild_id = $1 AND user_id = $2 AND role_id = $3)",
+        )
+        .bind(guild)
+        .bind(manager)
+        .bind(role)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(assigned, expected == 200);
+    }
 }
