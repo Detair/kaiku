@@ -204,6 +204,20 @@ old phone shows a setup code (or **Share link**).
 Three wrong codes end the setup; start again. Both phones are now keys. If you no longer use the
 old one, remove it there with **Sign out and remove this phone**.
 
+For the first day (or the waiting time your server uses) a new phone or passkey cannot remove your
+older phones or passkeys (also not with "That wasn't me"), and, while you have an older phone or
+passkey, it cannot set or remove your password or authenticator app or make new recovery codes.
+After that time the waiting time no longer holds it back. If the waiting time is made longer in the
+meantime, the longer time counts, from when the phone or passkey was added. A phone you set up
+again, for example after reinstalling Kaiku, counts as new again. So a phone or passkey that someone
+added to your account without your knowledge, while you have an older one, cannot do any of this
+during that time. To retire the old phone now, use **Sign out and remove this phone** on the old
+phone; that works at once. If the old phone is lost or stolen, do not wait for the new one: remove
+the old phone from another device you have had for longer (an older phone, or a computer signed in
+with an older passkey), or ask your admin to **Remove device now**. If you are an admin yourself,
+another admin cannot do that for you: use an older device of yours or ask the person who runs the
+server. From the new phone it works only after the waiting time.
+
 If you do not see **Add a phone**, your account may not confirm sign-ins (see above). Ask your
 admin: they can turn it on for a moment while you do this, or set up the new phone for you.
 
