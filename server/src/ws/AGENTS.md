@@ -302,6 +302,7 @@ while let Some(msg) = ws_receiver.next().await {
 - **Block state is freshness-checked**: a reload or re-check applies a block or unblock it read, both to the presence block set and to the `blocked_users` set used for channel events, only if the read is fresh for that user (no invalidation since it began) and no revocation is pending (`apply_block_read`). A stale read never undoes a block the socket already applied.
 - Test hooks (`ws::test_hooks`, `#[doc(hidden)]`):
   - `pause_after_audience_read`: connect, between the audience read and subscribing
+  - `panic_in_audience_reload`: the next reload or re-check panics in the socket's own task
   - `pause_in_audience_reload`: after a reload's or re-check's read
   - `pause_after_audience_barrier`: after a round's subscription barrier
   - `pause_in_snapshot`: after the fence, before queuing

@@ -364,11 +364,18 @@ pub async fn list_owned_guilds(
 /// `FOR UPDATE` waits for a guild that is being created for the user and
 /// keeps out later ones; the account lock (`lock_accounts`) lets inserts
 /// that reference the user pass. Take that lock first.
+///
+/// The sessions come in between: a token refresh holds its session and then
+/// writes rows that reference the user, which `FOR UPDATE` keeps waiting.
 #[tracing::instrument(skip(conn))]
 pub async fn lock_owned_guilds(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
 ) -> sqlx::Result<Vec<(Uuid, String)>> {
+    sqlx::query("SELECT 1 FROM sessions WHERE user_id = $1 ORDER BY id FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
     sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .execute(&mut *conn)

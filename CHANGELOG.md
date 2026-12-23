@@ -420,6 +420,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An unexpected error in a single request or background task no longer stops the whole server; the request is answered with an error and the task starts again.
 - Blocks: when two people block each other, each side now lifts only its own block; the other one stays in force.
 - Scheduled account deletions: an account that cannot be deleted no longer holds up the ones after it, and a cancellation counts until the moment the deletion starts.
+- A new account that adds its first sign-in method in the last moment of the 30 minutes is no longer removed.
 - Client: wiki pages and the page preview show their content again, and diagrams are drawn again. The diagram library is loaded only for pages that contain a diagram.
 - Client: the admin settings show the stored sign-in methods and registration rule once admin mode is on, instead of default values that may be wrong; if they cannot be loaded, the page says so and offers another try.
 

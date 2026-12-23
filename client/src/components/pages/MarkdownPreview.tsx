@@ -214,6 +214,11 @@ purifier.addHook("uponSanitizeAttribute", (node, data) => {
 
 // Diagrams have their own instance: the class rule above is for page text.
 const svgPurifier = createIsolatedPurifier();
+// A drawing refers to its own parts (`url(#arrow)`), never to an address. A
+// backslash could spell `url` as a CSS escape.
+svgPurifier.addHook("uponSanitizeAttribute", (_node, data) => {
+  if (/\\|url\((?!\s*["']?#)/i.test(data.attrValue)) data.keepAttr = false;
+});
 
 // SVG-specific sanitization for mermaid diagrams — explicit allowlist (not additive).
 // foreignObject, script, and style are excluded as XSS/CSS-injection vectors.

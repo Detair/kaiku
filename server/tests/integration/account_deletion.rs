@@ -145,6 +145,10 @@ async fn admin_delete_waits_for_a_server_that_is_being_created(pool: PgPool) {
     assert_eq!(body["guilds"], json!([{"id": guild, "name": "New server"}]));
     assert!(exists(&pool, "guilds", guild).await);
     assert_eq!(live_sessions(&pool, owner).await, sessions);
+    // Refused before the sessions were touched: the person stays signed in.
+    let session = generate_access_token(&app.config, owner);
+    let (status, body) = call(&app, Method::GET, "/auth/me", &session, None).await;
+    assert_eq!(status, 200, "{body}");
 }
 
 /// The foreign key is the last safeguard; its refusal has the same answer.
@@ -244,6 +248,34 @@ async fn worker_respects_a_cancel_that_commits_first(pool: PgPool) {
     });
     result.unwrap();
     assert!(exists(&pool, "users", user).await, "the account stays");
+}
+
+/// A token refresh holds its session and then writes rows that name the
+/// account; the deletion waits for it without blocking those writes.
+#[sqlx::test]
+async fn worker_waits_for_a_session_in_use_without_a_deadlock(pool: PgPool) {
+    let (user, _) = create_test_user(&pool).await;
+    assert!(live_sessions(&pool, user).await > 0);
+    make_due(&pool, user, 1).await;
+    let mut refresh = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM sessions WHERE user_id = $1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *refresh)
+        .await
+        .unwrap();
+
+    let (result, ()) = tokio::join!(process_pending_deletions(&pool, &None), async {
+        wait_for_lock_waiters(&pool, 1).await;
+        // The lock that a foreign key to the account takes.
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
+            .bind(user)
+            .execute(&mut *refresh)
+            .await
+            .expect("no deadlock");
+        refresh.commit().await.unwrap();
+    });
+    result.unwrap();
+    assert!(!exists(&pool, "users", user).await);
 }
 
 /// A cancel that arrives while the deletion is running does not report

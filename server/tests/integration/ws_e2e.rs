@@ -354,6 +354,47 @@ async fn ws_close_releases_valkey_subscriber(pool: PgPool) {
     redis.quit().await.expect("quit test Valkey client");
 }
 
+/// A panic in a socket's own task cleans up like a regular close: the
+/// connection ends, the person goes offline and the subscriber is closed.
+#[sqlx::test]
+async fn ws_panic_cleans_up_like_a_close(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let redis = db::create_redis_client(&app.config.redis_url)
+        .await
+        .expect("connect test Valkey");
+    let (a, b, guild) = presence_pair(&pool, true).await;
+    let (other, _) = create_test_user(&pool).await;
+    let token_a = generate_access_token(&app.config, a);
+    let token_b = generate_access_token(&app.config, b);
+
+    let mut ws_b = connect_ready(&server, &token_b).await;
+    let mut ws_a = connect_ready(&server, &token_a).await;
+    next_presence(&mut ws_b, a, "online").await;
+    let user_channel = vc_server::ws::channels::user_events(a);
+    assert_eq!(numsub(&redis, &user_channel).await, 1, "subscriber live");
+
+    // A block makes the socket re-check its audience.
+    vc_server::ws::test_hooks::panic_in_audience_reload(a);
+    post_ok(
+        format!("{}/api/friends/{other}/block", server.url),
+        &token_a,
+    )
+    .await;
+
+    next_presence(&mut ws_b, a, "offline").await;
+    wait_for_sockets(&redis, a, 0).await;
+    assert_eq!(numsub(&redis, &user_channel).await, 0, "subscriber closed");
+    assert_eq!(member_status(&server, &token_b, guild, a).await, "offline");
+    tokio::time::timeout(EVENT_TIMEOUT, async {
+        while let Some(Ok(_)) = ws_a.next().await {}
+    })
+    .await
+    .expect("the connection ends");
+
+    redis.quit().await.expect("quit test Valkey client");
+}
+
 /// A photo/file upload reaches the other participant live, exactly like a
 /// text message: one `message_new` carrying the attachment.
 #[sqlx::test]

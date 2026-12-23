@@ -128,6 +128,21 @@ describe("MarkdownPreview diagrams", () => {
     expect(container.querySelector("svg [class]")).toBeNull();
   });
 
+  it("keeps references within a drawing and drops addresses", async () => {
+    mermaid.render.mockResolvedValue({
+      svg:
+        '<svg viewBox="0 0 10 10"><path id="own" marker-end="url(#arrow)" />' +
+        '<path id="address" marker-end="url(https://example.test/a.svg#b)" />' +
+        '<path id="escaped" marker-end="u\\72l(https://example.test/a.svg#b)" /></svg>',
+    });
+    const { container } = render(() => <MarkdownPreview content={"```mermaid\na\n```"} />);
+    await waitFor(() => expect(container.querySelector("svg")).toBeTruthy());
+    const marker = (id: string) => container.querySelector(`#${id}`)!.getAttribute("marker-end");
+    expect(marker("own")).toBe("url(#arrow)");
+    expect(marker("address")).toBeNull();
+    expect(marker("escaped")).toBeNull();
+  });
+
   it("drops a drawing that finishes after the page changed", async () => {
     let finishOld!: (value: { svg: string }) => void;
     mermaid.render.mockImplementationOnce(() => new Promise((resolve) => { finishOld = resolve; }));

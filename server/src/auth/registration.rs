@@ -19,7 +19,7 @@ use axum_extra::extract::CookieJar;
 use chrono::{DateTime, Duration, Utc};
 use fred::prelude::*;
 use serde::{Deserialize, Serialize};
-use sqlx::PgConnection;
+use sqlx::{Connection as _, PgConnection};
 use uuid::Uuid;
 
 use super::ctx::AuthCtx;
@@ -29,6 +29,7 @@ use crate::approvals::enrollments::{self, Confirmer, EnrollmentVariant, IssuePar
 use crate::approvals::error::ApprovalError;
 use crate::approvals::secrets::{keyed_hash, Secret256, SecretPurpose};
 use crate::config::Config;
+use crate::governance;
 use crate::security_events::{record, spawn_delivery, Actor, EventType, NewSecurityEvent};
 
 /// A ticket lives 30 minutes (F8; also a DB CHECK).
@@ -203,25 +204,68 @@ pub async fn mark_bound_tx(conn: &mut PgConnection, user_id: Uuid) -> sqlx::Resu
 /// The minute sweep (F8): delete accounts whose ticket bound nothing within
 /// 30 minutes, and the tickets of bound accounts once they expired.
 ///
-/// An account that owns a server is kept (`guilds.owner_id` is RESTRICT, and
-/// one such account would fail the statement for all others).
+/// One transaction per account, so an account that fails or is kept does not
+/// stop the others; the first error is returned at the end.
 pub async fn delete_unbound_due(conn: &mut PgConnection) -> sqlx::Result<u64> {
-    let deleted = sqlx::query(
-        "DELETE FROM users u USING registration_tickets t
-          WHERE t.user_id = u.id AND t.bound_at IS NULL
-            AND t.created_at <= NOW() - make_interval(mins => $1) AND NOT u.is_system
-            AND NOT EXISTS (SELECT 1 FROM guilds g WHERE g.owner_id = u.id)",
+    let due: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT u.id FROM users u
+          WHERE NOT u.is_system
+            AND EXISTS (SELECT 1 FROM registration_tickets t
+                         WHERE t.user_id = u.id AND t.bound_at IS NULL
+                           AND t.created_at <= NOW() - make_interval(mins => $1))
+            AND NOT EXISTS (SELECT 1 FROM guilds g WHERE g.owner_id = u.id)
+          ORDER BY u.id",
     )
-    .bind(i32::try_from(TICKET_MINUTES).unwrap_or(30))
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    .bind(ticket_minutes())
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut deleted = 0;
+    let mut first_err = None;
+    for user_id in due {
+        match delete_unbound(conn, user_id).await {
+            Ok(rows) => deleted += rows,
+            Err(e) => {
+                tracing::warn!(user_id = %user_id, error = %e, "Unbound account not deleted");
+                first_err.get_or_insert(e);
+            }
+        }
+    }
     sqlx::query(
         "DELETE FROM registration_tickets WHERE bound_at IS NOT NULL AND expires_at <= NOW()",
     )
     .execute(&mut *conn)
     .await?;
-    Ok(deleted)
+    first_err.map_or(Ok(deleted), Err)
+}
+
+/// Delete one due account, after checking under its lock that nothing was
+/// bound meanwhile (a bind holds the same lock) and that it owns no server.
+async fn delete_unbound(conn: &mut PgConnection, user_id: Uuid) -> sqlx::Result<u64> {
+    let mut tx = conn.begin().await?;
+    crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
+    let still_due: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM registration_tickets
+                         WHERE user_id = $1 AND bound_at IS NULL
+                           AND created_at <= NOW() - make_interval(mins => $2))",
+    )
+    .bind(user_id)
+    .bind(ticket_minutes())
+    .fetch_one(&mut *tx)
+    .await?;
+    if !still_due
+        || !governance::queries::lock_owned_guilds(&mut tx, user_id)
+            .await?
+            .is_empty()
+    {
+        return Ok(0);
+    }
+    let rows = governance::queries::delete_user(&mut *tx, user_id).await?;
+    tx.commit().await?;
+    Ok(rows)
+}
+
+fn ticket_minutes() -> i32 {
+    i32::try_from(TICKET_MINUTES).unwrap_or(30)
 }
 
 /// The ticket cookie (`max_age` 0 clears it).

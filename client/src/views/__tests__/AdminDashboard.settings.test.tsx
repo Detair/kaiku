@@ -169,6 +169,23 @@ describe("Admin settings with admin mode", () => {
     expect((await policy(/^Open/)).hasAttribute("disabled")).toBe(false);
   });
 
+  it("does not load again when admin mode ended while a provider was saved", async () => {
+    let saved!: (value: object) => void;
+    api.adminCreateOidcProvider.mockImplementation(() => new Promise((resolve) => { saved = resolve; }));
+    await openSettings();
+    fireEvent.click(await screen.findByRole("button", { name: /Add Provider/ }));
+    fireEvent.click(screen.getByRole("button", { name: /GitHub/ }));
+    fireEvent.input(screen.getByPlaceholderText("OAuth client ID"), { target: { value: "id" } });
+    fireEvent.input(screen.getByPlaceholderText("OAuth client secret"), { target: { value: "secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(api.adminCreateOidcProvider).toHaveBeenCalled());
+    markElevationEnded();
+    saved({});
+    await settle();
+    expect(api.adminGetAuthSettings).toHaveBeenCalledTimes(1);
+    expect(formShown()).toBe(false);
+  });
+
   it("sends a person away who is no longer an admin", async () => {
     await openSettings();
     await policy(/^Closed/);

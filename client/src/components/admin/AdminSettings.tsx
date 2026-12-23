@@ -89,6 +89,7 @@ const AdminSettings: Component = () => {
   // An answer to an earlier load (before admin mode ended) must not count.
   let currentLoad = 0;
   const loadSettings = async () => {
+    if (!adminState.isElevated) return; // it ended while a change was saved
     const thisLoad = ++currentLoad;
     setState({ load: "loading", error: null });
     try {

@@ -193,7 +193,26 @@ pub mod test_hooks {
         pause
     }
 
+    fn reload_panics() -> &'static Mutex<std::collections::HashSet<Uuid>> {
+        static PANICS: OnceLock<Mutex<std::collections::HashSet<Uuid>>> = OnceLock::new();
+        PANICS.get_or_init(Mutex::default)
+    }
+
+    /// Make the next audience reload of a live socket of `user_id` panic in
+    /// the socket's own task.
+    pub fn panic_in_audience_reload(user_id: Uuid) {
+        reload_panics()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(user_id);
+    }
+
     pub(crate) async fn in_audience_reload(user_id: Uuid) {
+        let panics = reload_panics()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&user_id);
+        assert!(!panics, "panic requested by a test");
         wait(reload_pauses(), user_id).await;
     }
 
