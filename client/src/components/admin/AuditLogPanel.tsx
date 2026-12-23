@@ -31,6 +31,7 @@ import {
   clearAuditLogFilters,
 } from "@/stores/admin";
 import TableRowSkeleton from "./TableRowSkeleton";
+import { t } from "@/i18n";
 
 const PAGE_SIZE = 20;
 
@@ -369,7 +370,8 @@ const AuditLogPanel: Component = () => {
 
                     {/* Actor */}
                     <div class="flex items-center text-sm text-text-primary truncate">
-                      {entry.actor_username || truncateId(entry.actor_id)}
+                      {entry.actor_username ||
+                        (entry.actor_id ? truncateId(entry.actor_id) : t("admin.auditLog.deletedAccount"))}
                     </div>
 
                     {/* Target */}

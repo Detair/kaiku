@@ -1,5 +1,6 @@
 {
   "admin.action.failed": "",
+  "admin.auditLog.deletedAccount": "",
   "admin.commandCenter.topErrors.typeAndRoute": "",
   "admin.commandCenter.traces.needsOtlp": "",
   "admin.commandCenter.trend.noData": "",
@@ -172,6 +173,8 @@
   "admin.users.noMatch": "",
   "admin.users.noServers": "",
   "admin.users.owner": "",
+  "admin.users.ownsServers": "",
+  "admin.users.ownsServersNamed": "",
   "admin.users.page": "",
   "admin.users.prevPage": "",
   "admin.users.reason": "",

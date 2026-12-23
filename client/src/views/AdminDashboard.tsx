@@ -197,13 +197,14 @@ const AdminDashboard: Component = () => {
 
       {/* Main Content */}
       <main class="flex-1 flex overflow-hidden">
-        <Show when={adminState.isStatusLoading || !statusChecked()}>
+        {/* Only before the first answer: a later refresh must not take the open panel down. */}
+        <Show when={!statusChecked()}>
           <div class="flex-1 flex items-center justify-center">
             <div class="text-text-secondary">{t("common.loading")}</div>
           </div>
         </Show>
 
-        <Show when={statusChecked() && !adminState.isStatusLoading && adminState.isAdmin}>
+        <Show when={statusChecked() && adminState.isAdmin}>
           <AdminSidebar activePanel={activePanel()} onSelectPanel={setActivePanel} />
 
           <div class="flex-1 flex flex-col overflow-hidden bg-surface-layer1">

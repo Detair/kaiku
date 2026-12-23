@@ -104,7 +104,8 @@ export interface GuildEmoji {
   guild_id: string;
   image_url: string;
   animated: boolean;
-  uploaded_by: string;
+  /** null after the person's account was deleted. */
+  uploaded_by: string | null;
   created_at: string;
 }
 

@@ -12,8 +12,9 @@ export interface Page {
   position: number;
   requires_acceptance: boolean;
   category_id: string | null;
-  created_by: string;
-  updated_by: string;
+  /** null after the person's account was deleted. */
+  created_by: string | null;
+  updated_by: string | null;
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
