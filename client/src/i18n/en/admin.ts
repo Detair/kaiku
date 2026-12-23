@@ -116,6 +116,7 @@ export const admin = {
   "admin.users.ownsServersNamed": "Nothing was deleted: this account still owns servers ({{servers}}). Delete these servers first (Admin → Servers), then delete the account.",
   "admin.users.typeToConfirm": "Type {{username}} to confirm",
   "admin.users.deleteConfirm": "Delete for good",
+  "admin.auditLog.deletedAccount": "Deleted account",
   "admin.mode.neededServers": "Turn on admin mode to suspend or delete. It stays on for {{minutes}} minutes.",
   "admin.servers.suspend": "Suspend server",
   "admin.servers.unsuspend": "Lift suspension",

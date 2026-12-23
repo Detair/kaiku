@@ -35,7 +35,8 @@ export interface GuildFilterPattern {
   is_regex: boolean;
   description?: string;
   enabled: boolean;
-  created_by: string;
+  /** null after the person's account was deleted. */
+  created_by: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -43,7 +44,8 @@ export interface GuildFilterPattern {
 export interface ModerationAction {
   id: string;
   guild_id: string;
-  user_id: string;
+  /** null after the person's account was deleted. */
+  user_id: string | null;
   channel_id: string;
   action: FilterAction;
   category?: FilterCategory;

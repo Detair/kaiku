@@ -1,5 +1,6 @@
 {
   "admin.action.failed": "",
+  "admin.auditLog.deletedAccount": "",
   "admin.commandCenter.topErrors.typeAndRoute": "",
   "admin.commandCenter.traces.needsOtlp": "",
   "admin.commandCenter.trend.noData": "",

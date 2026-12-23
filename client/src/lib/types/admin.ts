@@ -50,7 +50,8 @@ export interface GuildSummary {
 
 export interface AuditLogEntry {
   id: string;
-  actor_id: string;
+  /** null after the person's account was deleted. */
+  actor_id: string | null;
   actor_username: string | null;
   action: string;
   target_type: string | null;
