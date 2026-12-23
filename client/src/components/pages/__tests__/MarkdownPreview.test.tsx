@@ -107,6 +107,10 @@ describe("MarkdownPreview diagrams", () => {
     expect(mermaid.initialize).toHaveBeenCalledWith(
       expect.objectContaining({ securityLevel: "strict", startOnLoad: false, htmlLabels: false }),
     );
+    const locked = mermaid.initialize.mock.calls[0][0].secure;
+    expect(locked).toEqual(
+      expect.arrayContaining(["secure", "securityLevel", "maxTextSize", "maxEdges", "htmlLabels", "themeCSS"]),
+    );
     expect(container.querySelector("pre")).toBeNull();
     expect(container.querySelector("svg text")?.textContent).toContain("A --> B");
     // Colours stay (jsdom applies inline styles only, no shadow root sheets);

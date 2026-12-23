@@ -24,6 +24,20 @@ function loadMermaid(): Promise<Mermaid> {
       mermaid.initialize({
         startOnLoad: false,
         securityLevel: "strict",
+        // What a diagram's own settings cannot change: mermaid's defaults and
+        // everything that takes CSS.
+        secure: [
+          "secure",
+          "securityLevel",
+          "startOnLoad",
+          "maxTextSize",
+          "suppressErrorRendering",
+          "maxEdges",
+          "htmlLabels",
+          "themeCSS",
+          "fontFamily",
+          "altFontFamily",
+        ],
         // A diagram with a mistake is reported below, not drawn as an error picture.
         suppressErrorRendering: true,
         // HTML labels sit in <foreignObject>, which MERMAID_SVG_CONFIG removes.
