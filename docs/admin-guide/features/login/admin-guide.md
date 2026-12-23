@@ -99,6 +99,7 @@ new server. Read this section **before** you deploy.
 | A user named `kaiku` | Renamed to `kaiku_` plus hex digits of its id (the name is reserved for the system account); the audit log records `system.username_reserved`. Tell the owner. |
 | Every account | `first_activity_at` is set, so every pre-existing account counts as *existing* (not new) for admin setups. |
 | Refresh tokens | Rotate into the new format at their first refresh. A token copied before the upgrade is only recognised as reused from the second refresh after the upgrade on. |
+| Sessions confirmed by a phone, or signed in with a password or TOTP code (upgrading from a 1.0 release candidate) | Remember the phone that confirmed them and the password and TOTP they used, so that later removals and changes end them. A session a phone confirmed ends with the upgrade when that phone was removed, set up again or reported its key as no longer usable since that sign-in; where the server does not know which phone confirmed it (most sessions older than a day), any phone of the account that had been in use counts (a phone that was only being set up counts for nothing), and a removal within a minute before the sign-in counts as after it. A session ends too when the server recorded which password or authenticator app it used and that one was changed, removed or marked unsafe since; where no such record can be read (sign-ins from before the 1.0 sign-in), the account's current password and authenticator app are taken, the session stays, and it ends at their next change or with its normal lifetime (`authenticator_revoked` / `factor_ended`). The person signs in on that computer once more. Every other session stays signed in. The server reads the session row on every request, so such a session is refused from the first request after the restart. Stop the old server before the new one starts (the bundled compose file does this on `docker compose up -d`). A session that an older server process still creates after the upgrade has run records neither the confirming phone nor the password and authenticator app it used: removing that phone or changing that password or app later does not end it. It still ends by sign-out, from the session list, by `kaiku-admin sessions end` and with its normal lifetime. |
 
 ### The one rule that decides day 1
 
@@ -322,8 +323,8 @@ disabled factor gets the neutral sign-in answer.
 The panel buttons (`PUT /api/admin/users/{id}/factors`, step-up `admin.factor.set_state`):
 
 - **Mark the password / authenticator app as unsafe** (`compromised`): offered while `active` or
-  `throttled`. It starts a new generation: every open sign-in attempt and account request that used
-  the old one ends.
+  `throttled`. It starts a new generation: every sign-in made with the old one ends at once, and so
+  does every open sign-in attempt and account request that used it.
 - **Allow the password / authenticator app again** (`active`): offered only while `throttled`. A
   `compromised` factor cannot be allowed again by an admin (`400 VALIDATION_ERROR`); the panel says
   the person must replace it. Only `kaiku-admin factor reset` restores a compromised factor without
@@ -358,8 +359,98 @@ Removing an authenticator ends its sessions at once, voids its open challenges, 
 the setup codes it issued and the admin requests it started, and records `authenticator_removed`
 (high). A removed phone gets one last notice, then its push subscription is deleted.
 
-**Order for a stolen phone:** remove it **first**, then start the recovery. A thief who knows the
-screen lock holds a full key and could cancel the recovery. Removing a request's only recorded
+Removing a key phone, by any of the ways above, also ends at once every sign-in that phone
+confirmed: computers and browsers signed in by scanning a QR code with it, or with a password or an
+identity provider and a confirmation on it. The same happens when the phone itself reports its key
+as no longer usable (for example after its screen lock or fingerprints changed) and when the same
+phone is set up again: both remove its old key. A sign-in confirmed before the server recorded which
+phone confirmed it (sign-ins from before this version) ends when **any** key phone of the account that had
+been in use is removed. Sign-ins that no phone confirmed (password and authenticator code, a passkey, another
+phone) are not affected. The notice's `details.ended_sessions` counts the sessions that ended, the
+phone's own included.
+
+**What was added through it is named, not removed.** Every phone and passkey records which of the
+account's own phones or passkeys let it in: the phone (or the passkey of a computer) on which
+"Add a phone" was started and confirmed, or the phone or passkey whose confirmation was used to add
+a passkey. Phones and passkeys set up at registration, by an admin, through an account request or
+with `kaiku-admin enroll` have no such parent. When a phone or passkey is removed or revoked, by any
+of the ways above, its removal names:
+
+- every phone and passkey that is still active and was added through it, also those added through
+  those in turn, each with its kind, label and when it was added (`details.added_through`). For a
+  phone this also covers its earlier keys that a later set-up replaced (`replaced_keys`): when a
+  set-up replaced an earlier key, what was added or set through the earlier key is named too, and
+  each such entry says which key it came in through (`through`; also the phone or passkey in
+  between for one added further down). The app itself says which install it is, so the notice
+  lists the replaced keys and says for each entry which key it came in through; an old phone that
+  was already removed passes nothing on;
+- where the removed phone or passkey itself came from, when recorded
+  (`removed_was_added_through`, with "still active" or not): a phone set up again after its old
+  key was already gone is named with the device that set it up. This is the phone or passkey that
+  issued or confirmed its set-up; usually the person's own, it matters when they do not know it or
+  did not confirm anything on it;
+- the recovery contact, the password, the authenticator app and the recovery codes, when they were
+  set with the confirmation of that phone or passkey or of one added through it, and are still the
+  ones in force (`recovery_contact_set_through`, `password_set_through`, `totp_set_through`,
+  `recovery_codes_set_through`), each with the phone or passkey whose confirmation was used (`by`;
+  the command line adds "(through …)" when that was not the removed one itself);
+- sign-in identities (OIDC) that may have been linked through them
+  (`maybe_identities_linked_through`: the identity of a provider linked shortly after a link to
+  that provider was confirmed with one of them; the server infers this from the time);
+- for phones and passkeys set up before this version, where the server often does not know where
+  they came from: those added after the removed one, as "may have been added through it"
+  (`details.maybe_added_through`), so the notice never claims that nothing was added.
+
+None of them is removed or changed: check each one and remove or change what the person does not
+know.
+
+**Where to read it.** The apps released so far (1.0 release candidates) do **not** show these
+names; they show only "phone removed". Until they do, read them here:
+
+- `kaiku-admin devices remove` prints them right after the removal;
+- `kaiku-admin devices list` shows for every phone and passkey what it was added through ("nothing"
+  for set-ups without a parent, "unknown" where the server does not know, and "not among this
+  account's phones and passkeys" for a recorded parent that is not one of them);
+- the security event itself: `details` of the `authenticator_removed` (or `key_invalidated`) event in
+  `GET /api/me/security-events` (the account) and `GET /api/admin/security-events` (admins in admin
+  mode; there without the linked identities).
+
+The copies of the notice that admins and the recovery contact get in their Kaiku chat show none of
+these names; the admin panel's **Remove device now** shows none either. After a removal in the
+panel, `kaiku-admin devices list` still shows what each remaining phone and passkey was added
+through.
+
+What these rules do not reach: sessions of a phone or passkey that was added *through* the removed
+phone (it stays and stays signed in until it is removed itself), and sessions from before the 1.0 sign-in
+(`auth_methods` `legacy`). Those end on a password or TOTP change of the account; on an account
+with neither a password nor TOTP they end only with their normal lifetime (at most 30 days from
+their creation), or with `kaiku-admin sessions end --all`.
+
+**Changing a password or authenticator app** works the same way: when a password or TOTP secret is
+replaced, removed or marked unsafe (by its owner, an admin, a completed request, "I didn't start
+this" or "That wasn't me"), every session that signed in with the old one ends at once
+(`end_reason` `factor_ended`). The session that makes the change stays when it is a passkey or
+key-phone session. "That wasn't me" (or cancelling one's own request) without a strong
+authenticator is made from a chat-only session with a fresh code. With a **recovery code** that
+session stays. With a code from the **authenticator app** it gets no exception: it ends like every
+other sign-in if it used the password or authenticator app being blocked, and stays only if it used
+neither. The person then signs in again with a phone or passkey, or, without one, gets back in
+through a recovery with a recovery code (section 8). A QR sign-in used no password and stays.
+
+**Order for a stolen phone:**
+
+1. Remove it **first** (best with `kaiku-admin devices remove`, which prints what the removal
+   names).
+2. Look at what the removal names and at `kaiku-admin devices list`; remove every phone and
+   passkey the person does not know, change a recovery contact or sign-in provider they did not set.
+3. Whether or not the removal names them: set a new password and set up the authenticator app
+   again (if the account has them), create new recovery codes, and look at open account requests
+   (cancel one the person did not start). A thief with the unlocked phone could have changed all of
+   these, and a password with an authenticator app he set still signs in after the phone is gone.
+4. Then start the recovery if the person has no working phone or passkey left.
+
+A thief who knows the screen lock holds a full key and could cancel the recovery, and could have
+added a phone or passkey of his own that stays after the stolen phone is removed. Removing a request's only recorded
 canceller voids that request, so do not remove devices *during* someone's legitimate request
 unless you mean to stop it. Removing a device never shortens a delay.
 
@@ -458,8 +549,8 @@ Exit codes: `0` done, `2` wrong command line (the usage is printed, nothing touc
 | Command | Effect | Event / notice |
 |---|---|---|
 | `enroll <username>` | Prints a setup link (valid 10 min, single use) and its QR code, waits for the phone, shows "A device calling itself '<label>' wants to become <username>'s key.", asks for the 6-digit code (spaces ignored; 3 wrong codes end it). The phone is active at once, also for existing accounts. | `authenticator_added` (high) |
-| `devices list <username>` | Lists key phones: id, state, label, enrolled via, added, last used. | audit only |
-| `devices remove <username> <device-id>` | Revokes the key phone (id from `devices list`, not the install id): its sessions end, challenges and grants void, a last notice. | `authenticator_removed {by: cli}` (high) |
+| `devices list <username>` | Lists key phones, then passkeys: id, state, label, enrolled via, added, last used, and what each was added through (or "nothing" / "unknown"). | audit only |
+| `devices remove <username> <device-id>` | Revokes the key phone (id from `devices list`, not the install id): its sessions end, challenges and grants void, a last notice. Prints what the removal names (added or set through it). | `authenticator_removed {by: cli}` (high) |
 | `sessions list <username>` | Lists live sessions: id, client class, assurance, methods, device, since, last used. | audit only |
 | `sessions end <username> <session-id>` | Ends one session. | `sessions_ended {count, by: cli}` (high) |
 | `sessions end <username> --all` | Ends every session (the flag is required, so a missing id never ends all). | `sessions_ended` (high) |
@@ -483,8 +574,11 @@ Examples:
 ```bash
 # A family member lost their only phone and the thief may know the PIN
 docker compose exec server kaiku-admin devices list oma
-docker compose exec server kaiku-admin devices remove oma 0d3c…-…
-docker compose exec server kaiku-admin sessions end oma --all
+docker compose exec server kaiku-admin devices remove oma 0d3c…-…  # also ends what it confirmed
+# It prints what was added or set through that phone; remove phones the person does not know
+# (devices list shows ids and what each was added through; passkeys in the admin panel),
+# renew password, authenticator app and recovery codes with the person, then:
+docker compose exec server kaiku-admin sessions end oma --all      # recommended
 docker compose exec server kaiku-admin enroll oma        # new phone, active at once
 
 # Someone hammered a password and it is throttled

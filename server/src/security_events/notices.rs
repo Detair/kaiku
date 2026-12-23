@@ -679,7 +679,17 @@ pub async fn notices_by_message(
                 labels.insert(key, l.clone());
                 l
             };
-            wire.push(ev.to_wire(own, label));
+            let mut w = ev.to_wire(own, label);
+            // A copy of another member's event (the recovery contact, or an
+            // administrator without elevation) shows nothing its reader could
+            // not see before (`added_by::strip_for_copy`).
+            if !own {
+                crate::auth::added_by::strip_for_copy(
+                    &mut w.details,
+                    crate::auth::added_by::CopyReader::Copy,
+                );
+            }
+            wire.push(w);
         }
         out.insert(
             r.message_id,

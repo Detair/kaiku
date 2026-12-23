@@ -5,6 +5,7 @@ mod helpers;
 
 mod account_request_client;
 mod account_requests;
+mod added_through;
 mod admin_create_user;
 mod admin_diagnostics;
 mod admin_elevation;
@@ -92,6 +93,7 @@ mod security_events;
 mod security_notices;
 mod session_assurance;
 mod session_end;
+mod session_origin;
 mod session_revocation;
 mod setup;
 mod setup_concurrent_http;

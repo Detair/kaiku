@@ -380,18 +380,21 @@ pub async fn remove_authenticator_now(
         .bind(account)
         .execute(&mut *tx)
         .await?;
-        crate::approvals::cascade::on_authenticator_revoked(
+        let outcome = crate::approvals::cascade::on_authenticator_revoked(
             &mut tx,
             &ctx,
             account,
             AuthenticatorRef::passkey(id),
         )
         .await?;
+        let mut details = serde_json::json!({"type": "passkey", "label": passkey, "by": "admin"});
+        // What was added or set through it is named, never revoked.
+        outcome.named.add_to(&mut details);
         let mut removed = NewSecurityEvent::new(
             account,
             EventType::AuthenticatorRemoved,
             Actor::Admin(auth.id),
-            serde_json::json!({"type": "passkey", "label": passkey, "by": "admin"}),
+            details,
         );
         removed.authenticator = Some(AuthenticatorRef::passkey(id));
         events.push(record(&mut tx, removed).await?);

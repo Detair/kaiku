@@ -180,7 +180,44 @@ commit. After commit a listener republishes the end on `user:{id}`; sockets get 
 SESSION_REVOKED` and close 1008. Every socket also re-reads its row at least every 60 s.
 End reasons: `logout`, `revoked`, `others_revoked`, `password_changed`, `ban`, `account_deleted`,
 `refresh_reuse`, `limit`, `authenticator_revoked`, `superseded`, `repudiated`, `request_completed`,
-`upgrade`, `cli`, `absolute_cap`.
+`upgrade`, `cli`, `absolute_cap`, `factor_ended`.
+
+**What a session remembers about its sign-in** (`session_issue::issue_session_tx`, never changed
+afterwards): besides `auth_methods` and the authenticator of a full session,
+
+- `approved_by_type`/`approved_by_id`: the key device that confirmed a probation sign-in (QR,
+  password + phone, OIDC + phone; the attempt's `claimed_by_device`, re-checked active under the
+  account lock at collect). A TOTP sign-in has none, also when a phone had claimed the attempt.
+  Revoking that key device, for any reason, ends the session (`authenticator_revoked`). Sessions
+  from before the upgrade whose confirming device is no longer known have `approved_by_type` set
+  and `approved_by_id` `NULL`: they end when a key device of the account that had been active
+  (`activated_at` set) is revoked; one that was only ever pending confirmed nothing.
+- `password_generation`/`totp_generation`: the generations the sign-in used (the same values as the
+  `sign_in` event's `details.factors`). When such a generation ends (replaced, removed or marked
+  compromised), the session ends (`factor_ended`). Owner-rule part 2 (repudiation and request
+  cancel) keeps its acting session only when it proved a **recovery code**. A TOTP proof gives no
+  exception: the acting session ends like every other session that used an ended generation, and
+  stays only if it used none (a TOTP is known to whoever signed in with it, so it cannot tell the
+  owner's session from another). A pre-v1 `{legacy}` session carries the account's generations at
+  the upgrade.
+
+**At the upgrade** the migration fills these columns for live sessions and ends the ones whose
+origin had already ended: an exact approver that is no longer `active` (`authenticator_revoked`); an
+unknown approver when a key device of the account that had been active (`activated_at` set) was
+revoked no earlier than one minute before the session's `created_at` — the rule for unknown
+approvers applied to the past (`authenticator_revoked`); or a recorded generation older than the
+account's current one (`factor_ended`). It writes only the rows (no denylist, no `NOTIFY`); the
+server has restarted, and every request and refresh reads the row, so such a session is refused from
+its first request. A generation in an old `sign_in` event that is not a whole number is skipped (the
+account's current generation is used instead).
+
+**Not reached by these rules:** a `{legacy}` session (no approver) of an account with neither a
+password nor TOTP ends only with its 30-day cap, logout, a session end or a completed request; the
+sessions of a phone or passkey added through a removed phone stay until that one is removed or the
+sessions are ended (the removal's notice names that phone or passkey, section 11).
+
+An ended session answers like any other: `error SESSION_REVOKED` and close 1008 on its socket, 401
+`INVALID_TOKEN` on refresh and on every bearer request.
 
 **Concurrent sessions:** at most `MAX_SESSIONS_PER_USER` (50) live sessions; a new sign-in beyond
 that ends the least recently used one (`limit`, notice `session_ended_limit`).
@@ -598,6 +635,17 @@ Setup link: `{PUBLIC_URL}/setup#v=1&t=<b64u token>`; the token is in the fragmen
 server nor a link preview receives it. On a phone the `/setup` page offers "Open in Kaiku"
 (`intent://setup/v1?o=…&t=…`); App Links only for hosts in the build's `kaikuAppLinkHosts`.
 
+**Added through (parent).** Every new key device and passkey records which of the account's own
+strong authenticators let it in, in `added_by_type`/`added_by_id` (`approval_devices`, `passkeys`;
+`auth/added_by.rs`): an `own` set-up records its issuer (the issuing key device; from a PC session,
+the passkey whose step-up was consumed at issue, `issuer_passkey_id`), a passkey added in a full
+session records the producer of the consumed `passkey.add` grant, and every other variant
+(`admin` for a new or an existing account, `request`, `registration`, `cli`) records `none`. Rows
+from before this was recorded keep NULL ("not known"), unless the upgrade found their set-up row
+(ended set-ups are deleted after 30 days); key devices that were not added through another
+authenticator (`enrolled_via` other than `own`) record `none`. There is no foreign key (the parent
+may be in either table).
+
 The issuing screen names the claimer as "a device calling itself '<label>'" because the label is
 self-reported. The 256-bit token is the binding secret; the 6-digit code only checks that the
 claiming device is the one in front of the person at the issuing screen.
@@ -760,12 +808,14 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 | `sign_in` | normal | `{auth_methods, assurance}` (+ recorded factor generations) |
 | `sign_in_not_finished`, `second_factor_failed`, `guessing` | normal | `{factor, count}` |
 | `approval_reported` | normal | `{attempt_kind}` |
-| `authenticator_added` | high for `key_device`/`passkey`, normal for `totp` | `{type}` |
-| `authenticator_removed` | high | `{type, by: self|admin|request|cli}` |
-| `key_invalidated` | high | `{}` |
+| `authenticator_added` | high for `key_device`/`passkey`, normal for `totp` | `{type}`; TOTP: `generation`, `ended_sessions` |
+| `authenticator_removed` | high | `{type, by: self|admin|request|cli}`; a key device or TOTP: `ended_sessions`; a key device or passkey: what was added or set through it (below) |
+| `key_invalidated` | high | `{ended_sessions}`; what was added or set through it (below) |
 | `recovery_codes_created` | normal | `{}` |
-| `password_set`, `password_changed`, `password_removed` | normal | `{}` |
-| `password_throttled`, `password_compromised`, `totp_throttled`, `totp_compromised` | high | `{cause: guessing|report|repudiation|cancel|admin|cli}` |
+| `password_set`, `password_changed` | normal | `{generation, ended_sessions}` |
+| `password_removed` | normal | `{ended_sessions}` |
+| `password_throttled`, `totp_throttled` | high | `{cause: guessing}` |
+| `password_compromised`, `totp_compromised` | high | `{cause: guessing|report|repudiation|cancel|admin|cli, ended_sessions}` |
 | `step_up_action` | normal | `{action, target_label}` |
 | `repudiated` | high | `{event_id}` |
 | `request_started`, `request_completed`, `request_cancelled`, `request_withdrawn` | high | `{request_id, purpose, cancelled_by?}` |
@@ -779,6 +829,102 @@ sweep after 30 minutes. The first admin cannot bind TOTP (403 `TOTP_UNAVAILABLE`
 | `throttle_reset` | normal | `{factor, by: admin|cli}` |
 | `may_approve_changed` | high | `{may_approve, by: admin|cli}` |
 | `bootstrap_reminder` | normal | `{}` (every 30 days while `bootstrap_open`) |
+
+**What a removal names.** The removal of a key device or passkey (every path: owner, "Sign out and
+remove this phone", key invalidated, "That wasn't me", admin, CLI, a completed request, re-enrolment
+of the same install) adds to its event's `details`, each field only when it is not empty. The walk
+starts at the removed authenticator and, for a key device, at the keys it replaced: when a set-up
+replaces a live key of the same install, the server revokes the old row in that transaction and the
+new row records it (`approval_devices.replaces_id`); the walk follows that chain back
+transitively. Which live key a set-up replaces follows the install id the claiming phone sends; the
+server records the result (`replaces_id`), and the removal lists it under `replaced_keys`. An
+install id alone links nothing: a device claimed with an old, removed phone's install id inherits
+nothing. From there it follows the recorded
+parents down through every state; "the tree" below means all of these rows.
+
+- `removed_was_added_through: {type, id, label, created_at, active}`: the authenticator the removed
+  one itself was added through, when recorded (absent for "none" and unknown). A set-up of the same
+  install after the old key was already revoked (for example reported invalid) replaces nothing;
+  this names what issued it.
+
+- `replaced_keys: [{id, label, created_at, revoked_at}]`: the earlier keys the walk started from
+  besides the removed one (the `replaces_id` chain), oldest first. When a set-up replaced an earlier
+  key, what was added or set through the earlier key is named too;
+- `added_through: [{type, id, label, created_at, through?}]`: every still-`active` authenticator of
+  the tree except the starting rows, each once, oldest first; labels at the time of the removal
+  (chosen by whoever set the device up, so `created_at` tells equal labels apart). `through:
+  {type, id, label}` is the entry's direct parent when that is not the removed authenticator
+  itself: an earlier key it replaced, or an authenticator in between;
+- `maybe_added_through: [{type, id, label, created_at}]`: every still-`active` authenticator of the
+  account outside the tree whose parent is not known (NULL) and that was created at or after the
+  earliest starting row. So a notice never claims "nothing was added through it" when that cannot
+  be known;
+- `recovery_contact_set_through: {user_id, username, by}`: the current recovery contact, when the
+  `step_up_action {action: recovery_contact.set}` that set it (same transaction, so its time equals
+  `recovery_contact_named_at`) was produced by an authenticator of the tree;
+- `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by}`:
+  the factor in force was set with the step-up of an authenticator of the tree. Exact: the
+  `password_set`/`password_changed` and `authenticator_added {type: totp}` events record the grant's
+  producer and the `generation` they made (named while it equals the account's current generation
+  and the factor exists); `recovery_codes_created` records the producer in the transaction that
+  wrote the codes (named while codes of the current generation carry that creation time and one of
+  them is unused). A completed account request replaces (self-service) or voids (admin) the
+  recovery codes before it revokes the devices named lost, so their notices never name the outgoing
+  set. A password or authenticator app that was marked compromised and later made active again
+  (with `kaiku-admin factor reset` or by a completed account request) is no longer named, even when
+  it was set through the removed phone or passkey;
+- `maybe_identities_linked_through: [{id, provider, by}]`: still-linked OIDC identities that may have
+  been linked through the tree: the identity of a provider linked within 20 minutes (twice the
+  10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
+  provider exchange) after an `identity.link` step-up for that provider produced by an
+  authenticator of the tree. The step-up records the provider (an account has at most one
+  identity per provider), but the link records neither the step-up nor an event, so the
+  connection is inferred from the time; every such step-up counts (`by` names the newest of them).
+
+`by: {type, id, label}` on the contact, the factors and each identity is the authenticator of the
+tree whose step-up set it: the removed one itself, an earlier key it replaced, or one added
+through them. `kaiku-admin devices remove` prints "(through <kind> '<label>' <id>)" behind such a
+line when `by` is not the removed authenticator, and behind an `added_through` entry with
+`through`.
+
+When one action revokes several key devices (a completed request naming several lost phones),
+all of them are marked revoked before any notice is computed: no notice lists another device the
+same action removes as still active, and a remaining authenticator is named once in each notice
+whose tree it belongs to. Such a device can still be named as the way a remaining one came in
+(`through`) or as what the removed one was itself added through (`removed_was_added_through`).
+
+Where it can be read: the event's `details` in `GET /api/me/security-events` and
+`GET /api/admin/security-events`, and the output of `kaiku-admin devices remove` (which prints the
+lists) and `kaiku-admin devices list` (each key phone's and passkey's parent, "nothing",
+"unknown", or that the recorded parent is not among the account's phones and passkeys). The
+released apps do not show them.
+
+Copies show nobody more than they could see before. The removal is `high`, so the confirmed
+recovery contact and every admin get a copy in their Kaiku chat, readable without admin
+elevation. These copies carry none of these fields (only `type`, `by`, `ended_sessions`): without
+elevation an admin sees a member's active authenticators and recovery contact
+(`GET /api/admin/users/{id}/details`), but not where they came from, which step-up set a factor or
+the contact, or when. The elevated admin log (`GET /api/admin/security-events`) of another member
+keeps the fields except `maybe_identities_linked_through` (that log already shows the factor
+changes and step-ups with their authenticator; no admin route shows a member's linked identities).
+The owner's own copy and log keep all.
+
+Nothing named is revoked, ended or changed (decided: naming only). Example:
+
+```json
+{"type": "key_device", "by": "self", "ended_sessions": 2,
+ "added_through": [{"type": "key_device", "id": "0d3c…", "label": "Pixel 9",
+                    "created_at": "2026-11-22T14:02:11Z"},
+                   {"type": "passkey", "id": "7e21…", "label": "Laptop",
+                    "created_at": "2026-11-22T14:05:40Z"}],
+ "maybe_added_through": [{"type": "passkey", "id": "5a10…", "label": "Old laptop",
+                          "created_at": "2026-09-30T18:20:00Z"}],
+ "password_set_through": {"set_at": "2026-11-22T14:07:03Z",
+                          "by": {"type": "key_device", "id": "0d3c…"}}}
+```
+
+Released clients (1.0 release candidates) read only `auth_methods` from `details` and ignore every
+other field; they show the plain removal notice.
 
 **The system account "Kaiku":** fixed id `6b61696b-7500-4000-8000-000000000001`, user name `kaiku`
 (reserved), refused on every auth path with that path's unknown-user answer, hidden from user lists,
@@ -816,23 +962,37 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
    precondition, consumes its challenge or grant, applies the effect and writes the audit row.
 2. **Invalidation cascades** (`approvals/cascade.rs`), in the transaction of their cause: ending a
    session voids its grants, desktop flows and enrolments; revoking an authenticator ends its
-   sessions and voids its open challenges, grants, enrolments and `admin` requests; demoting an
-   admin voids the `admin` requests they started; a new factor generation ends attempts (`expired`)
-   and requests (`void`) that used the old one; a request with no route left is `void`; ending a
+   sessions and voids its open challenges, grants, enrolments and `admin` requests (a key device
+   also ends the sessions it confirmed, and, if it had ever been active, those whose confirming
+   device is unknown); demoting an
+   admin voids the `admin` requests they started; a new factor generation ends the sessions that
+   signed in with the old one (`factor_ended`), then attempts (`expired`) and requests (`void`)
+   that used it; a request with no route left is `void`; ending a
    request voids its child enrolment and pending authenticator.
 3. **Timers** run in a sweep every minute under rule 1.
 4. **Consumption re-checks authorisation:** collect only while the approving device is active and
    the generation unchanged; grants only while session and authenticator are; enrolments only while
    the issuer is valid; requests only while a route remains.
 
-**Lock order:** accounts (one statement) → device rows → session rows → challenges and enrolments
-→ login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
+**Lock order:** accounts (one statement) → device rows → session rows → challenges and enrolments →
+login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
 session → challenge → attempt; the PC side (collect, TOTP step) locks the attempt's account →
-attempt; poll, cancel and the sweep touch only attempt rows. Logout and refresh do not take the
-account lock and touch only sessions, grants and enrolments. `FOR NO KEY UPDATE` still conflicts
-with itself, so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key
-inserts (notices, events, sessions), which removed a class of deadlocks. Every claimed deadlock
-was reproduced (`40P01`) and pinned by a test (implementation notes).
+attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessions end` and the
+session end of an account deletion take the account lock before their sessions, and so does a logout
+that names two sessions. Refresh and a logout of one session do not take the account lock and touch
+only that session's row, its grants and enrolments. A PC's enrolment confirmation locks the
+enrolment row before it locks its own session row. A logout of that same session, or its end for a
+reused refresh token, in the same moment can therefore wait in a cycle with it; the database then
+ends one of the two requests with an error (500) and the other completes. The cascades of a revoked
+key device and of an ended factor generation run under the account lock of their cause and lock, in
+this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
+collect that holds the same account lock (account → attempt → new session) can therefore neither
+interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conflicts with itself,
+so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key inserts (notices,
+events, sessions), which removed a class of deadlocks. Every deadlock that was fixed had been
+reproduced (`40P01`) and is pinned by a test (implementation notes); the cycle of an enrolment
+confirmation with the end of its own session, described above, is not fixed and not pinned by a
+test.
 
 ## 13. Per-account counters
 
@@ -899,7 +1059,21 @@ Residual risks (spec B.6, as implemented):
    used generations compromised. The owner's own "That wasn't me" can void their own request (the
    apps warn first); during a bootstrap only an admin can help afterwards.
 7. **A stolen phone plus its screen lock** is the key until removed; remove it first ("Remove device
-   now").
+   now"). Removing it also ends at once every sign-in it confirmed (QR, password or OIDC + phone).
+   What it added while it was in the thief's hands (another phone, a passkey) stays until removed or
+   reported with "That wasn't me": the removal's notice names it (`details.added_through`), and the
+   owner or admin must remove it by hand. Nothing is revoked with its parent, so an honest new phone
+   set up with the old one survives the old one's retirement. For authenticators from before the
+   parent was recorded the notice can only say "may have been added through it". A phone or
+   passkey added through another one stays active when that one is removed, whoever removes it;
+   each addition and each removal records its own notice. What the thief set with the phone
+   (password, authenticator app, recovery codes, an account request) stays too: a password and
+   authenticator app he set still sign in (chat only) after the phone is removed. The removal names
+   them where it can (section 11), but the owner must renew them and cancel a request he did not
+   start. Until the apps show the names, they are in the owner's security events
+   (`GET /api/me/security-events`), the elevated admin log and `kaiku-admin devices remove`. When
+   the operator changes the passkey domain (RP ID), every passkey is revoked without a notice, so
+   nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
 10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same
@@ -910,8 +1084,14 @@ Residual risks (spec B.6, as implemented):
     usable for weeks while used weekly); the 10 s window on PIN-only API 26–29 phones; attestation
     not verified against Google's roots (the server cannot itself confirm per-use UV or hardware
     backing); refresh tokens are bearer tokens (not sender-constrained).
-13. **Hostile use of owner-rule part 2** by someone with a session and the TOTP secret or a recovery
-    code while the account has no strong authenticator.
+13. **Owner-rule part 2 cannot tell who reports.** On an account without a strong authenticator a
+    report is confirmed with a TOTP code or a recovery code, and the server cannot tell the owner
+    from someone else who knows them. What the owner keeps and loses: a report confirmed with a
+    recovery code does not end the sign-in it is made from for a blocked password or authenticator
+    app; one confirmed with an authenticator code ends that sign-in too if it used the blocked
+    password or authenticator app, like every other sign-in that used it. Sign-ins that used
+    neither (for example through the identity provider) stay. The owner gets back in with a phone
+    or passkey, through a recovery with a recovery code, or with the admin's help.
 14. **Request-notice fatigue:** at most 3 self-service starts per account per delay period.
 
 Coordinator and maintainer decisions recorded in the implementation notes:

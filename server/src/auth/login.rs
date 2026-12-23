@@ -367,6 +367,15 @@ pub async fn logout(
     // End the sessions in the revocation order (B.4): `ended_at`, denylist,
     // NOTIFY, commit. Signing out the current session is always allowed.
     let mut tx = state.db.begin().await?;
+    // Two sessions: the account lock first (B.7 lock order: accounts before
+    // sessions), as every other end of several sessions of one account. One
+    // session takes no account lock. A PC that confirms an enrolment holds
+    // the enrolment row and then locks its own session row; if that same
+    // session is signed out in the same moment, the two wait for each other
+    // and the database ends one of the two requests with an error.
+    if session_ids.len() > 1 {
+        crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
+    }
     super::revocation::end_sessions_tx(
         &mut tx,
         &AuthCtx::from(&state),
@@ -525,7 +534,7 @@ fn is_desktop_client(headers: &HeaderMap) -> bool {
 }
 
 /// Flow-state TTL of a login or link flow.
-const OIDC_STATE_TTL_SECS: i64 = 600;
+pub const OIDC_STATE_TTL_SECS: i64 = 600;
 
 /// Begin an OIDC authorization flow and redirect to the provider.
 ///

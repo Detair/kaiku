@@ -908,3 +908,61 @@ not sign in someone else by mistake. Additive; absent means no check.
 **C27 amendment (2026-11-03, L1b review round 2; behaviour, no new code):**
 - A TOTP step on a QR login attempt answers 403 `TOTP_UNAVAILABLE`, as listed for the TOTP step; it no longer answers 409 `LOGIN_ATTEMPT_NOT_READY`.
 - The bootstrap request start answers the neutral 401 while its per-account TOTP counter is delayed, so a correct password is not revealed. The recovery start still answers 429 with `Retry-After` before consumption. Only a holder of a valid recovery code can reach that answer, so it reveals nothing.
+
+**C26/C27/C28 amendment (2026-11-21, sessions end with the phone and the factor that made them;
+behaviour and additive fields, no new code):**
+- C27 "Sessions and assurance": a probation session confirmed by a key device (`["qr"]`,
+  `["password","phone_confirm"]`, `["oidc","phone_confirm"]`) ends (`authenticator_revoked`) when that
+  key device is revoked, for any reason (owner, "Sign out and remove this phone", key invalidated,
+  "That wasn't me", admin, CLI, a completed request, re-enrolment of the same install). A session
+  from before this amendment whose confirming device is not known ends when **any** key device of
+  the account that had been active (`activated_at` set) is revoked; a device that was only ever
+  pending confirmed nothing. A TOTP sign-in has no confirming device, also when a phone had claimed the
+  attempt.
+- C27 "Sessions and assurance": a session that signed in with a password or TOTP generation ends
+  (`factor_ended`) when that generation ends (replaced, removed or marked compromised by its owner,
+  an admin, the CLI, a completed or cancelled request, "I didn't start this" or "That wasn't me").
+  The acting session survives: own-account changes come from a full session, which used no password
+  or TOTP; owner-rule part 2 keeps the acting session only when it proved a recovery code (with a
+  TOTP code it ends like every other session that used an ended generation).
+- At the upgrade, a live session whose recorded confirming key device is no longer active, whose
+  confirming key device is unknown while a once-active key device of the account was revoked no
+  earlier than one minute before the session was created, or whose recorded password or TOTP
+  generation is older than the account's current one, ends (`authenticator_revoked` /
+  `factor_ended`). Every other session stays.
+- An ended session answers as before: WebSocket `error SESSION_REVOKED` and close 1008, 401
+  `INVALID_TOKEN` on `/auth/refresh` and on every bearer request. No response shape changes.
+- C26 `DELETE /api/approval-devices/{id}` (and every other key-device removal): the sessions above
+  end in the same transaction.
+- C28 `details` gain `ended_sessions` (int, the sessions this event's change ended): on
+  `authenticator_removed` for a key device (its own sessions and those it confirmed) and for TOTP,
+  `key_invalidated`, `authenticator_added {type: totp}`, `password_set`, `password_changed`,
+  `password_removed`, `password_compromised`, `totp_compromised`. Clients ignore unknown fields.
+
+**C26/C28 amendment (2026-11-22, a removal names what was added through it; additive fields, no
+new code):**
+- C26 `KeyDevice` and C29 passkeys: every key device and passkey created from now on records which
+  of the account's own strong authenticators let it in (an `own` enrolment's issuing key device, or
+  the passkey whose step-up let a PC session issue it; the producer of the `passkey.add` grant for a
+  passkey added in a full session); every other way in records none. Older rows are back-filled
+  from two sources: enrolment rows that still exist, and a key device's own row that shows a set-up
+  other than `own` (it records none); everything else stays not known. Not on the wire.
+- C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
+  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at,
+  through?}]` (still-active authenticators added through the removed one, transitively; the keys a
+  key device replaced (`replaces_id`, recorded by the server at the replacing set-up, never the
+  client-sent install id) count as the removed one; `through: {type, id, label}` = the entry's
+  direct parent when that is not the removed one itself), `replaced_keys: [{id, label, created_at,
+  revoked_at}]` (those earlier keys), `removed_was_added_through: {type, id, label, created_at,
+  active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
+  created_at}]` (still-active authenticators of unknown origin created at or after it),
+  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id,
+  label}}`
+  (the factor in force was set with the step-up of the removed one or of one added through it),
+  `recovery_contact_set_through: {user_id, username, by}` (likewise) and
+  `maybe_identities_linked_through: [{id, provider, by}]` (the still-linked identity of a provider
+  linked within twice the OIDC flow lifetime after an `identity.link` step-up for that provider by
+  one of them; every such step-up counts). The copies of the event in the recovery contact's and the
+  admins' notices carry none of these fields; the (elevated) admin log of another member carries
+  them except `maybe_identities_linked_through`. Nothing named is revoked. No event type, response shape or push
+  payload changes; clients ignore unknown fields.
