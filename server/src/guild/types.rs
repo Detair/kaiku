@@ -160,7 +160,8 @@ pub struct GuildEmoji {
     pub name: String,
     pub image_url: String,
     pub animated: bool,
-    pub uploaded_by: Uuid,
+    /// `None` once the uploader was deleted; the emoji then belongs to nobody.
+    pub uploaded_by: Option<Uuid>,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 

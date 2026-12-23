@@ -33,8 +33,10 @@ pub struct Page {
     pub position: i32,
     pub requires_acceptance: bool,
     pub category_id: Option<Uuid>,
-    pub created_by: Uuid,
-    pub updated_by: Uuid,
+    /// `None` once the author was deleted.
+    pub created_by: Option<Uuid>,
+    /// `None` once the last editor was deleted.
+    pub updated_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub deleted_at: Option<DateTime<Utc>>,
@@ -112,7 +114,8 @@ pub struct PageAuditEntry {
     pub id: Uuid,
     pub page_id: Uuid,
     pub action: String,
-    pub actor_id: Uuid,
+    /// `None` once the person was deleted.
+    pub actor_id: Option<Uuid>,
     pub previous_content_hash: Option<String>,
     pub ip_address: Option<String>,
     pub user_agent: Option<String>,

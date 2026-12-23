@@ -284,3 +284,216 @@ async fn cancel_during_the_deletion_reports_no_pending_deletion(pool: PgPool) {
 // ============================================================================
 // After the deletion
 // ============================================================================
+
+/// Every foreign key to `users` states what happens when the person is
+/// deleted (CASCADE, SET NULL or RESTRICT). The default NO ACTION makes a
+/// deletion fail as soon as a row exists.
+#[sqlx::test]
+async fn foreign_keys_to_users_state_their_delete_rule(pool: PgPool) {
+    let undecided: Vec<(String, String)> = sqlx::query_as(
+        "SELECT conrelid::regclass::text, conname::text FROM pg_constraint
+          WHERE contype = 'f' AND confrelid = 'users'::regclass AND confdeltype = 'a'
+          ORDER BY 1, 2",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(undecided.is_empty(), "without ON DELETE: {undecided:?}");
+}
+
+/// A server's owner, and a deleted moderator who left an entry in every
+/// list that names its author.
+struct Traces {
+    guild: Uuid,
+    channel: Uuid,
+    owner_token: String,
+    emoji: Uuid,
+    guild_page: Uuid,
+    platform_page: Uuid,
+}
+
+async fn person_with_traces_deleted(pool: &PgPool, app: &TestApp, admin_token: &str) -> Traces {
+    let (owner, _) = create_test_user(pool).await;
+    let perms = GuildPermissions::VIEW_CHANNEL | GuildPermissions::SEND_MESSAGES;
+    let guild = create_guild_with_default_role(pool, owner, perms).await;
+    let channel = create_channel(pool, guild, "general").await;
+    let (person, _) = create_test_user(pool).await;
+    add_guild_member(pool, guild, person).await;
+
+    let emoji = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO guild_emojis (id, guild_id, name, image_url, uploaded_by)
+         VALUES ($1, $2, 'wave', '/api/files/emojis/wave.png', $3)",
+    )
+    .bind(emoji)
+    .bind(guild)
+    .bind(person)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO guild_filter_patterns (guild_id, pattern, created_by)
+         VALUES ($1, 'forbiddenword', $2)",
+    )
+    .bind(guild)
+    .bind(person)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO moderation_actions
+             (guild_id, user_id, channel_id, action, matched_pattern, original_content)
+         VALUES ($1, $2, $3, 'block', 'x', 'x')",
+    )
+    .bind(guild)
+    .bind(person)
+    .bind(channel)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO system_audit_log (actor_id, action) VALUES ($1, 'admin.test')")
+        .bind(person)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut pages = Vec::new();
+    for (guild_id, slug) in [(Some(guild), "rules"), (None, "terms")] {
+        let page = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO pages (id, guild_id, title, slug, content, content_hash,
+                                created_by, updated_by)
+             VALUES ($1, $2, 'Page', $3, 'Text', 'hash', $4, $4)",
+        )
+        .bind(page)
+        .bind(guild_id)
+        .bind(slug)
+        .bind(person)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO page_revisions
+                 (page_id, revision_number, content, content_hash, title, created_by)
+             VALUES ($1, 1, 'Text', 'hash', 'Page', $2)",
+        )
+        .bind(page)
+        .bind(person)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO page_audit_log (page_id, action, actor_id) VALUES ($1, 'create', $2)",
+        )
+        .bind(page)
+        .bind(person)
+        .execute(pool)
+        .await
+        .unwrap();
+        pages.push(page);
+    }
+
+    let uri = format!("/api/admin/users/{person}");
+    let (status, body) = call(app, Method::DELETE, &uri, admin_token, None).await;
+    assert_eq!(status, 200, "the person is deleted: {body}");
+    Traces {
+        guild,
+        channel,
+        owner_token: generate_access_token(&app.config, owner),
+        emoji,
+        guild_page: pages[0],
+        platform_page: pages[1],
+    }
+}
+
+#[sqlx::test]
+async fn lists_load_after_their_author_was_deleted(pool: PgPool) {
+    let (app, _, admin) = app_with_admin(&pool).await;
+    let t = person_with_traces_deleted(&pool, &app, &admin).await;
+    let (guild, owner) = (t.guild, &t.owner_token);
+
+    // (who asks, route, pointer to the author field of the entry)
+    let guild_api = format!("/api/guilds/{guild}");
+    let cases = [
+        (
+            &admin,
+            "/api/admin/audit-log?action=admin.test".to_string(),
+            "/items/0/actor_id",
+        ),
+        (owner, format!("{guild_api}/emojis"), "/0/uploaded_by"),
+        (
+            owner,
+            format!("{guild_api}/filters/patterns"),
+            "/0/created_by",
+        ),
+        (
+            owner,
+            format!("{guild_api}/filters/log"),
+            "/items/0/user_id",
+        ),
+        (
+            owner,
+            format!("{guild_api}/pages/by-slug/rules"),
+            "/created_by",
+        ),
+        (
+            owner,
+            format!("{guild_api}/pages/{}/revisions", t.guild_page),
+            "/0/created_by",
+        ),
+        (owner, "/api/pages/by-slug/terms".to_string(), "/updated_by"),
+        (
+            &admin,
+            format!("/api/pages/{}/revisions/1", t.platform_page),
+            "/created_by",
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (token, uri, author) in &cases {
+        let (status, body) = call(&app, Method::GET, uri, token, None).await;
+        // The entry is there, without its author.
+        if status != 200 || body.pointer(author) != Some(&Value::Null) {
+            failed.push(format!("GET {uri}: {status} {body}"));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    for (token, uri) in [
+        (owner, format!("{guild_api}/pages")),
+        (&admin, "/api/pages".to_string()),
+    ] {
+        let (status, body) = call(&app, Method::GET, &uri, token, None).await;
+        assert_eq!(status, 200, "GET {uri}: {body}");
+        assert_eq!(body.as_array().map(Vec::len), Some(1), "GET {uri}: {body}");
+    }
+}
+
+#[sqlx::test]
+async fn word_filter_works_after_its_author_was_deleted(pool: PgPool) {
+    let (app, _, admin) = app_with_admin(&pool).await;
+    let t = person_with_traces_deleted(&pool, &app, &admin).await;
+    let uri = format!("/api/messages/channel/{}", t.channel);
+    let body = json!({"content": "a forbiddenword here"});
+    let (status, body) = call(&app, Method::POST, &uri, &t.owner_token, Some(body)).await;
+    assert_eq!(status, 403, "{body}");
+}
+
+/// An emoji whose uploader is gone belongs to nobody: members need
+/// `MANAGE_GUILD` to change it.
+#[sqlx::test]
+async fn emoji_without_uploader_needs_manage_guild(pool: PgPool) {
+    let (app, _, admin) = app_with_admin(&pool).await;
+    let t = person_with_traces_deleted(&pool, &app, &admin).await;
+    let (member, _) = create_test_user(&pool).await;
+    add_guild_member(&pool, t.guild, member).await;
+    let member = generate_access_token(&app.config, member);
+    let uri = format!("/api/guilds/{}/emojis/{}", t.guild, t.emoji);
+
+    let rename = || Some(json!({"name": "renamed"}));
+    let (status, body) = call(&app, Method::PATCH, &uri, &member, rename()).await;
+    assert_eq!(status, 403, "{body}");
+    let (status, body) = call(&app, Method::DELETE, &uri, &member, None).await;
+    assert_eq!(status, 403, "{body}");
+    let (status, body) = call(&app, Method::PATCH, &uri, &t.owner_token, rename()).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = call(&app, Method::DELETE, &uri, &t.owner_token, None).await;
+    assert_eq!(status, 204, "{body}");
+}

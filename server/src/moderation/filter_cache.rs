@@ -56,7 +56,10 @@ impl FilterCache {
     }
 
     /// Get the filter engine for a guild, building it if not cached.
-    #[tracing::instrument(skip(self, pool))]
+    ///
+    /// A failure is logged here as an error (`err`), because the callers let
+    /// the message through without a filter.
+    #[tracing::instrument(skip(self, pool), err)]
     pub async fn get_or_build(
         &self,
         pool: &PgPool,

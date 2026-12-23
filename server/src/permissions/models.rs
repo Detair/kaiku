@@ -72,7 +72,8 @@ pub struct ChannelOverride {
 #[derive(Debug, Clone, FromRow, Serialize)]
 pub struct AuditLogEntry {
     pub id: Uuid,
-    pub actor_id: Uuid,
+    /// `None` once the person was deleted.
+    pub actor_id: Option<Uuid>,
     pub action: String,
     pub target_type: Option<String>,
     pub target_id: Option<Uuid>,
