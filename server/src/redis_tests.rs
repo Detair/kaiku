@@ -12,7 +12,8 @@ mod redis_tests {
 
     /// Helper to create a test Redis client
     async fn create_test_redis() -> Client {
-        let config = fred::types::config::Config::from_url("redis://localhost:6379").unwrap();
+        let url = crate::config::Config::default_for_test().redis_url;
+        let config = fred::types::config::Config::from_url(&url).unwrap();
         let client = Client::new(config, None, None, None);
         client.connect();
         client
