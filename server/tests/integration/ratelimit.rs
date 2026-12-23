@@ -1,6 +1,7 @@
 //! Integration tests for the rate limiting system.
 //!
-//! These tests require a running Redis instance at `redis://localhost:6379`.
+//! These tests require a running Redis instance at `REDIS_URL`
+//! (default `redis://localhost:6379`).
 //! Run with: `cargo test ratelimit --ignored -- --nocapture`
 
 use std::collections::HashSet;

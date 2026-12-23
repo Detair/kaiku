@@ -151,6 +151,54 @@ def check_no_advisory_gates(ci: dict, errors: list[str]) -> None:
             errors.append(f"{job_name}: Windows job must not set continue-on-error")
 
 
+# `cargo deny check` without a list of checks includes the advisories.
+ADVISORY_RUN_RES = {
+    "cargo deny": re.compile(
+        r"\bcargo\s+deny\b[^\n]*\bcheck\b(?!(?:\s+(?:licenses|bans|sources))+\s*$)", re.MULTILINE
+    ),
+    "cargo audit": re.compile(r"\bcargo\s+audit\b"),
+    "bun audit": re.compile(r"\bbun\s+audit\b"),
+    "osv-scanner": re.compile(r"\bosv-scanner\b"),
+}
+ADVISORY_ACTION_RE = re.compile(r"cargo-deny-action|audit-check|osv-scanner", re.IGNORECASE)
+
+
+def _commands(step: dict) -> str:
+    """The step's shell script without comment lines."""
+    lines = str(step.get("run") or "").splitlines()
+    return "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+
+
+def check_advisories_stand_alone(ci: dict, errors: list[str]) -> None:
+    """A newly published advisory must not skip or stop builds and tests.
+
+    Advisory checks live in the `advisories` job only, no job needs it, and
+    the job itself reports failures.
+    """
+    jobs = {name: job for name, job in (ci.get("jobs") or {}).items() if isinstance(job, dict)}
+    advisories = jobs.get("advisories") or {}
+    steps = _job_steps(advisories)
+    scripts = [_commands(step) for step in steps]
+    if not any(ADVISORY_RUN_RES["cargo deny"].search(script) for script in scripts):
+        errors.append("ci.yml: job 'advisories' must run `cargo deny check advisories`")
+    if not any(re.search(r"\bbun\s+audit\b.*--prod\b", script) for script in scripts):
+        errors.append("ci.yml: job 'advisories' must run `bun audit --prod`")
+    for part in [advisories, *steps]:
+        if _truthy(part.get("continue-on-error")):
+            errors.append("ci.yml: job 'advisories' must not set continue-on-error")
+    for name, job in jobs.items():
+        if name == "advisories":
+            continue
+        if "advisories" in _needs(job):
+            errors.append(f"ci.yml: job '{name}' must not depend on 'advisories'")
+        for step in _job_steps(job):
+            found = [label for label, regex in ADVISORY_RUN_RES.items() if regex.search(_commands(step))]
+            if ADVISORY_ACTION_RE.search(str(step.get("uses") or "")):
+                found.append(str(step["uses"]))
+            for label in found:
+                errors.append(f"ci.yml: job '{name}' checks advisories ({label}); move it to 'advisories'")
+
+
 def check_windows_libvpx_guardrails(action_text: str, errors: list[str]) -> None:
     for token in WINDOWS_LIBVPX_TOKENS:
         require_token(action_text, token, "action.yml", errors)
@@ -640,6 +688,7 @@ def main() -> int:
             errors.append(f"ci.yml: invalid YAML: {exc}")
         else:
             check_server_image(ci, "ci.yml", errors)
+            check_advisories_stand_alone(ci, errors)
         check_ci_never_tags_latest(ci_text, errors)
     config_text = read_text(CONFIG_RS, errors)
     env_doc_text = read_text(ENV_DOC, errors)

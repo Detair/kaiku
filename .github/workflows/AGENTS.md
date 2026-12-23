@@ -47,7 +47,7 @@ dependencies for `ci.yml`, `tauri-build.yml` and `release.yml`.
 
 ### CI Pipeline (`ci.yml`)
 
-Jobs: `rust-lint`, `docs-governance`, `rust-test`, `licenses`, `secrets`,
+Jobs: `rust-lint`, `docs-governance`, `rust-test`, `licenses`, `advisories`, `secrets`,
 `observability-contract`, `frontend`, `docker`, `tauri`, `android`.
 
 ### Release Pipeline (`release.yml`)
@@ -78,8 +78,13 @@ secrets, Environments, tags on `main` or published releases as an agent.
 
 ### Security Pipeline (`security.yml`)
 
-Jobs: `rust-audit`, `dependencies`, `bun-audit`, `secrets-scan`, `codeql`,
-`osv-scan`.
+Jobs: `dependencies` (cargo-deny: Rust advisories, licenses, bans),
+`bun-audit`, `secrets-scan`, `codeql`, `osv-scan` (both lock files, incl.
+GitHub-only advisories).
+
+Accepted Rust advisories go into `deny.toml` (full reason) and
+`.osv-scanner.toml` (short), npm ones into `.osv-scanner.toml`. On pull requests the job `advisories` in `ci.yml` checks
+both ecosystems; no other job may depend on it.
 
 ### Adding New Workflows
 

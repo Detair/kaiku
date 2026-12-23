@@ -94,11 +94,11 @@ impl LossTracker {
         }
     }
 
-    pub fn packets_received(&self) -> u64 {
+    pub const fn packets_received(&self) -> u64 {
         self.received
     }
 
-    pub fn packets_lost(&self) -> u64 {
+    pub const fn packets_lost(&self) -> u64 {
         self.expected.saturating_sub(self.received)
     }
 }
