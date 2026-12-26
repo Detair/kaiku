@@ -701,14 +701,10 @@ pub async fn get_dm_icon(
         return Err(ChatError::Forbidden);
     }
 
-    // Get S3 key from DB
-    let s3_key = channel
-        .icon_url
+    let icon_url = super::files::maybe_file_url(channel.icon_url)
         .ok_or(ChatError::Validation("No icon set".to_string()))?;
 
-    Ok(axum::response::Redirect::temporary(
-        &super::files::file_url(&s3_key),
-    ))
+    Ok(axum::response::Redirect::temporary(&icon_url))
 }
 
 // ============================================================================

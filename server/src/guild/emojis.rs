@@ -38,6 +38,8 @@ pub enum EmojiError {
     InvalidFileType,
     #[error("No file provided")]
     NoFile,
+    #[error("File storage not configured")]
+    StorageNotConfigured,
     #[error("Storage error: {0}")]
     Storage(String),
     #[error("Validation error: {0}")]
@@ -88,6 +90,11 @@ impl IntoResponse for EmojiError {
                     "Invalid file type",
                 ),
                 Self::NoFile => (StatusCode::BAD_REQUEST, "NO_FILE", "No file provided"),
+                Self::StorageNotConfigured => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "STORAGE_NOT_CONFIGURED",
+                    "File storage not configured",
+                ),
                 Self::Storage(msg) => {
                     tracing::error!(error = %msg, "Emoji storage error");
                     (
@@ -264,10 +271,7 @@ pub async fn create_emoji(
         )));
     }
 
-    let s3 = state
-        .s3
-        .as_ref()
-        .ok_or(EmojiError::Storage("S3 not configured".into()))?;
+    let s3 = state.s3.as_ref().ok_or(EmojiError::StorageNotConfigured)?;
 
     let mut name: Option<String> = None;
     let mut file_data: Option<Vec<u8>> = None;
@@ -441,10 +445,7 @@ pub async fn get_emoji_image(
     Path((guild_id, emoji_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, EmojiError> {
     let emoji = queries::fetch_guild_emoji(&state.db, guild_id, emoji_id).await?;
-    let s3 = state
-        .s3
-        .as_ref()
-        .ok_or_else(|| EmojiError::Storage("File storage not configured".to_string()))?;
+    let s3 = state.s3.as_ref().ok_or(EmojiError::StorageNotConfigured)?;
 
     // The row does not say which format was uploaded, only whether it is a
     // GIF (`animated`).

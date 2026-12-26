@@ -363,6 +363,7 @@ async fn guild_codes_are_upper_snake() {
             EmojiError::FileTooLarge { max_size: 1 },
             EmojiError::InvalidFileType,
             EmojiError::NoFile,
+            EmojiError::StorageNotConfigured,
             EmojiError::Storage(s()),
             EmojiError::Validation(s()),
             EmojiError::LimitExceeded(s()),
