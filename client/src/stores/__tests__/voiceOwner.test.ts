@@ -192,6 +192,25 @@ describe("voice owner", () => {
     expect(left).toBe(true);
   });
 
+  it("a refused join that arrives before this wish has joined belongs to an earlier one", async () => {
+    const ready = deferred();
+    const refused = vi.fn();
+    const call = owner.wish("dm-call", "D", { ready: ready.promise, refused });
+    const joining = owner.request(call);
+    await settle();
+    expect(log).toEqual([]);
+
+    owner.joinRefused("D", "CHANNEL_FULL"); // the call before this one, late
+    ready.resolve();
+    expect(await joining).toEqual({ type: "established" });
+    expect(log).toEqual(["join:D"]);
+    expect(refused).not.toHaveBeenCalled();
+
+    owner.joinRefused("D", "CHANNEL_FULL"); // its own
+    expect(refused).toHaveBeenCalledWith("CHANNEL_FULL");
+    expect(log).toEqual(["join:D", "leave:D"]);
+  });
+
   it("the server's refusal of a call (ready rejects) fails the wish without a join", async () => {
     const failed = vi.fn();
     const call = owner.wish("dm-call", "D", { ready: Promise.reject(new Error("refused")), failed });

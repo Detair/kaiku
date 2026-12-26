@@ -447,7 +447,8 @@ export class VoiceOwner {
   joinRefused(channelId: string, code: string): void {
     const held = this.held;
     if (!isJoinRefusal(code) || !held || held.wish !== this.intent) return;
-    if (held.wish.id !== channelId) return;
+    // Without a session no join of this wish is open: a late answer to an earlier one.
+    if (held.wish.id !== channelId || !held.session) return;
     console.warn(`[VoiceOwner] ${this.label(held)}: the join was refused (${code})`);
     this.intent = null;
     this.releaseNow(held);

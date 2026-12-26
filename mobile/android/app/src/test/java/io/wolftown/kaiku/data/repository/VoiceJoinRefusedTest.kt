@@ -86,6 +86,22 @@ class VoiceJoinRefusedTest {
     }
 
     @Test
+    fun `the errors for the requests sent right after a refused join show nothing more`() = rigTest { rig ->
+        rig.server.silent = true
+        rig.socket.ready()
+        rig.repository.startJoin("ch-1")
+        runCurrent()
+
+        // Both answers arrive together: no seat, so the offer behind the join fails as well.
+        rig.events.tryEmit(ServerEvent.VoiceError("CHANNEL_FULL", "from the server", channelId = "ch-1"))
+        rig.events.tryEmit(ServerEvent.VoiceError("PARTICIPANT_NOT_FOUND", "from the server"))
+        runCurrent()
+
+        assertRefused(rig, "ch-1", VoiceJoinRefusal.ChannelFull)
+        assertOverForGood(rig, listOf("join:ch-1", "leave:ch-1")) // also: no error text
+    }
+
+    @Test
     fun `the channel can be joined again after a refusal`() = rigTest { rig ->
         rig.server.refusal = "CHANNEL_FULL"
         rig.socket.ready()

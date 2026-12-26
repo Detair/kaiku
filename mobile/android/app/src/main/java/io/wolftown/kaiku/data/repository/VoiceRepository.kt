@@ -1811,6 +1811,8 @@ class VoiceRepository @Inject constructor(
                 // With a channel it answers the `voice_join` for it.
                 val refusal = if (event.channelId != null) VoiceJoinRefusal.fromCode(event.code) else null
                 when {
+                    // Ended already: the requests sent right after a refused join fail too.
+                    !isLive(session) -> Unit
                     // The late answer to the join of a session before this one.
                     event.channelId != null && event.channelId != channelId -> Unit
                     refusal != null -> onJoinRefused(session, refusal)
