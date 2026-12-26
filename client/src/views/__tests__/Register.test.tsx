@@ -245,6 +245,12 @@ describe("Register: the server asks for the setup code", () => {
     await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(1));
     expect(mocks.register.mock.calls[0][5]).toBeUndefined();
     const code = await screen.findByTestId("register-setup-code");
+    const needed = /first account of this server needs the server setup code/;
+    expect(await screen.findByText(needed)).toBeTruthy();
+    // An empty field is asked for here, not sent.
+    fireEvent.click(screen.getByTestId("register-submit"));
+    expect(await screen.findByText(needed)).toBeTruthy();
+    expect(mocks.register).toHaveBeenCalledTimes(1);
     fireEvent.input(code, { target: { value: "ABCD-EFGH-JKLM-NPQR-STUV" } });
     fireEvent.click(screen.getByTestId("register-submit"));
     await waitFor(() => expect(mocks.register).toHaveBeenCalledTimes(2));

@@ -221,6 +221,7 @@ export const auth = {
   "auth.register.reload": "Reload",
   "auth.register.setupCode": "Server setup code",
   "auth.register.setupCodeHint": "Find it in the server log or run kaiku-admin setup-code on the server.",
+  "auth.register.setupCodeNeeded": "The first account of this server needs the server setup code. Enter it and try again.",
   "auth.register.setupCodeWrong": "This code is wrong or has expired.",
   "auth.invite.joining": "Joining server...",
   "auth.invite.wait": "Please wait",

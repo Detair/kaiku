@@ -50,7 +50,10 @@ git fetch --tags && git checkout v<new-version>
 #    and set KAIKU_VERSION=<new-version> in infra/compose/.env (no leading "v").
 #    Nothing changes for your users yet.
 
-# 2. Preflight: fix every ✗ before continuing. The compose stack does not
+# 2. Preflight: fix every ✗ and read every warning before continuing. With your
+#    own Valkey, or a restricted Valkey user, also test by hand that the server
+#    may load its scripts, or it will not start ("The server no longer starts
+#    without its rate limiter" in docs/admin-guide/self-hosting.md). The compose stack does not
 #    publish the server's port, so point the health check at your domain:
 HEALTH_URL=https://<your-domain>/health infra/scripts/upgrade-preflight.sh
 

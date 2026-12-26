@@ -63,6 +63,13 @@ export function passkeyErrorKey(code: string): MessageKey {
   return PASSKEY_ERRORS[code] ?? "passkeys.error.failed";
 }
 
+/** `AUTHENTICATOR_TOO_NEW`, with the time from which the change is allowed. */
+export function tooNewText(allowedAt: unknown): string {
+  return typeof allowedAt === "string" && !Number.isNaN(Date.parse(allowedAt))
+    ? t("security.error.tooNew", { time: formatTimestamp(allowedAt) })
+    : t("security.error.tooNewNoTime");
+}
+
 /**
  * The sentence for a passkey failure, `PASSKEY_PENDING` with its ready time
  * (never "unknown", B.1). Silent codes (`ABORTED`, `PASSKEY_CANCELLED`) give "".

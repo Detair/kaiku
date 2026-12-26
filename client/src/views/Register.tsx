@@ -116,6 +116,12 @@ const Register: Component = () => {
       return;
     }
 
+    const code = needsSetupCode() ? setupCode().trim() : undefined;
+    if (code === "") {
+      setLocalError(t("auth.register.setupCodeNeeded"));
+      return;
+    }
+
     // Nothing goes out before the server is known, or without one.
     const server = serverUrl();
     if (!server) {
@@ -134,7 +140,7 @@ const Register: Component = () => {
         password(),
         email() || undefined,
         displayName() || undefined,
-        needsSetupCode() ? setupCode().trim() : undefined,
+        code,
       );
       // The ticket waits in Rust or memory (30 min); a later sign-up replaces it.
       if (stale()) return;
@@ -144,7 +150,14 @@ const Register: Component = () => {
     } catch (err) {
       if (stale()) return;
       const cause = err instanceof Error && err.cause !== undefined ? err.cause : err;
-      if (cause instanceof HttpError && cause.code === "SETUP_CODE_REQUIRED") setCodeAsked(true);
+      if (cause instanceof HttpError && cause.code === "SETUP_CODE_REQUIRED") {
+        setCodeAsked(true);
+        // Nothing was entered yet, so "this code is wrong" would mislead.
+        if (code === undefined) {
+          setLocalError(t("auth.register.setupCodeNeeded"));
+          return;
+        }
+      }
       if (!authState.error) {
         setLocalError(
           errorText(
@@ -392,12 +405,15 @@ const Register: Component = () => {
                   autocapitalize="characters"
                   spellcheck={false}
                   data-testid="register-setup-code"
+                  aria-describedby="register-setup-code-hint"
                   value={setupCode()}
                   onInput={(e) => setSetupCode(e.currentTarget.value)}
                   disabled={authState.isLoading}
                   required
                 />
-                <p class="text-xs text-text-muted mt-1">{t("auth.register.setupCodeHint")}</p>
+                <p id="register-setup-code-hint" class="text-xs text-text-muted mt-1">
+                  {t("auth.register.setupCodeHint")}
+                </p>
               </div>
             </Show>
 

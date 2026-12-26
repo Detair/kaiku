@@ -221,6 +221,7 @@ fun passkeyErrorRes(e: Throwable): Int = when (e) {
         "PASSKEY_LIMIT" -> R.string.passkeys_error_limit
         "PASSKEY_ALREADY_REGISTERED" -> R.string.passkeys_error_already_registered
         "LAST_STRONG_AUTHENTICATOR" -> R.string.passkeys_error_last_strong
+        "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
         "PASSKEYS_UNAVAILABLE" -> R.string.passkeys_error_unavailable
         "STEP_UP_REQUIRED" -> R.string.passkeys_error_step_up_required
         "FULL_SESSION_REQUIRED" -> R.string.passkeys_error_full_session_required

@@ -511,6 +511,7 @@
     <string name="security_factor_disabled">switched off</string>
     <string name="security_factors_elsewhere">Change these on the web or the desktop app with a passkey.</string>
     <string name="security_last_strong">This is your only phone or passkey. Add another one first.</string>
+    <string name="security_authenticator_too_new">This phone or passkey was added too recently to change your older sign-in methods. Use an older one, or try again later.</string>
     <string name="security_sign_out_others_title">Sign out everywhere else?</string>
     <string name="security_sign_out_others_body">You changed how you sign in. Sign out all other sessions now?</string>
 

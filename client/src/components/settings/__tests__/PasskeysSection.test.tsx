@@ -28,6 +28,7 @@ vi.mock("@/lib/tauri/common", async () => ({
 }));
 
 import PasskeysSection from "../PasskeysSection";
+import { HttpError } from "@/lib/tauri/common";
 import { PasskeyError } from "@/lib/tauri/passkeys";
 import { StepUpCancelled } from "@/lib/stepUp";
 
@@ -137,12 +138,23 @@ describe("PasskeysSection", () => {
 
   it("last passkey removal shows the add-another-first message", async () => {
     list(ACTIVE);
-    api.deletePasskey.mockRejectedValue(new PasskeyError("LAST_STRONG_AUTHENTICATOR"));
+    api.deletePasskey.mockRejectedValue(new HttpError(409, "x", "LAST_STRONG_AUTHENTICATOR"));
     render(() => <PasskeysSection />);
     fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
     fireEvent.click(screen.getByRole("button", { name: "Remove passkey" }));
-    expect(await screen.findByText("This is your only passkey. Add another one first.")).toBeTruthy();
+    expect(await screen.findByText("This is your only phone or passkey. Add another one first.")).toBeTruthy();
     expect(signalRemoved).not.toHaveBeenCalled();
+  });
+
+  it("a passkey that is too new to remove an older one says why", async () => {
+    list(ACTIVE);
+    api.deletePasskey.mockRejectedValue(
+      new HttpError(403, "x", "AUTHENTICATOR_TOO_NEW", { allowed_at: "2026-12-27T09:30:00Z" }),
+    );
+    render(() => <PasskeysSection />);
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove passkey" }));
+    expect(await screen.findByText(/added too recently to change your older sign-in methods/)).toBeTruthy();
   });
 
   it("rename validates length", async () => {
