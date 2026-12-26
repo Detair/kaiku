@@ -107,7 +107,16 @@ async fn delete_device_needs_full_and_grant(pool: PgPool) {
     assert_eq!(removed[0].0, "high");
     assert_eq!(removed[0].1["type"], "key_device");
     assert_eq!(removed[0].1["by"], "self");
-    assert_eq!(events(&pool, user, "step_up_action").await.len(), 1);
+    // "That wasn't me" on this event ends the session it names.
+    let action: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT session_id, authenticator_id FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(action, (dev.session_id, Some(dev.row_id)));
 
     // The removed phone got its last notice, then its subscription went.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

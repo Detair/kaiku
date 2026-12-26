@@ -215,6 +215,15 @@ async fn remove_needs_step_up_for_that_passkey(pool: PgPool) {
             .any(|(t, d)| t == "step_up_action" && d["action"] == "passkey.remove"),
         "{ev:?}"
     );
+    let named: bool = sqlx::query_scalar(
+        "SELECT session_id IS NOT NULL AND authenticator_id IS NOT NULL FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'",
+    )
+    .bind(user)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(named, "the event names the session and what confirmed it");
 }
 
 #[sqlx::test]

@@ -75,7 +75,8 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    `PUBLIC_URL` instead, or choose **Use the Kaiku app on your phone** to make your phone the key.
 4. Sign in. The set-up wizard asks for the server name and the registration policy; **Closed** is
    the default and recommended: you add family members yourself
-   ([creating accounts](ops/creating-accounts.md)).
+   ([creating accounts](ops/creating-accounts.md)). To open registration here, sign in with a
+   passkey; a PC sign-in confirmed with a phone is limited to chat and can only choose **Closed**.
 
 The code is valid for 24 hours and works once. Every start of the server replaces it, the server
 makes a new one whenever it has no account and no valid code, and

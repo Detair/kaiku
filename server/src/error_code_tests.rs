@@ -564,6 +564,7 @@ async fn platform_codes_are_upper_snake() {
         [
             SetupError::SetupAlreadyComplete,
             SetupError::Unauthorized,
+            SetupError::FullSessionRequired,
             SetupError::Validation(s()),
             SetupError::Database(db()),
         ],

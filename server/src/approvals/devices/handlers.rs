@@ -11,10 +11,10 @@ use super::{
 use crate::api::AppState;
 use crate::approvals::error::ApprovalError;
 use crate::auth::ctx::AuthCtx;
-use crate::auth::step_up::{consume_tx, StepUpAction, StepUpTarget};
+use crate::auth::step_up::{consume_tx, record_action_tx, StepUpAction, StepUpTarget};
 use crate::auth::strong::AuthenticatorRef;
 use crate::auth::AuthUser;
-use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
+use crate::security_events::Actor;
 
 /// `GET /api/approval-devices` answer.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -113,17 +113,12 @@ pub async fn remove(
     let (mut revoked, mut events) =
         revoke_tx(&mut tx, &ctx, id, RevokeReason::Owner, Actor::User(auth.id)).await?;
     events.push(
-        record(
+        record_action_tx(
             &mut tx,
-            NewSecurityEvent::new(
-                auth.id,
-                EventType::StepUpAction,
-                Actor::User(auth.id),
-                serde_json::json!({
-                    "action": StepUpAction::KeyDeviceRemove.as_str(),
-                    "target_label": device.label,
-                }),
-            ),
+            &auth,
+            &grant,
+            StepUpAction::KeyDeviceRemove,
+            &device.label,
         )
         .await?,
     );

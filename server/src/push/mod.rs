@@ -817,7 +817,9 @@ pub async fn delete_device(
 }
 
 /// Delete every push subscription of one install of `user_id` (a revoked
-/// key device, after its last notice; C19 amendment 3 in C26).
+/// key device, after its last notice; C19 amendment 3 in C26). Nothing is
+/// deleted when the install was set up as a key device again in the meantime:
+/// the row is then the new device's.
 ///
 /// # Errors
 /// The delete failed.
@@ -826,14 +828,15 @@ pub async fn delete_device_subscriptions(
     user_id: Uuid,
     device_id: Uuid,
 ) -> Result<u64, sqlx::Error> {
-    Ok(
-        sqlx::query("DELETE FROM push_subscriptions WHERE device_id = $1 AND user_id = $2")
-            .bind(device_id)
-            .bind(user_id)
-            .execute(db)
-            .await?
-            .rows_affected(),
-    )
+    Ok(sqlx::query(concat!(
+        "DELETE FROM push_subscriptions p WHERE p.device_id = $1 AND p.user_id = $2 AND NOT ",
+        key_phone_row!()
+    ))
+    .bind(device_id)
+    .bind(user_id)
+    .execute(db)
+    .await?
+    .rows_affected())
 }
 
 /// Delete the push subscriptions owned by `sids`, which just ended (in the

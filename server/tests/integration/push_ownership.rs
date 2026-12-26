@@ -1392,3 +1392,32 @@ async fn chat_only_session_pruning_never_takes_a_key_phones_row(pool: PgPool) {
         );
     }
 }
+
+/// The clean-up after a phone's last notice leaves the registration alone
+/// when the same phone was set up again in the meantime.
+#[sqlx::test]
+async fn late_clean_up_spares_a_phone_set_up_again(pool: PgPool) {
+    let user = plain_user(&pool, "again").await;
+    let install = Uuid::new_v4();
+    key_device(&pool, user, install, "revoked").await;
+    insert_row(&pool, user, "https://push.example/again", install, None).await;
+    let again = key_device(&pool, user, install, "active").await;
+    let deleted = vc_server::push::delete_device_subscriptions(&pool, user, install)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 0);
+    assert!(row(&pool, user, install).await.is_some());
+
+    sqlx::query(
+        "UPDATE approval_devices SET state = 'revoked', revoked_at = NOW(), revoke_reason = 'owner'
+          WHERE id = $1",
+    )
+    .bind(again)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let deleted = vc_server::push::delete_device_subscriptions(&pool, user, install)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 1);
+}

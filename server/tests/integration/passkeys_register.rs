@@ -94,6 +94,15 @@ async fn add_with_step_up_grant(pool: PgPool) {
             .any(|(t, d)| t == "step_up_action" && d["action"] == "passkey.add"),
         "{ev:?}"
     );
+    let named: bool = sqlx::query_scalar(
+        "SELECT session_id IS NOT NULL AND authenticator_id IS NOT NULL FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'",
+    )
+    .bind(user)
+    .fetch_one(&app.pool)
+    .await
+    .unwrap();
+    assert!(named, "the event names the session and what confirmed it");
     // The grant was consumed.
     let (s, b) = register_with(&app, &token, TEST_ORIGIN, json!(null)).await;
     assert_eq!((s, b["error"].as_str()), (403, Some("STEP_UP_REQUIRED")));

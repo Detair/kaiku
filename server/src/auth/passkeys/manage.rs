@@ -166,17 +166,12 @@ pub async fn remove(
     removed.authenticator = Some(AuthenticatorRef::passkey(id));
     let mut events = vec![record(&mut tx, removed).await?];
     events.push(
-        record(
+        step_up::record_action_tx(
             &mut tx,
-            NewSecurityEvent::new(
-                auth.id,
-                EventType::StepUpAction,
-                Actor::User(auth.id),
-                serde_json::json!({
-                    "action": StepUpAction::PasskeyRemove.as_str(),
-                    "target_label": row.label,
-                }),
-            ),
+            &auth,
+            &grant,
+            StepUpAction::PasskeyRemove,
+            &row.label,
         )
         .await?,
     );
