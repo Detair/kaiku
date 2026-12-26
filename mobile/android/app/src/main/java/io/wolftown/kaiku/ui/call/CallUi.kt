@@ -6,6 +6,7 @@ import io.wolftown.kaiku.data.call.CallEndReason
 import io.wolftown.kaiku.data.call.CallRef
 import io.wolftown.kaiku.data.call.CallState
 import io.wolftown.kaiku.data.voice.AudioRoute
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusal
 import io.wolftown.kaiku.data.voice.VoiceLinkState
 import io.wolftown.kaiku.data.ws.VoiceRemovedReason
 
@@ -88,12 +89,16 @@ object CallUiMapper {
                         CallUi(CallPhase.Connected, titleOf(state.channelId), R.string.voice_call_in_call, duration, muted, speaker)
                 }
             }
-            is CallState.Ended -> CallUi(CallPhase.Ended, titleOf(state.channelId), endedText(state.reason, state.removed))
+            is CallState.Ended -> CallUi(CallPhase.Ended, titleOf(state.channelId), endedText(state.reason, state.removed, state.refused))
         }
     }
 
     @StringRes
-    fun endedText(reason: CallEndReason, removed: VoiceRemovedReason?): Int = when (reason) {
+    fun endedText(
+        reason: CallEndReason,
+        removed: VoiceRemovedReason?,
+        refused: VoiceJoinRefusal? = null,
+    ): Int = when (reason) {
         CallEndReason.Cancelled -> R.string.voice_call_ended_cancelled
         CallEndReason.Declined -> R.string.voice_call_ended_declined
         CallEndReason.NoAnswer -> R.string.voice_call_ended_no_answer
@@ -103,6 +108,7 @@ object CallUiMapper {
         CallEndReason.Failed -> R.string.voice_call_failed
         CallEndReason.Gone -> R.string.voice_call_gone
         CallEndReason.ConnectionLost -> R.string.voice_call_cut_off
+        CallEndReason.VoiceRefused -> (refused ?: VoiceJoinRefusal.CannotJoin).message
         CallEndReason.Removed ->
             if (removed == VoiceRemovedReason.SessionReplaced) R.string.voice_call_taken_elsewhere else R.string.voice_call_removed
     }

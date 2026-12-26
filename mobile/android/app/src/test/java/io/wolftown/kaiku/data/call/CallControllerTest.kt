@@ -508,6 +508,21 @@ class CallControllerTest {
     }
 
     @Test
+    fun `a refusal before the voice join was set up ends the call with its reason and leaves it`() = runTest {
+        val r = rig()
+        coEvery { r.voice.joinCall(any(), any<VoiceRepository.CallSession>()) } throws
+            io.wolftown.kaiku.data.voice.VoiceJoinRefusedException(io.wolftown.kaiku.data.voice.VoiceJoinRefusal.CannotJoin)
+        r.ring()
+        r.accept()
+        runCurrent()
+        assertEquals(
+            CallState.Ended(dm, CallEndReason.VoiceRefused, refused = io.wolftown.kaiku.data.voice.VoiceJoinRefusal.CannotJoin),
+            r.state,
+        )
+        assertEquals(listOf("join", "leave"), r.api.requests)
+    }
+
+    @Test
     fun `a conversation that is gone or left is a definite no call for the resync and the rejoin`() = runTest {
         val r = rig()
         r.ring()

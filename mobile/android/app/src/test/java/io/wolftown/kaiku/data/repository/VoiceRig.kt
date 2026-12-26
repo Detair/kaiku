@@ -305,9 +305,19 @@ internal class VoiceRig(
         var refusedJoins = 0
             private set
 
+        /** The code every `voice_join` is refused with from now on (null: they are accepted). */
+        var refusal: String? = null
+
+        /** `voice_join` frames are left unanswered: the test sends the answers itself. */
+        var silent = false
+
         fun receive(socket: Long, event: ClientEvent) {
             when (event) {
-                is ClientEvent.VoiceJoin -> if (peer == null) {
+                is ClientEvent.VoiceJoin -> if (silent) {
+                    // No seat and no answer yet.
+                } else if (refusal != null) {
+                    events.tryEmit(ServerEvent.VoiceError(code = refusal!!, message = "refused"))
+                } else if (peer == null) {
                     peer = socket
                 } else {
                     refusedJoins++

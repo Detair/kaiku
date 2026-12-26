@@ -92,6 +92,34 @@ describe("BrowserVoiceAdapter sessions (one handle per join)", () => {
     vi.restoreAllMocks();
   });
 
+  it("reports a voice_join that went out, also when its session ended meanwhile", async () => {
+    gum.mockImplementation(async () => fakeStream().stream);
+    const onJoinSent = vi.fn();
+    const adapter = new BrowserVoiceAdapter();
+    adapter.setEventHandlers({ onJoinSent });
+    const send = deferred<void>();
+    wsSend.mockReturnValueOnce(send.promise);
+    const join = adapter.join(A);
+    await vi.waitFor(() => expect(voiceJoins()).toHaveLength(1));
+    expect(onJoinSent).not.toHaveBeenCalled();
+
+    await adapter.leave(A);
+    send.resolve();
+    await join;
+    expect(onJoinSent.mock.calls).toEqual([[A]]);
+  });
+
+  it("reports nothing for a voice_join the socket did not take", async () => {
+    gum.mockImplementation(async () => fakeStream().stream);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const onJoinSent = vi.fn();
+    const adapter = new BrowserVoiceAdapter();
+    adapter.setEventHandlers({ onJoinSent });
+    wsSend.mockRejectedValueOnce(new Error("WebSocket not connected"));
+    expect((await adapter.join(A)).ok).toBe(false);
+    expect(onJoinSent).not.toHaveBeenCalled();
+  });
+
   it("leave during getUserMedia: the late grant is stopped, no PC, nothing sent", async () => {
     const mic = deferred<MediaStream>();
     gum.mockReturnValue(mic.promise);

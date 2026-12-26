@@ -244,6 +244,10 @@
     <string name="voice_removed_permission_lost">You can no longer use this voice channel.</string>
     <string name="voice_removed_channel_deleted">The voice channel was deleted.</string>
     <string name="voice_removed_session_replaced">You joined this voice channel from another device, so this one was disconnected.</string>
+    <string name="voice_refused_channel_full">This voice channel is full.</string>
+    <string name="voice_refused_no_permission">You don\'t have permission to join this voice channel.</string>
+    <string name="voice_refused_cannot_join">You can\'t join this call.</string>
+    <string name="voice_refused_channel_gone">This voice channel no longer exists.</string>
     <string name="notif_channel_dm_name">Direct messages</string>
     <string name="notif_channel_dm_description">New direct messages</string>
     <string name="notif_channel_mentions_name">Mentions</string>

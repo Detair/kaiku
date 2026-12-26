@@ -31,6 +31,7 @@ import io.wolftown.kaiku.data.call.CallEvent.StartOk
 import io.wolftown.kaiku.data.call.CallEvent.VoiceEnded
 import io.wolftown.kaiku.data.call.CallEvent.VoiceJoinFailed
 import io.wolftown.kaiku.data.call.CallEvent.VoiceJoined
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusal
 import io.wolftown.kaiku.data.ws.VoiceRemovedReason
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -404,6 +405,17 @@ class CallMachineTest {
     fun `a voice session given up ends the call as cut off`() {
         connectedAsCallee()
         assertEquals(CallState.Ended(dm, CallEndReason.ConnectionLost), send(VoiceEnded(voice, VoiceEnd.Lost)))
+        assertEquals(listOf(RestLeave(dm), ArmEndedTimer), effects)
+    }
+
+    @Test
+    fun `a refused voice join ends the call with its reason and leaves it on the server`() {
+        connectedAsCallee()
+        assertEquals(
+            CallState.Ended(dm, CallEndReason.VoiceRefused, refused = VoiceJoinRefusal.CannotJoin),
+            send(VoiceEnded(voice, VoiceEnd.JoinRefused(VoiceJoinRefusal.CannotJoin))),
+        )
+        // Nobody waits for this side: the server has no seat for it.
         assertEquals(listOf(RestLeave(dm), ArmEndedTimer), effects)
     }
 

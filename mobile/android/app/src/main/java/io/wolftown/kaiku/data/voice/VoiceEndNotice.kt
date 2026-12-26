@@ -48,4 +48,13 @@ sealed interface VoiceEndNotice {
             }
         override val canRejoin: Boolean get() = false
     }
+
+    /** The server refused our seat for good; joining again would get the same answer, so no action. */
+    data class JoinRefused(
+        override val channelId: String,
+        val refusal: VoiceJoinRefusal,
+    ) : VoiceEndNotice {
+        override val message: Int get() = refusal.message
+        override val canRejoin: Boolean get() = false
+    }
 }

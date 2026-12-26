@@ -17,8 +17,11 @@ import io.wolftown.kaiku.data.voice.ElapsedClock
 import io.wolftown.kaiku.data.voice.IceTrouble
 import io.wolftown.kaiku.data.voice.MicPermissionChecker
 import io.wolftown.kaiku.data.voice.MissingMicPermissionException
+import io.wolftown.kaiku.data.voice.OpenJoins
 import io.wolftown.kaiku.data.voice.SessionGuard
 import io.wolftown.kaiku.data.voice.VoiceEndNotice
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusal
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusedException
 import io.wolftown.kaiku.data.voice.VoiceLinkState
 import io.wolftown.kaiku.data.voice.VoiceRemovedException
 import io.wolftown.kaiku.data.voice.VoiceServiceEvent
@@ -199,6 +202,9 @@ class VoiceRepository @Inject constructor(
         /** The server removed the peer (no `voice_leave`). */
         data class Removed(val reason: VoiceRemovedReason) : End
 
+        /** The server refused the session's `voice_join` for good: there is no seat (no `voice_leave`). */
+        data class JoinRefused(val refusal: VoiceJoinRefusal) : End
+
         /** The first join failed; its error reaches the caller of the join. */
         data object Failed : End
 
@@ -269,6 +275,9 @@ class VoiceRepository @Inject constructor(
 
     /** The most recent session, running or over (its teardown may still be due). Guarded by [sessionLock]. */
     private var last: Session? = null
+
+    /** The `voice_join` frames the server has not answered yet, of any session. Guarded by [sessionLock]. */
+    private val openJoins = OpenJoins<Session>()
 
     /** Numbers the sessions. Written under the [door]. */
     private var sessionNumbers = 0L
@@ -441,7 +450,12 @@ class VoiceRepository @Inject constructor(
     ): Boolean = synchronized(sessionLock) {
         if (live !== session || job?.isActive == false || !session.ticket.alive) return false
         permit.check()
-        if (!webSocket.sendOn(socket, ClientEvent.VoiceJoin(session.channelId))) return false
+        // Before the send: its answer finds it, however fast it comes.
+        openJoins.sending(session, session.channelId, socket)
+        if (!webSocket.sendOn(socket, ClientEvent.VoiceJoin(session.channelId))) {
+            openJoins.notSent()
+            return false
+        }
         session.joinSocket.value = socket
         // The new server-side peer starts unmuted; the local track stays disabled.
         if (live === session && _isMuted.value) webSocket.sendOn(socket, ClientEvent.VoiceMute(session.channelId))
@@ -649,6 +663,9 @@ class VoiceRepository @Inject constructor(
             // Not cancelled ourselves: the server removed the peer before the join was set up.
             val removed = session.removedReason
             if (removed != null && currentCoroutineContext().isActive) throw VoiceRemovedException(removed)
+            // Nor here: the server refused the join before it was set up.
+            val refused = synchronized(sessionLock) { session.end } as? End.JoinRefused
+            if (refused != null && currentCoroutineContext().isActive) throw VoiceJoinRefusedException(refused.refusal)
             throw e
         }
     }
@@ -675,6 +692,8 @@ class VoiceRepository @Inject constructor(
                     _error.value = R.string.voice_mic_permission_required
                 } catch (e: VoiceRemovedException) {
                     // Removed by the server while joining: [endNotice] says why, no error on top.
+                } catch (e: VoiceJoinRefusedException) {
+                    // Refused by the server: [endNotice] says why, no error on top.
                 } catch (e: VoiceServiceStartException) {
                     _error.value = R.string.voice_start_failed
                 } catch (e: Exception) {
@@ -1048,6 +1067,7 @@ class VoiceRepository @Inject constructor(
         val notice = when (end) {
             is End.GaveUp -> rejoinFailedNotice(session, end.neverConnected)
             is End.Removed -> VoiceEndNotice.Removed(session.channelId, end.reason)
+            is End.JoinRefused -> VoiceEndNotice.JoinRefused(session.channelId, end.refusal)
             else -> null
         }
         val firstJoinDone = session.firstJoin.isCompleted && !session.firstJoin.isCancelled
@@ -1055,7 +1075,7 @@ class VoiceRepository @Inject constructor(
         // from here on the service posts no notification any more.
         _currentChannelId.value = null
         _current.value = null
-        if (end !is End.Removed && end != End.SignOut) {
+        if (end !is End.Removed && end !is End.JoinRefused && end != End.SignOut) {
             val socket = session.joinSocket.value
             if (socket != null) {
                 try {
@@ -1075,6 +1095,7 @@ class VoiceRepository @Inject constructor(
                 End.Refused -> VoiceEnd.Refused
                 is End.GaveUp -> VoiceEnd.Lost
                 is End.Removed -> VoiceEnd.Removed(end.reason)
+                is End.JoinRefused -> VoiceEnd.JoinRefused(end.refusal)
                 else -> VoiceEnd.Left
             }
             _callEnds.tryEmit(CallVoiceEnd(session.call.tag, why))
@@ -1256,6 +1277,10 @@ class VoiceRepository @Inject constructor(
                 webRtcManager.publisherLink.collect { link ->
                     _isConnected.value = link.connected
                     if (link.connected) {
+                        // The server has a seat for us: every join up to here is answered.
+                        synchronized(sessionLock) {
+                            if (session.peerGeneration == link.generation) openJoins.connected(session)
+                        }
                         signalling.onIceConnected()
                         // Only the attempt's own publisher counts (identity check).
                         attempt?.takeIf { it.generation == link.generation }
@@ -1552,6 +1577,19 @@ class VoiceRepository @Inject constructor(
         }
     }
 
+    /**
+     * The server refused the seat of [session] for good. Ends it at once,
+     * like a removal: no further attempt, no `voice_leave`, and says why.
+     */
+    private fun onJoinRefused(session: Session, refusal: VoiceJoinRefusal) {
+        if (!closeSession(session, End.JoinRefused(refusal))) return
+        session.owner.cancel()
+        scope.launch {
+            finishInDoor(session)
+            logger.info("The server refused the voice join: $refusal")
+        }
+    }
+
     /** The "Rejoin" action of [endNotice]: joins the same channel again. */
     fun rejoin() {
         val notice = _endNotice.value as? VoiceEndNotice.RejoinFailed ?: return
@@ -1648,8 +1686,42 @@ class VoiceRepository @Inject constructor(
      */
     @androidx.annotation.VisibleForTesting
     internal fun handleServerEventNow(channelId: String, event: ServerEvent) {
+        handleJoinAnswer(event)
         val session = synchronized(sessionLock) { last?.takeIf { it.channelId == channelId } } ?: return
         handleServerEvent(session, event)
+    }
+
+    /**
+     * The events that can answer a `voice_join`, whichever session they are
+     * for ([openJoins]). A final answer to a join of the running session ends
+     * it; the answer to a join of an older session changes nothing. Any other
+     * `voice_error` fails the running attempt or shows the generic error.
+     */
+    private fun handleJoinAnswer(event: ServerEvent) {
+        when (event) {
+            is ServerEvent.VoiceRoomState -> synchronized(sessionLock) { openJoins.seated(event.channelId) }
+
+            is ServerEvent.VoiceError -> {
+                logger.warning("Voice error from server: code=${event.code} message=${event.message}")
+                val (answer, running) = synchronized(sessionLock) {
+                    openJoins.failed(event.code, event.message) to live
+                }
+                if (running == null || (answer != null && answer.session !== running)) return
+                val refusal = answer?.refusal
+                if (refusal != null) onJoinRefused(running, refusal) else reportVoiceError()
+            }
+
+            else -> { /* Not an answer to a join */ }
+        }
+    }
+
+    init {
+        // For as long as the repository lives, not per session: the answer to a join can arrive
+        // when its session is over and the next one is not open yet. Last in the class: what it
+        // uses is set up. UNDISPATCHED: subscribed before the first join.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            webSocket.events.collect { handleJoinAnswer(it) }
+        }
     }
 
     private fun handleServerEvent(session: Session, event: ServerEvent) {
@@ -1780,10 +1852,8 @@ class VoiceRepository @Inject constructor(
                 }
             }
 
-            is ServerEvent.VoiceError -> {
-                logger.warning("Voice error from server: code=${event.code} message=${event.message}")
-                reportVoiceError()
-            }
+            // Which join it answers, if any, is decided in one place: [handleJoinAnswer].
+            is ServerEvent.VoiceError -> Unit
 
             is ServerEvent.Error -> {
                 logger.warning("Server error in voice context: code=${event.code} message=${event.message}")

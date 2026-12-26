@@ -369,6 +369,8 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
         type: "voice_join",
         channel_id: channelId,
       });
+      // In the turn of the send: no answer can have arrived yet.
+      this.eventHandlers.onJoinSent?.(handle);
       // Ended while sending: the leave that ended it follows the join on
       // the same socket, and it already released the local resources.
       if (session.ended) return cancelled();

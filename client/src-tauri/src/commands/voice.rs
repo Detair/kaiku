@@ -170,6 +170,17 @@ pub struct SessionStateEvent {
     pub state: String,
 }
 
+/// Event before a `VoiceJoin` goes out: the server owes that session an
+/// answer from here on (the frontend matches answers to joins by order).
+const JOIN_SENT_EVENT: &str = "voice:join_sent";
+
+/// Payload of [`JOIN_SENT_EVENT`] (wire format, hence `snake_case`).
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JoinSentEvent {
+    /// Epoch of the session that joins (`None`: joined without one).
+    pub epoch: Option<u64>,
+}
+
 /// Start a voice session: returns its epoch for `join_voice` and for the
 /// `leave_voice` that ends it. Allocated by the native process so reloads
 /// and several windows share one order.
@@ -207,12 +218,15 @@ enum JoinSendError {
 /// Send `VoiceJoin` and the publisher offer, checking the session epoch
 /// after the socket lock is acquired and right before each send: a leave or
 /// removal that arrives while the lock is pending sends nothing.
+/// `announce_join` runs right before `VoiceJoin` is handed to the socket (so
+/// before the server can answer it), and not at all for a cancelled join.
 async fn send_join_and_offer<W: VoiceSignal + Sync>(
     ws: &RwLock<Option<W>>,
     gate: &VoiceEpochGate,
     epoch: Option<u64>,
     channel_id: &str,
     offer_sdp: String,
+    announce_join: impl FnOnce() + Send,
 ) -> Result<(), JoinSendError> {
     let guard = ws.read().await;
     let Some(sender) = guard.as_ref() else {
@@ -221,6 +235,7 @@ async fn send_join_and_offer<W: VoiceSignal + Sync>(
     if gate.check(epoch).is_err() {
         return Err(JoinSendError::CancelledBeforeJoin);
     }
+    announce_join();
     sender
         .send_event(ClientEvent::VoiceJoin {
             channel_id: channel_id.to_string(),
@@ -565,7 +580,19 @@ pub async fn join_voice(
     // Send VoiceJoin + offer; the epoch is checked again after the socket
     // lock and before each send. The voice lock is still held, so a leave
     // cannot have torn this connection down: a cancelled join undoes it.
-    match send_join_and_offer(&state.websocket, &gate, epoch, &channel_id, offer_sdp).await {
+    let announce_join = || {
+        let _ = app.emit(JOIN_SENT_EVENT, JoinSentEvent { epoch });
+    };
+    let sent = send_join_and_offer(
+        &state.websocket,
+        &gate,
+        epoch,
+        &channel_id,
+        offer_sdp,
+        announce_join,
+    )
+    .await;
+    match sent {
         Ok(()) => {}
         Err(JoinSendError::Failed(e)) => return Err(e),
         Err(JoinSendError::CancelledBeforeJoin | JoinSendError::CancelledAfterJoin) => {
@@ -1883,7 +1910,7 @@ mod tests {
     /// Records what a join sends.
     #[derive(Default)]
     struct FakeSignal {
-        sent: std::sync::Mutex<Vec<String>>,
+        sent: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     #[allow(unknown_lints, clippy::unused_async_trait_impl)] // fakes match the trait
@@ -1914,7 +1941,12 @@ mod tests {
         let join = tokio::spawn({
             let ws = ws.clone();
             let gate = gate.clone();
-            async move { send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into()).await }
+            async move {
+                send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into(), || {
+                    panic!("a join that is not sent must not be announced")
+                })
+                .await
+            }
         });
         tokio::task::yield_now().await;
         // voice_removed / leave arrives meanwhile.
@@ -1935,12 +1967,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn current_join_sends_join_then_offer() {
-        let ws = RwLock::new(Some(FakeSignal::default()));
+    async fn current_join_is_announced_then_sends_join_and_offer() {
+        let signal = FakeSignal::default();
+        let sent = signal.sent.clone();
+        let ws = RwLock::new(Some(signal));
         let gate = VoiceEpochGate::default();
         let epoch = gate.begin_session();
+        let announce = || sent.lock().unwrap().push("announced".to_string());
         assert_eq!(
-            send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into()).await,
+            send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into(), announce).await,
             Ok(())
         );
         let sent = ws
@@ -1952,7 +1987,16 @@ mod tests {
             .lock()
             .unwrap()
             .clone();
-        assert_eq!(sent, vec!["join", "offer"]);
+        assert_eq!(sent, vec!["announced", "join", "offer"]);
+    }
+
+    #[test]
+    fn join_sent_event_names_the_session() {
+        assert_eq!(JOIN_SENT_EVENT, "voice:join_sent");
+        assert_eq!(
+            serde_json::to_value(JoinSentEvent { epoch: Some(7) }).unwrap(),
+            serde_json::json!({ "epoch": 7 })
+        );
     }
 
     /// Cancels the session while `VoiceJoin` is being sent.
@@ -1978,10 +2022,14 @@ mod tests {
             gate: gate.clone(),
             inner: FakeSignal::default(),
         }));
+        let announced = std::sync::atomic::AtomicBool::new(false);
+        let announce = || announced.store(true, Ordering::SeqCst);
         assert_eq!(
-            send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into()).await,
+            send_join_and_offer(&ws, &gate, Some(epoch), "ch", "sdp".into(), announce).await,
             Err(JoinSendError::CancelledAfterJoin)
         );
+        // It went out, so the server answers it although the session is over.
+        assert!(announced.load(Ordering::SeqCst));
         let sent = ws
             .read()
             .await

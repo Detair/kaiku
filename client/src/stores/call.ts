@@ -11,7 +11,7 @@ import { t } from "@/i18n";
 import type { CallStateResponse } from "@/lib/types";
 import { isTauri } from "@/lib/tauri/common";
 import { nextVoiceToken } from "@/lib/webrtc/voiceSession";
-import { voiceErrorText } from "@/lib/webrtc/voiceErrorText";
+import { joinRefusalText, voiceErrorText } from "@/lib/webrtc/voiceErrorText";
 import { voiceOwner, type VoiceHooks, type VoiceOutcome, type VoiceWish } from "./voiceOwner";
 
 /** `@/lib/tauri`, loaded once and shared (lazy: avoids an import cycle). */
@@ -416,6 +416,22 @@ function requestCallVoice(
         endCall(channelId, "last_left");
         void leaveCallOnServer(channelId);
       }
+    },
+    refused: (code) => {
+      // The server has no seat for this user in the call: it is over here
+      // and left on the server, so nobody waits for this side.
+      setCallState("voiceReconnecting", false);
+      if (callVoice === wish) callVoice = null;
+      if (!callIsLive(token, channelId)) return;
+      stopRinging();
+      setCallState("currentCall", { status: "idle" });
+      showToast({
+        type: "warning",
+        title: joinRefusalText(code),
+        duration: 8000,
+        id: "voice-join-refused",
+      });
+      void leaveCallOnServer(channelId);
     },
     superseded: () => {
       // The user joined a voice channel instead: that leaves this call.

@@ -1,5 +1,6 @@
 import { t } from "@/i18n";
 import type { VoiceError } from "@/lib/webrtc";
+import type { JoinRefusal } from "./joinAnswers";
 
 /**
  * User-facing text for a VoiceError. Known types get catalog text; adapter
@@ -35,4 +36,18 @@ export function voiceErrorText(error: VoiceError): string {
     case "not_connected":
       return t("voice.error.notConnected");
   }
+}
+
+/** One sentence per final answer to a join. */
+const JOIN_REFUSAL_TEXT = {
+  CHANNEL_FULL: "voice.refused.channelFull",
+  UNAUTHORIZED: "voice.refused.noPermission",
+  // The server gives no reason here, so the text names none either.
+  JOIN_REFUSED: "voice.refused.cannotJoin",
+  CHANNEL_NOT_FOUND: "voice.refused.channelGone",
+} as const;
+
+/** Why the server did not let the user in. */
+export function joinRefusalText(code: JoinRefusal): string {
+  return t(JOIN_REFUSAL_TEXT[code]);
 }

@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.call
 
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusal
 import io.wolftown.kaiku.data.ws.VoiceRemovedReason
 
 /** Why a call shows as ended (one line of text on the call screen). */
@@ -33,6 +34,9 @@ enum class CallEndReason {
 
     /** The connection was lost and could not be recovered (voice gave up). */
     ConnectionLost,
+
+    /** The server refused the seat in the call's voice room ([CallState.Ended.refused] says why). */
+    VoiceRefused,
 
     /** The server removed this user's voice peer; see [CallState.Ended.removed]. */
     Removed,
@@ -109,6 +113,7 @@ sealed interface CallState {
         override val channelId: String,
         val reason: CallEndReason,
         val removed: VoiceRemovedReason? = null,
+        val refused: VoiceJoinRefusal? = null,
     ) : CallState
 }
 
@@ -122,6 +127,9 @@ sealed interface VoiceEnd {
 
     /** The session was given up (attempts, 60 s, or it never connected). */
     data object Lost : VoiceEnd
+
+    /** The server refused the session's `voice_join` for good. */
+    data class JoinRefused(val refusal: VoiceJoinRefusal) : VoiceEnd
 
     /** The rejoin gate said the call is over (rejoin of a DM call); its answer is applied as a resync. */
     data object Refused : VoiceEnd
@@ -443,9 +451,14 @@ object CallMachine {
             return shownId == callId
         }
 
-        fun endedState(channelId: String, reason: CallEndReason, removed: VoiceRemovedReason? = null): CallStep {
+        fun endedState(
+            channelId: String,
+            reason: CallEndReason,
+            removed: VoiceRemovedReason? = null,
+            refused: VoiceJoinRefusal? = null,
+        ): CallStep {
             effects += CallEffect.ArmEndedTimer
-            return to(CallState.Ended(channelId, reason, removed))
+            return to(CallState.Ended(channelId, reason, removed, refused))
         }
 
         fun serverReason(reason: String): CallEndReason = when (reason) {
@@ -1079,6 +1092,11 @@ object CallMachine {
                 VoiceEnd.Lost -> {
                     if (callId != null || state !is CallState.Outgoing) leave(channelId, callId)
                     endedState(channelId, CallEndReason.ConnectionLost)
+                }
+                is VoiceEnd.JoinRefused -> {
+                    // This side never gets a seat: nobody should wait for it.
+                    if (callId != null || state !is CallState.Outgoing) leave(channelId, callId)
+                    endedState(channelId, CallEndReason.VoiceRefused, refused = why.refusal)
                 }
                 is VoiceEnd.Removed -> {
                     // No rejoin, and no leave: the server already removed the peer, and a leave

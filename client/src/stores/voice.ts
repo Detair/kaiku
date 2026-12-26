@@ -29,7 +29,7 @@ import { currentUser } from "@/stores/auth";
 import * as tauri from "@/lib/tauri";
 import { showToast, dismissToast } from "@/components/ui/Toast";
 import { t } from "@/i18n";
-import { voiceErrorText } from "@/lib/webrtc/voiceErrorText";
+import { joinRefusalText, voiceErrorText } from "@/lib/webrtc/voiceErrorText";
 import { PttController, createTauriPttListeners, type PttFullConfig } from "@/lib/pttManager";
 import { isTauri } from "@/lib/tauri/common";
 import * as webcamViewer from "@/stores/webcamViewer";
@@ -739,6 +739,17 @@ function channelHooks(channelId: string): VoiceHooks {
       // A failed attempt's error is not news once the call is over.
       lostChannelUser = currentUser()?.id ?? null;
       setVoiceState({ lostChannelId: channelId, error: null });
+    },
+    refused: (code) => {
+      // Joining again would get the same answer: no "Rejoin" is offered.
+      showVoiceLeft();
+      setVoiceState({ error: null });
+      showToast({
+        type: "warning",
+        title: joinRefusalText(code),
+        duration: 8000,
+        id: "voice-join-refused",
+      });
     },
     // Something else took the voice session (a DM call): the channel is left.
     superseded: showVoiceLeft,

@@ -802,6 +802,36 @@ describe("websocket store", () => {
       );
     });
 
+    it("the answers to a voice_join reach the voice owner in the order of the frames", async () => {
+      const { registerVoiceHooks } = await import("@/stores/voiceShutdownHook");
+      const { voiceOwner } = await import("@/stores/voiceOwner");
+      const seen: string[] = [];
+      registerVoiceHooks({
+        shutdown: () => {},
+        inbound: () => {},
+        seated: (channelId) => seen.push(`seat:${channelId}`),
+        refused: (code, message) => seen.push(`${code}:${message}`),
+      });
+      try {
+        const state = { type: "voice_room_state", participants: [], screen_shares: [], webcams: [] };
+        const frames = [
+          fire("ws:server_event", { ...state, channel_id: "a" }),
+          fire("ws:server_event", { type: "voice_error", code: "CHANNEL_FULL", message: "full" }),
+          fire("ws:server_event", { ...state, channel_id: "b" }),
+        ];
+        // Without waiting for any handler: a later frame never overtakes.
+        expect(seen).toEqual(["seat:a", "CHANNEL_FULL:full", "seat:b"]);
+        await Promise.all(frames);
+      } finally {
+        registerVoiceHooks({
+          shutdown: () => voiceOwner.shutdown(),
+          inbound: () => voiceOwner.noteInbound(),
+          seated: (channelId) => voiceOwner.joinSeated(channelId),
+          refused: (code, message) => voiceOwner.joinRefused(code, message),
+        });
+      }
+    });
+
     it("start answers and voice errors reach the screen share flow (C30)", async () => {
       const { setMediaAnswerListener } = await import("@/stores/mediaAckHook");
       const seen: string[] = [];

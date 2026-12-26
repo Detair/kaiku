@@ -51,6 +51,11 @@
  * - a change of intent (leave, switch, hang-up, `voice_removed`) ends the
  *   recovery like any other work of a replaced intent.
  *
+ * A join the server refuses for good (channel full, no permission, ...)
+ * ends its session at once, whether it was the first join or a recovery
+ * attempt: nothing is tried again. `OpenJoins` says which join an answer is
+ * for; the refusal of a session that is no longer held changes nothing.
+ *
  * Hooks let the two kinds of session (channel voice in `voice.ts`, DM-call
  * voice in `call.ts`) do their part. Asynchronous hooks may only configure
  * the adapter (devices, mute, push-to-talk); what the user sees changes in
@@ -67,6 +72,7 @@
  * that a later account could see or that could rejoin.
  */
 
+import { OpenJoins, type JoinRefusal } from "@/lib/webrtc/joinAnswers";
 import type { VoiceAdapter, VoiceConnectionState, VoiceError } from "@/lib/webrtc/types";
 import { registerVoiceHooks, voiceIdentity } from "./voiceShutdownHook";
 import {
@@ -153,6 +159,8 @@ export interface VoiceHooks {
   failed?(error: VoiceError): void;
   /** Recovery gave up (third failure or the 60 s deadline); the wish is over. */
   gaveUp?(): void;
+  /** The server refused the seat for good; the wish is over. */
+  refused?(code: JoinRefusal): void;
   /** Another wish replaced this one. */
   superseded?(): void;
   /**
@@ -225,6 +233,8 @@ interface Held {
   /** The adapter session that exists for the wish right now, if any. */
   session: VoiceSessionHandle | null;
   phase: Phase;
+  /** The tokens of every session of this wish whose `voice_join` went out. */
+  readonly joins: Set<VoiceSessionHandle["token"]>;
   /** End it without `voice_leave` (server removed the peer, give-up). */
   silent: boolean;
   /** The publisher of `session` reported connected. */
@@ -304,6 +314,8 @@ export class VoiceOwner {
   private inbound = 0;
   /** Verifications started so far (a late result must match its own run). */
   private verifications = 0;
+  /** The joins the server has not answered yet. */
+  private readonly openJoins = new OpenJoins();
   /** The last heartbeat or wake-up check. */
   private lastBeat: Stamp = this.clock();
 
@@ -434,10 +446,36 @@ export class VoiceOwner {
     if (this.held?.wish.id === channelId) this.held.silent = true;
   }
 
+  // --- the server's answer to a join ------------------------------------------
+
+  /** The room state of `channelId` arrived: the oldest open join there has its seat. */
+  joinSeated(channelId: string): void {
+    this.openJoins.seated(channelId);
+  }
+
+  /**
+   * A `voice_error` arrived. If it is the final answer to a join of the
+   * wish the owner holds, that wish is over now: its session is released
+   * without `voice_leave` (the server gave it no seat) and never joined
+   * again. Any attempt of the wish counts, not only the running one: the
+   * next one would get the same answer. A temporary answer leaves the
+   * retries to the recovery.
+   */
+  joinRefused(code: string, message: string): void {
+    const answer = this.openJoins.refused(code, message);
+    const held = this.held;
+    if (!answer || !held || held.wish !== this.intent) return;
+    if (!held.joins.has(answer.session.token)) return; // a join of an older wish
+    this.endNow(held, `the join was refused (${answer.code})`, (hooks) =>
+      hooks.refused?.(answer.code),
+    );
+  }
+
   // --- signalling socket ----------------------------------------------------
 
   /** The signalling socket dropped. */
   socketLost(): void {
+    this.openJoins.clear(); // what it still owed is not answered any more
     if (!this.socketUp) return;
     this.socketUp = false;
     if (this.endIfForeign()) return;
@@ -469,6 +507,9 @@ export class VoiceOwner {
    * recovery waits for the re-subscribed socket (`socketReady`).
    */
   socketOpen(): void {
+    // Nothing went out on this socket yet; a join tried without one is not
+    // owed an answer.
+    this.openJoins.clear();
     if (this.held?.phase === "recovering") return;
     this.socketUp = true;
     this.kick();
@@ -678,7 +719,14 @@ export class VoiceOwner {
     adapter.setEventHandlers({
       onStateChange: (state, session) => this.mediaState(state, session),
       onConnectionLost: (session) => this.mediaLost(session),
+      onJoinSent: (session) => this.joinSent(session),
     });
+  }
+
+  private joinSent(session: VoiceSessionHandle): void {
+    this.openJoins.sent(session);
+    const held = this.held;
+    if (held && isSameSession(session, held.session)) held.joins.add(session.token);
   }
 
   private mediaState(state: VoiceConnectionState, session: VoiceSessionHandle | null): void {
@@ -686,6 +734,7 @@ export class VoiceOwner {
     // A state of a session the owner does not hold (an ended one) is nothing.
     if (!held || !isSameSession(session, held.session)) return;
     held.connected = state === "connected";
+    if (held.connected && held.session) this.openJoins.connected(held.session);
     if (held.wish === this.intent && held.phase !== "recovering") {
       this.tell(() => held.wish.hooks.media?.(state));
     }
@@ -845,6 +894,7 @@ export class VoiceOwner {
       wish,
       session: null,
       phase: "joining",
+      joins: new Set(),
       silent: false,
       connected: false,
       used: 0,
@@ -1081,11 +1131,16 @@ export class VoiceOwner {
    */
   private giveUp(held: Held, why: string): void {
     if (this.intent !== held.wish) return;
-    console.warn(`[VoiceOwner] ${this.label(held)}: ${why}, giving up`);
+    this.endNow(held, `${why}, giving up`, (hooks) => hooks.gaveUp?.());
+  }
+
+  /** The owner itself ends the held wish, now and without `voice_leave`; `report` tells its hooks. */
+  private endNow(held: Held, why: string, report: (hooks: VoiceHooks) => void): void {
+    console.warn(`[VoiceOwner] ${this.label(held)}: ${why}`);
     held.silent = true;
     this.intent = null;
     this.releaseNow(held);
-    this.tell(() => held.wish.hooks.gaveUp?.());
+    this.tell(() => report(held.wish.hooks));
     this.kick();
   }
 
@@ -1200,4 +1255,6 @@ export const voiceOwner = new VoiceOwner();
 registerVoiceHooks({
   shutdown: () => voiceOwner.shutdown(),
   inbound: () => voiceOwner.noteInbound(),
+  seated: (channelId) => voiceOwner.joinSeated(channelId),
+  refused: (code, message) => voiceOwner.joinRefused(code, message),
 });

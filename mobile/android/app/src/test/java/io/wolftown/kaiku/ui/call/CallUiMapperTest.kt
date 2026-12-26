@@ -4,6 +4,7 @@ import io.wolftown.kaiku.R
 import io.wolftown.kaiku.data.call.CallEndReason
 import io.wolftown.kaiku.data.call.CallState
 import io.wolftown.kaiku.data.voice.AudioRoute
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusal
 import io.wolftown.kaiku.data.voice.VoiceLinkState
 import io.wolftown.kaiku.data.ws.VoiceRemovedReason
 import org.junit.Assert.assertEquals
@@ -63,6 +64,10 @@ class CallUiMapperTest {
         assertEquals(R.string.voice_call_taken_elsewhere, CallUiMapper.endedText(CallEndReason.Removed, VoiceRemovedReason.SessionReplaced))
         assertEquals(R.string.voice_call_removed, CallUiMapper.endedText(CallEndReason.Removed, VoiceRemovedReason.Kicked))
         assertEquals(R.string.voice_call_cut_off, CallUiMapper.endedText(CallEndReason.ConnectionLost, null))
+        assertEquals(
+            CallUi(CallPhase.Ended, "Anna", R.string.voice_refused_cannot_join),
+            map(CallState.Ended("dm", CallEndReason.VoiceRefused, refused = VoiceJoinRefusal.CannotJoin)),
+        )
         assertEquals(
             CallUi(CallPhase.Ended, "Anna", R.string.voice_call_ended_declined),
             map(CallState.Ended("dm", CallEndReason.Declined)),

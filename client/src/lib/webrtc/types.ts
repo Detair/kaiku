@@ -92,6 +92,12 @@ export interface VoiceAdapterEvents {
    * is reported as `reconnecting` through onStateChange instead.
    */
   onConnectionLost?: (session: VoiceSessionHandle | null) => void;
+  /**
+   * The `voice_join` of `session` went out, so the server owes it an answer.
+   * Reported before that answer can arrive, once per join, also when the
+   * session has ended meanwhile.
+   */
+  onJoinSent?: (session: VoiceSessionHandle) => void;
 
   // Screen share events
   onScreenShareStarted?: (info: ScreenShareInfo) => void;

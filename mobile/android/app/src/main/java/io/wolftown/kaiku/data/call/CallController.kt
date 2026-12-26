@@ -8,6 +8,7 @@ import io.wolftown.kaiku.data.repository.VoiceRepository
 import io.wolftown.kaiku.data.session.SessionGeneration
 import io.wolftown.kaiku.data.voice.ElapsedClock
 import io.wolftown.kaiku.data.voice.RejoinVerdict
+import io.wolftown.kaiku.data.voice.VoiceJoinRefusedException
 import io.wolftown.kaiku.data.voice.VoiceRemovedException
 import io.wolftown.kaiku.data.ws.KaikuWebSocket
 import io.wolftown.kaiku.data.ws.ServerEvent
@@ -910,6 +911,9 @@ class CallController internal constructor(
                         } catch (e: VoiceRemovedException) {
                             // Removed by the server before the join was set up: an end, not a failure.
                             offer(CallEvent.VoiceEnded(voiceId, VoiceEnd.Removed(e.reason)))
+                        } catch (e: VoiceJoinRefusedException) {
+                            // Refused by the server before the join was set up: an end with its reason.
+                            offer(CallEvent.VoiceEnded(voiceId, VoiceEnd.JoinRefused(e.refusal)))
                         } catch (e: CancellationException) {
                             // Cancelled by a leave of this call: nothing to report. Otherwise the
                             // session ended before it was set up: the join failed.
