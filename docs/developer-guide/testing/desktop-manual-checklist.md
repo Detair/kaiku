@@ -9,13 +9,13 @@ once per OS before a release and record the result in the table at the bottom.
 - **Server:** the dev stack, served over HTTPS by Caddy with `tls internal` on the dev host. Install the Caddy root CA on each test PC: the bundled CSP only allows `https:` and `wss:` connections.
 - **Package:** download from the PR's CI artifacts: `tauri-linux`, `tauri-windows`, `tauri-macos`.
 - **Server address:** set the environment variable `KAIKU_SERVER_URL=https://<dev-host>` before launching, so CI-built packages point at the dev stack (the variable is not visible to normal users).
-- **Users:** create test users with `scripts/create-test-users.sh https://<dev-host>`.
+- **Users:** create two accounts in the web client (**Create account**). Each needs a passkey, a key phone or an authenticator app within 30 minutes, otherwise the server deletes it again; the first account of a server needs a passkey or a key phone.
 - **Second participant:** a browser logged in as another test user (for DMs and voice).
 - Open the devtools console where a row asks for it (right-click, Inspect, in debug/dev-enabled builds).
 
 ## Known gaps
 
-- The Playwright e2e suite currently cannot run: `client/e2e/helpers.ts` lacks `registerAndReachMain`, a pre-existing gap.
+- The Playwright e2e suite currently cannot run: it signs in with a password alone, which the server no longer accepts, and `client/e2e/helpers.ts` lacks `registerAndReachMain`.
 - Entitlements on macOS apply only to signed builds. When notarising, check whether WKWebView needs additional hardened-runtime entitlements (for example JIT or unsigned executable memory) and record the outcome here.
 
 ## Windows

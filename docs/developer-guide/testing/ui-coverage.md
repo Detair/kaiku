@@ -181,7 +181,7 @@ Tracks E2E test coverage for all frontend UI items. Each item maps to a Playwrig
 
 **Failure pattern:** All remaining tests require a running backend for login. The `login()` helper waits for `aside` (sidebar) to appear after form submission, which times out at 15s without a backend.
 
-**Next step:** Run with backend + seed data (`scripts/create-test-users.sh`) to validate the full suite.
+**Next step:** Teach the helpers the v1.0 sign-in (a password alone no longer signs in), then run the full suite with a backend.
 
 ## Not Coverable Without Infrastructure
 

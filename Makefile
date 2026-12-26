@@ -6,8 +6,7 @@
 .PHONY: help setup init bootstrap doctor dev server client test check lint fmt clean \
         services-up services-down migrate \
         docker-up docker-down docker-logs docker-clean \
-        db-migrate db-reset db-seed \
-        test-everyone-security \
+        db-migrate db-reset \
         build release
 
 # Default target
@@ -20,6 +19,7 @@ YELLOW := \033[33m
 RESET := \033[0m
 
 COMPOSE_CMD := ./scripts/compose-dev.sh
+CONTAINER_ENGINE := $(shell command -v docker || command -v podman)
 
 #==============================================================================
 # Help
@@ -123,9 +123,6 @@ test-server: ## Run server tests only
 test-watch: ## Run tests in watch mode
 	cargo watch -x 'nextest run' 2>/dev/null || cargo watch -x test
 
-test-everyone-security: ## Run ignored @everyone security integration test in Docker
-	@./scripts/test-everyone-security.sh
-
 check: ## Run cargo check and clippy
 	@echo "$(CYAN)Running cargo check...$(RESET)"
 	cargo check --all-targets
@@ -153,7 +150,7 @@ audit: ## Security audit of dependencies
 # Docker
 #==============================================================================
 
-docker-up: ## Start Docker services (PostgreSQL, Valkey, RustFS, MailHog)
+docker-up: ## Start Docker services (PostgreSQL, Valkey)
 	@$(COMPOSE_CMD) -f docker-compose.dev.yml up -d
 
 services-up: docker-up ## Start development services
@@ -184,9 +181,6 @@ db-migrate: ## Run database migrations
 
 migrate: db-migrate ## Run database migrations
 
-db-revert: ## Revert last migration
-	sqlx migrate revert --source server/migrations
-
 db-reset: ## Reset database (drop and recreate)
 	@echo "$(YELLOW)Resetting database...$(RESET)"
 	sqlx database drop -y || true
@@ -198,15 +192,7 @@ db-status: ## Show migration status
 	sqlx migrate info --source server/migrations
 
 db-shell: ## Open psql shell
-	@docker exec -it voicechat-dev-postgres psql -U voicechat -d voicechat
-
-db-seed: ## Seed database with test data
-	@echo "$(CYAN)Seeding database...$(RESET)"
-	@if [ -f server/seeds/dev.sql ]; then \
-		docker exec -i voicechat-dev-postgres psql -U voicechat -d voicechat < server/seeds/dev.sql; \
-	else \
-		echo "$(YELLOW)No seed file found at server/seeds/dev.sql$(RESET)"; \
-	fi
+	@$(CONTAINER_ENGINE) exec -it -e PGPASSWORD=voicechat_dev canis-dev-postgres psql -U voicechat -d voicechat
 
 #==============================================================================
 # Build
@@ -236,15 +222,6 @@ clean-all: clean docker-clean ## Clean everything including Docker volumes
 #==============================================================================
 # Utilities
 #==============================================================================
-
-.env: ## Create .env from example
-	@if [ ! -f .env ]; then \
-		cp .env.example .env; \
-		echo "$(GREEN)Created .env from .env.example$(RESET)"; \
-		echo "$(YELLOW)Please update JWT_SECRET with a secure value$(RESET)"; \
-	else \
-		echo "$(YELLOW).env already exists$(RESET)"; \
-	fi
 
 docs: ## Generate and open documentation
 	cargo doc --open --no-deps

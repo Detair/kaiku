@@ -2,7 +2,7 @@
  * Authentication E2E Tests
  *
  * Tests login, registration, and password recovery flows.
- * Prerequisites: Backend running, test users created (scripts/create-test-users.sh)
+ * Prerequisites: Backend running, test users created (global.setup.ts)
  */
 
 import { test, expect } from "@playwright/test";

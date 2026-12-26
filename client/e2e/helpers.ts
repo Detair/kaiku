@@ -4,7 +4,7 @@
  * Common utilities for Playwright tests. All tests should use these
  * helpers instead of duplicating login/navigation logic.
  *
- * Test users (created via scripts/create-test-users.sh):
+ * Test users (created by global.setup.ts):
  *   admin / admin123  — Guild owner, system admin
  *   alice / password123 — Regular member
  *   bob   / password123 — Regular member

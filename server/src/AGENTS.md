@@ -149,6 +149,7 @@ async fn handle_message(
 ### Configuration Management
 All configuration is loaded from environment variables via `config::Config::from_env()`. Required variables:
 - `DATABASE_URL` - PostgreSQL connection string
-- `JWT_SECRET` - JWT signing secret
+- `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` - Ed25519 key pair, base64 of the PEM
+- `PUBLIC_URL` - address users open; passkeys and confirmations are bound to it
 
 Optional variables have sensible defaults (see `config.rs`). Tests use `Config::default_for_test()`.

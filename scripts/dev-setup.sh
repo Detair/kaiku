@@ -5,7 +5,7 @@
 # This script sets up the complete development environment:
 # - Checks for required tools
 # - Creates .env file with secure defaults
-# - Starts Docker/Podman services (PostgreSQL, Valkey, RustFS, MailHog)
+# - Starts Docker/Podman services (PostgreSQL, Valkey)
 # - Runs database migrations
 # - Installs frontend dependencies
 #
@@ -13,8 +13,7 @@
 #
 # Usage: ./scripts/dev-setup.sh [--clean] [--no-docker] [--no-client]
 #
-# Note: On Fedora Atomic, run ./setup-dev.sh first to set up your development
-# container via Distrobox. Then run this script inside the container.
+# Note: On Fedora Atomic, run this script inside a Distrobox or Toolbx container.
 #
 
 set -euo pipefail
@@ -106,11 +105,6 @@ check_version() {
     fi
 }
 
-# Generate secure random string
-generate_secret() {
-    openssl rand -base64 32 2>/dev/null || head -c 32 /dev/urandom | base64
-}
-
 echo ""
 echo "======================================"
 echo "  Kaiku Development Setup"
@@ -127,12 +121,13 @@ MISSING_TOOLS=()
 # Check Rust
 if check_command rustc; then
     RUST_VERSION=$(rustc --version | grep -oP '\d+\.\d+\.\d+' | head -1)
-    if check_version rustc "1.82.0" "$RUST_VERSION"; then
+    MIN_RUST=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "${PROJECT_ROOT}/Cargo.toml")
+    if check_version rustc "$MIN_RUST" "$RUST_VERSION"; then
         log_success "Rust $RUST_VERSION"
     else
-        log_error "Rust $RUST_VERSION found, but 1.82+ required"
+        log_error "Rust $RUST_VERSION found, but ${MIN_RUST}+ required"
         echo "  Update with: rustup update stable"
-        MISSING_TOOLS+=("Rust 1.82+ (current: $RUST_VERSION)")
+        MISSING_TOOLS+=("Rust ${MIN_RUST}+ (current: $RUST_VERSION)")
     fi
 else
     MISSING_TOOLS+=("rustc (https://rustup.rs)")
@@ -177,8 +172,7 @@ if ! $NO_DOCKER; then
     else
         # Check if we're on Fedora Atomic
         if [[ -f /run/ostree-booted ]]; then
-            log_warn "On Fedora Atomic, Podman is pre-installed. Make sure you're in a Distrobox."
-            log_info "Run ./setup-dev.sh first to create a development container."
+            log_warn "On Fedora Atomic, run this script inside a Distrobox or Toolbx container."
         fi
         MISSING_TOOLS+=("docker or podman (https://docs.docker.com/get-docker/ or https://podman.io)")
     fi
@@ -207,11 +201,11 @@ else
     HAS_SQLX=false
 fi
 
-# Check openssl (for secret generation)
+# Check openssl (creates the JWT key pair)
 if check_command openssl; then
     log_success "OpenSSL $(openssl version | grep -oP '\d+\.\d+\.\d+' | head -1)"
 else
-    log_warn "OpenSSL not found, using fallback for secret generation"
+    MISSING_TOOLS+=("openssl")
 fi
 
 # Exit if required tools are missing
@@ -260,8 +254,10 @@ ENV_FILE="${PROJECT_ROOT}/.env"
 if [[ -f "$ENV_FILE" ]] && ! $CLEAN; then
     log_warn ".env file already exists, skipping (use --clean to regenerate)"
 else
-    # Generate secure JWT secret
-    JWT_SECRET=$(generate_secret)
+    # The server signs its tokens with an Ed25519 key pair (base64 of the PEM)
+    JWT_PEM=$(openssl genpkey -algorithm Ed25519)
+    JWT_PRIVATE_KEY=$(printf '%s\n' "$JWT_PEM" | base64 | tr -d '\n')
+    JWT_PUBLIC_KEY=$(printf '%s\n' "$JWT_PEM" | openssl pkey -pubout | base64 | tr -d '\n')
 
     cat > "$ENV_FILE" << EOF
 # Kaiku Development Environment
@@ -274,14 +270,19 @@ else
 # =============================================================================
 
 DATABASE_URL=postgres://voicechat:voicechat_dev@localhost:5433/voicechat
-REDIS_URL=redis://localhost:6379  # Valkey uses Redis protocol
+# Valkey uses the Redis protocol
+REDIS_URL=redis://localhost:6379
 
 # =============================================================================
 # Authentication
 # =============================================================================
 
-# JWT secret (auto-generated, keep secure!)
-JWT_SECRET=${JWT_SECRET}
+# Ed25519 key pair for the tokens
+JWT_PRIVATE_KEY=${JWT_PRIVATE_KEY}
+JWT_PUBLIC_KEY=${JWT_PUBLIC_KEY}
+
+# Encrypts authenticator secrets; without it those and SSO are off
+MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)
 
 # Token expiry (seconds)
 JWT_ACCESS_EXPIRY=900
@@ -292,6 +293,8 @@ JWT_REFRESH_EXPIRY=604800
 # =============================================================================
 
 BIND_ADDRESS=0.0.0.0:8080
+# Address of the web client (bun run dev); passkeys are bound to it
+PUBLIC_URL=https://localhost:5173
 RUST_LOG=vc_server=debug,tower_http=debug,sqlx=warn
 
 # =============================================================================
@@ -326,6 +329,11 @@ STUN_SERVER=stun:stun.l.google.com:19302
 
 SMTP_HOST=localhost
 SMTP_PORT=1025
+SMTP_TLS=none
+# The server sends mail only when all of these are set
+# SMTP_USERNAME=dev
+# SMTP_PASSWORD=dev
+# SMTP_FROM=kaiku@localhost
 EOF
 
     log_success "Created .env with secure defaults"
@@ -385,6 +393,7 @@ if ! $NO_DOCKER; then
     echo "  Services:"
     echo "    - PostgreSQL: localhost:5433 (user: voicechat, pass: voicechat_dev)"
     echo "    - Valkey:     localhost:6379"
+    echo "  Optional (file uploads, mail): start with --profile all, which adds"
     echo "    - RustFS:     localhost:9000 (console: localhost:9001/rustfs/console/index.html)"
     echo "    - MailHog:    localhost:8025 (SMTP: localhost:1025)"
     echo ""
@@ -393,33 +402,16 @@ fi
 # =============================================================================
 # Step 5: Run Database Migrations
 # =============================================================================
-log_info "Running database migrations..."
-
 cd "${PROJECT_ROOT}"
 
-# Load .env for DATABASE_URL
-    set -a
-    # shellcheck disable=SC1091
-    source .env
-    set +a
-
 if $HAS_SQLX; then
-    # Use sqlx-cli if available
+    log_info "Running database migrations..."
+    # sqlx reads DATABASE_URL from .env
     sqlx database create 2>/dev/null || true
     sqlx migrate run --source server/migrations
-    log_success "Migrations completed (sqlx-cli)"
+    log_success "Migrations completed"
 else
-    # Fallback: Use psql directly
-    if check_command psql; then
-        PGPASSWORD=devpassword psql -h localhost -U voicechat -d voicechat -f server/migrations/20240101000000_initial_schema.sql 2>/dev/null || {
-            log_warn "Migration may have already been applied"
-        }
-        log_success "Migrations completed (psql)"
-    else
-        log_warn "Neither sqlx-cli nor psql available. Please run migrations manually:"
-        echo "  cargo install sqlx-cli"
-        echo "  sqlx migrate run --source server/migrations"
-    fi
+    log_info "Without sqlx-cli the server applies the migrations when it starts"
 fi
 
 echo ""
@@ -475,6 +467,5 @@ echo ""
 echo "Environment:"
 echo ""
 echo "  Server:    http://localhost:8080"
-echo "  RustFS:    http://localhost:9001/rustfs/console/index.html (rustfsdev / rustfsdev_secret)"
-echo "  MailHog:   http://localhost:8025"
+echo "  Web client: https://localhost:5173"
 echo ""
