@@ -119,7 +119,7 @@ fi
 
 if [[ "${SKIP_ENV:-0}" != "1" ]]; then
     log "Generating secrets..."
-    POSTGRES_PASSWORD=$(openssl rand -base64 24)
+    POSTGRES_PASSWORD=$(openssl rand -hex 24)
 
     # Generate Ed25519 key pair for JWT signing (EdDSA)
     JWT_PEM_FILE=$(mktemp)

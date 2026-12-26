@@ -21,7 +21,7 @@ You host Kaiku yourself, so your conversations are stored on a server you contro
 
 ## <span style="color: #88C0D0;">End-to-End Encryption (planned)</span>
 
-The code contains an implementation for direct messages (Olm and Megolm), but it is turned off in v1.0: the switch is fixed when the client is built, and the Android app has no counterpart yet. It is to return after v1.0. Design: [Encryption Architecture](encryption.md).
+The code contains an implementation for direct messages (Olm and Megolm), but it is turned off in v1.0: the switch is fixed when the app is built, and only the desktop app has it so far, not the browser or the Android app. It is to return after v1.0. Design: [Encryption Architecture](encryption.md).
 
 ---
 

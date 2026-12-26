@@ -40,41 +40,42 @@ and set `COMPOSE_DIR`/`MIGRATIONS_DIR`/`BACKUP_DIR` for the scripts if yours
 differs). Deploys are operator-run, never automated.
 
 ```bash
-# 0. Preflight — fix every ✗ before continuing. The compose stack does not
+# 0. Note what you go back to if the upgrade fails
+cd /opt/kaiku
+git rev-parse HEAD                                         # the checkout
+docker inspect canis-server --format '{{.Config.Image}}'   # the version
+
+# 1. Switch the checkout to the new release (compose file, migrations, scripts)
+git fetch --tags && git checkout v<new-version>
+#    and set KAIKU_VERSION=<new-version> in infra/compose/.env (no leading "v").
+#    Nothing changes for your users yet.
+
+# 2. Preflight: fix every ✗ before continuing. The compose stack does not
 #    publish the server's port, so point the health check at your domain:
-HEALTH_URL=https://<your-domain>/health /opt/kaiku/infra/scripts/upgrade-preflight.sh
-# Note the printed "Current server image" digest, and the running version:
-docker inspect canis-server --format '{{.Config.Image}}'   # your rollback target
+HEALTH_URL=https://<your-domain>/health infra/scripts/upgrade-preflight.sh
 
-# 1. Update the checkout (compose file and migrations of the new release)
-cd /opt/kaiku && git fetch --tags && git checkout v<new-version>
-
-#    Run the preflight again now: its migration check (5) and its PostgreSQL
-#    check (7) compare the checkout with the database, so they only say
-#    something about the new release after this step.
-HEALTH_URL=https://<your-domain>/health /opt/kaiku/infra/scripts/upgrade-preflight.sh
-
-#    Fetch the new images while the old server is still running
+# 3. Fetch the new images while the old server is still running
 cd infra/compose
-#    set KAIKU_VERSION=<new-version> in .env (no leading "v")
 docker compose pull server web
 
-# 2. Stop the server and take a backup. After new migrations this backup is the
+# 4. Stop the server and take a backup. After new migrations this backup is the
 #    only way back (Rollback B), so nothing may be written after it.
+#    The new release starts only when the backup worked. If it did not:
+#    `docker start canis-server` brings the old server back.
 docker stop canis-server
-/opt/kaiku/infra/scripts/backup.sh
+../scripts/backup.sh && docker compose up -d   # add --profile monitoring if you run it
 
-# 3. Start the new release
-docker compose up -d                     # add --profile monitoring if you run it
+# 5. Caddy reads its settings from a file of the checkout, but only at the start
+docker compose restart caddy
 
-# 4. Verify
+# 6. Verify
 curl -sf https://<your-domain>/health
 docker logs canis-server --since 5m | grep -iE 'error|migrat' | head
 # In the app: log in, open a channel, send a message, join voice briefly.
 ```
 
 Migrations ship in the server image and apply automatically on server start.
-Watch the logs in step 4 — a migration failure leaves the server
+Watch the logs in step 6 — a migration failure leaves the server
 crash-looping and is your signal to roll back.
 
 `infra/scripts/deploy.sh` is not a general deploy tool: it connects to one fixed
@@ -91,20 +92,19 @@ host. Use the steps above.
 
 ### A. New version misbehaves, no new migrations ran
 
-Go back to the previous version (the one noted in step 0) and restart:
+Go back to what you noted in step 0 and restart:
 
 ```bash
-cd /opt/kaiku/infra/compose
+cd /opt/kaiku && git checkout <previous-commit>
+cd infra/compose
 # set KAIKU_VERSION=<previous-version> in .env
-docker compose pull server web
-docker compose up -d server web
+docker compose up -d --no-deps server web
+docker compose restart caddy
 curl -sf https://<your-domain>/health
 ```
 
-Alternatively pin the digest printed by the preflight by editing the `server`
-image line in `docker-compose.yml` to
-`ghcr.io/detair/kaiku-server@sha256:<previous-digest>`, and revert that edit
-after the next successful upgrade.
+`--no-deps` keeps the older compose file from replacing PostgreSQL and the other
+services as well.
 
 ### B. New migrations ran (schema changed)
 
@@ -114,8 +114,11 @@ not know (`migration … was previously applied but is missing in the resolved
 migrations`). Going back to the previous image alone therefore never works.
 
 1. Stop the server: `docker stop canis-server`.
-2. Restore the database from the backup of step 2 with the **Restore:
-   PostgreSQL** procedure in [backup-restore-runbook.md](backup-restore-runbook.md).
+2. Restore the database from the backup of step 4: **steps 2 to 4** of
+   **Restore: PostgreSQL** in
+   [backup-restore-runbook.md](backup-restore-runbook.md). Do **not** run its
+   step 5: `docker start` would start the new version again, which applies its
+   migrations to the restored database.
 3. Start the previous version as in (A).
 
 Messages sent since that backup are lost, which is why it is taken with the
@@ -148,12 +151,14 @@ To move the data to the new major version:
 ```bash
 cd /opt/kaiku/infra/compose
 docker stop canis-server
-/opt/kaiku/infra/scripts/backup.sh                       # note the .sql.gz it prints
+/opt/kaiku/infra/scripts/backup.sh                       # note the .sql.gz it prints; stop here if it fails
 docker compose stop postgres && docker compose rm -f postgres
 docker volume ls | grep postgres                         # usually compose_postgres_data
 # Keep the old data: copy the volume, then empty the original
-docker run --rm -v compose_postgres_data:/from:ro -v kaiku_postgres_old:/to alpine cp -a /from/. /to/
-docker volume rm compose_postgres_data
+# (the original goes only when the copy worked)
+docker volume create kaiku_postgres_old
+docker run --rm -v compose_postgres_data:/from:ro -v kaiku_postgres_old:/to alpine \
+    sh -c '[ -z "$(ls -A /to)" ] && cp -a /from/. /to/' && docker volume rm compose_postgres_data
 # Remove POSTGRES_IMAGE from .env, then start the new, empty PostgreSQL
 docker compose up -d postgres
 ```

@@ -24,7 +24,7 @@ Text Message (plaintext)
 |------|---------|
 | `mod.rs` | Module root — exports `CryptoManager`, `ClaimedPrekey`, `PrekeyForUpload`, `PrekeyInfo` |
 | `manager.rs` | `CryptoManager` — session management, encrypt/decrypt for Olm and Megolm |
-| `store.rs` | `LocalKeyStore` — encrypted SQLite storage (SQLCipher) for accounts, sessions, and metadata |
+| `store.rs` | `LocalKeyStore` — SQLite storage for accounts, sessions, and metadata; the values are encrypted with AES-256-GCM |
 
 ### Protocol Support
 
@@ -55,7 +55,7 @@ Text Message (plaintext)
 
 ## LocalKeyStore (store.rs)
 
-Encrypted SQLite database using SQLCipher with Argon2id key derivation.
+SQLite database (plain `rusqlite`) whose values are encrypted with AES-256-GCM; the key is derived with Argon2id.
 
 **Tables:**
 - `olm_account` — Serialized Olm account (one per device)
@@ -106,7 +106,7 @@ Encrypted SQLite database using SQLCipher with Argon2id key derivation.
 - **Identity Keys**: Long-lived, encrypted at rest with Argon2id-derived key
 - **Session Keys**: Ephemeral, rotated per session
 - **One-time Keys**: Pre-generated, deleted after use
-- **Local DB**: SQLCipher-encrypted SQLite
+- **Local DB**: SQLite with AES-256-GCM encrypted values
 
 ### Forward Secrecy
 - **Olm:** Built-in via Double Ratchet
@@ -154,7 +154,7 @@ Tests: `test_store_account_roundtrip`, `test_store_session_roundtrip`, `test_sto
 
 ### Key Management is Hard
 - **Bad:** Storing keys in plaintext
-- **Good:** SQLCipher-encrypted local storage with Argon2id KDF
+- **Good:** Local storage with AES-256-GCM encrypted values and Argon2id KDF
 
 ### Fallback to Plaintext
 - **Bad:** Disabling E2EE if keys fail to load

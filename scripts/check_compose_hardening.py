@@ -95,7 +95,7 @@ def check_compose(content: str, errors: list[str]) -> None:
 
 
 def check_pinned_images(content: str, label: str, errors: list[str]) -> None:
-    """Every image has a version or a digest, so `up -d` never changes it.
+    """Every image has a digest or a version (at least `X.Y`), so `up -d` never changes it.
 
     An override such as `${POSTGRES_IMAGE:-image}` counts with its default.
     """
@@ -104,8 +104,8 @@ def check_pinned_images(content: str, label: str, errors: list[str]) -> None:
         if "@sha256:" in image:
             continue
         tag = image.rpartition("/")[2].partition(":")[2]
-        if tag in ("", "latest"):
-            errors.append(f"{label}: image without a version: {ref}")
+        if not re.match(r"v?\d+\.\d+|\$\{KAIKU_VERSION:\?", tag):
+            errors.append(f"{label}: image without a full version: {ref}")
 
 
 def check_env_beta(content: str, errors: list[str]) -> None:

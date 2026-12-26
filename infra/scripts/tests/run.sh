@@ -59,6 +59,13 @@ rm -f "$WORK/hook"
 BACKUP_ON_FAILURE="touch '$WORK/hook'" BACKUP_DIR="$OK_DIR" BACKUP_RUSTFS=false "$SCRIPTS/backup.sh" >/dev/null 2>&1
 check "backup hook: silent when the backup works" test ! -e "$WORK/hook"
 
+# --- backup: object storage -----------------------------------------------------
+VOL_DIR="$WORK/vol"
+BACKUP_DIR="$VOL_DIR" "$SCRIPTS/backup.sh" >"$WORK/vol.out" 2>&1
+rc=$?
+check "backup rustfs: a missing volume is a failure" test "$rc" -eq 1
+check "backup rustfs: the database dump is kept" bash -c "ls '$VOL_DIR'/kaiku-2*.sql.gz >/dev/null"
+
 check "backup: exec used in-container POSTGRESQL_PASSWORD" grep -q 'POSTGRESQL_PASSWORD' "$FAKE_DOCKER_LOG"
 
 # --- backup: truncated dump (docker exits 0, no trailer) -----------------------

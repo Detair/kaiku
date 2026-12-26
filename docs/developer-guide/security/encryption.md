@@ -29,7 +29,7 @@ Voice, video and screen share go through the server (SFU), in calls as well as i
 
 When it is turned on, direct messages use the **Olm** and **Megolm** cryptographic ratchets via the `vodozemac` library (Apache 2.0), ensuring that the server cannot read message content.
 
-> **Implementation status:** 1:1 (Olm) and group direct messages (Megolm) are implemented in the web and desktop client, not in the Android app. Guild channels are only planned.
+> **Implementation status:** 1:1 (Olm) and group direct messages (Megolm) are implemented in the desktop app, not in the browser or the Android app. Guild channels are only planned.
 
 ### 1:1 Direct Messages (Olm)
 - **Algorithm:** Double Ratchet Algorithm (Olm).
@@ -63,7 +63,7 @@ When it is turned on, direct messages use the **Olm** and **Megolm** cryptograph
 - **Identity Keys:** Long-term Curve25519 keys identifying a user/device.
 - **One-Time Keys:** Uploaded to server for initial session establishment (X3DH).
 - **Storage:**
-    - **Tauri Client:** Encrypted SQLite database (`LocalKeyStore`) with AES-256-GCM encryption via SQLCipher.
+    - **Tauri Client:** SQLite database (`LocalKeyStore`) whose account and session values are encrypted with AES-256-GCM.
     - **Key Derivation:** Recovery key → Argon2id → encryption key for SQLite storage.
     - **Recovery Key:** 128-bit random value displayed as Base58-encoded chunks for user backup.
 - **Session Persistence:** Olm and Megolm sessions serialized (pickled) and stored encrypted, survive app restarts.

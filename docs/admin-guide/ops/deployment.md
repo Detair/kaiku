@@ -17,9 +17,10 @@ the data services. To run the web client behind your own reverse proxy, see
 ## Quick Start
 
 ```bash
-# Clone the repository
-git clone https://github.com/Detair/kaiku.git
-cd kaiku
+# Clone the repository (as root; the guides and scripts expect /opt/kaiku)
+git clone https://github.com/Detair/kaiku.git /opt/kaiku
+cd /opt/kaiku
+git checkout v<version>   # the release you want to run
 
 # Copy the example settings next to the compose file and edit them
 cp .env.example infra/compose/.env
@@ -56,20 +57,21 @@ cd infra/compose
 cp .env.beta .env
 nano .env  # Replace all CHANGEME values with generated secrets
 
-# Generate secrets:
-# POSTGRES_PASSWORD=$(openssl rand -base64 24)
+# Generate secrets. Run the commands and paste their output, .env runs none:
+# POSTGRES_PASSWORD=$(openssl rand -hex 24)
 # JWT key pair (Ed25519, base64-encoded PEM):
 #   openssl genpkey -algorithm Ed25519 -out jwt.pem
 #   JWT_PRIVATE_KEY=$(base64 -w0 < jwt.pem)
 #   JWT_PUBLIC_KEY=$(openssl pkey -in jwt.pem -pubout | base64 -w0)
 # MFA_ENCRYPTION_KEY=$(openssl rand -hex 32)
 # VALKEY_PASSWORD=$(openssl rand -hex 24)
+# TURN_SHARED_SECRET=$(openssl rand -hex 32)
 # GRAFANA_ADMIN_PASSWORD=$(openssl rand -base64 16)
 
 # Start with monitoring
 docker compose --profile monitoring up -d
 
-# Set up daily backups
+# Set up daily backups (root's crontab)
 crontab -e
 # Add: 0 3 * * * /opt/kaiku/infra/scripts/backup.sh >> /var/log/kaiku-backup.log 2>&1
 ```
@@ -92,9 +94,10 @@ KAIKU_VERSION=1.0.0-rc.5
 # Your domain (must have DNS pointing to this server)
 DOMAIN=chat.yourdomain.com
 
-# Generate secure passwords
-POSTGRES_PASSWORD=$(openssl rand -base64 24)
-VALKEY_PASSWORD=$(openssl rand -hex 24)   # hex only: it is part of a URL
+# Passwords: one output of `openssl rand -hex 24` each. Hex only, both are part
+# of a URL
+POSTGRES_PASSWORD=...
+VALKEY_PASSWORD=...
 
 # JWT signing key pair (Ed25519, base64-encoded PEM)
 JWT_PRIVATE_KEY=...
@@ -160,13 +163,16 @@ sudo iptables -A INPUT -p udp --dport 49152:49200 -j ACCEPT
 
 ### Optional: TURN Server
 
-For users behind restrictive NATs, configure a TURN server:
+For users behind restrictive NATs. The stack contains a TURN server (coturn); it
+and the server share a secret:
 
 ```bash
-TURN_SERVER=turn:turn.yourdomain.com:3478
-TURN_USERNAME=voicechat
-TURN_CREDENTIAL=your-turn-password
+TURN_SERVER=turn:chat.yourdomain.com:3478
+TURN_SHARED_SECRET=...   # output of: openssl rand -hex 32
 ```
+
+For a TURN server of your own with fixed credentials, set `TURN_USERNAME` and
+`TURN_CREDENTIAL` instead and leave `TURN_SHARED_SECRET` empty.
 
 ### Optional: S3 Storage
 
@@ -228,15 +234,15 @@ Make sure `.env` has `OBSERVABILITY_ENABLED=true` (set in `.env.example` and `.e
 Set up automated daily backups:
 
 ```bash
-# Test the backup script
-./infra/scripts/backup.sh
+# Test the backup script (as root: it writes to /var/lib/kaiku/backups)
+/opt/kaiku/infra/scripts/backup.sh
 
-# Add to crontab (daily at 03:00)
+# Add to root's crontab (daily at 03:00)
 crontab -e
 # Add: 0 3 * * * /opt/kaiku/infra/scripts/backup.sh >> /var/log/kaiku-backup.log 2>&1
 ```
 
-Backups are saved to `/var/lib/kaiku/backups/` with 7-day retention. Configure via environment variables — see the script header for options.
+Backups are saved to `/var/lib/kaiku/backups/` with 7-day retention. Configure via environment variables — see the script header for options, among them `BACKUP_ON_FAILURE`, a command that tells you when a backup fails. The backups do not contain `infra/compose/.env`: keep a copy of it elsewhere.
 
 To restore, follow the
 [backup and restore runbook](../../ops/backup-restore-runbook.md): it restores
@@ -283,25 +289,12 @@ docker compose up -d server
 
 ## Updating
 
-Back up first (see [Upgrade playbook](../../ops/upgrade-playbook.md), which also
-covers rollback). Then switch to the new release:
+Follow the [upgrade playbook](../../ops/upgrade-playbook.md): check, back up,
+switch the release, verify, and the way back. The server migrates its database
+when it starts, and after that only the backup leads back to the old version.
 
-```bash
-cd kaiku
-git fetch --tags && git checkout v<version>   # compose file and migrations of that release
-cd infra/compose
-# set KAIKU_VERSION=1.0.0-rc.5 in .env
-docker compose pull server web
-docker compose up -d
-```
-
-The versions of the other services (PostgreSQL, Valkey, RustFS, coturn) are fixed
-in the compose file and change only with a release. Run
-`infra/scripts/upgrade-preflight.sh` before `up -d`: among other things it compares
-the PostgreSQL version of your data with the one the compose file starts.
-
-The server applies database migrations itself when it starts. Check
-`docker compose logs server` and `https://<your domain>/health` afterwards.
+The versions of the other services (PostgreSQL, Valkey, RustFS, coturn, Caddy) are
+fixed in the compose file and change only with a release of Kaiku.
 
 **Desktop app and release candidates.** The desktop app updates itself only
 between final releases. A release candidate is updated by hand: install the

@@ -237,7 +237,7 @@ A publish via `workflow_dispatch` with `dry_run=false` passes the
 ## 5. Cut an RC
 
 Before that, in a PR of its own: raise the pinned images (PostgreSQL, Valkey,
-RustFS, coturn) in `infra/compose/docker-compose.yml`, `docker-compose.dev.yml` and
+RustFS, coturn, Caddy) in `infra/compose/docker-compose.yml`, `docker-compose.dev.yml` and
 `scripts/compose-dev.sh`. They get security fixes only this way. Bitnami has no
 version tags, take the digest:
 

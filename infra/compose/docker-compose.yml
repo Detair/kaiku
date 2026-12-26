@@ -198,7 +198,7 @@ services:
   # Caddy — Reverse Proxy (server paths to the server, the rest to web)
   # ==========================================================================
   caddy:
-    image: caddy:2-alpine
+    image: caddy:2.11.9-alpine
     container_name: canis-caddy
     restart: unless-stopped
     ports:

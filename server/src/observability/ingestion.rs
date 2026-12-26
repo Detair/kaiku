@@ -908,7 +908,7 @@ mod tests {
     async fn stop_hands_out_what_is_waiting_and_ends() {
         // The sender stays alive, as in the global subscriber.
         let (tx, mut rx) = mpsc::channel(4096);
-        for i in 0..BATCH_CAPACITY * 2 + 1 {
+        for i in 0..=BATCH_CAPACITY * 2 {
             tx.try_send(i).unwrap();
         }
         let stop = CancellationToken::new();
