@@ -229,7 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
-- The server stops cleanly and within ten seconds when its container is stopped or restarted: running requests finish and the last logs and metrics are saved. Before, it was cut off.
+- The server stops cleanly and within ten seconds when its container is stopped or restarted, also while it is still starting: running requests, webhook deliveries and push messages get time to finish, and the last logs and metrics are saved. Before, it was cut off.
+- The deployment guide creates a database password that works in every case (some of the ones suggested before kept the server from starting) and explains how to set up the bundled storage for uploads.
 - Client: a chat-only sign-in without a passkey now says exactly how to add a passkey for the computer, in the banner and in the security settings.
 - Client: in the desktop app and in browsers other than Firefox, avatars are now round, icons have their intended size, selected options and primary buttons show their accent background, QR codes have a white background, and clickable items show a hand cursor. These styles were dropped from the app's CSS; Firefox already showed them.
 - The message for actions that need a full session now says that a computer needs a passkey sign-in and that a phone can do it in the Kaiku app.

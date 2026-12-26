@@ -82,7 +82,8 @@ docker stop canis-server
 docker exec canis-postgres sh -c 'PGPASSWORD="$POSTGRESQL_PASSWORD" psql -U "$POSTGRESQL_USERNAME" -d postgres \
     -c "DROP DATABASE IF EXISTS voicechat_restore;" \
     -c "CREATE DATABASE voicechat_restore OWNER voicechat;"'
-gunzip -c /var/lib/kaiku/backups/kaiku-<ts>.sql.gz | \
+gzip -t /var/lib/kaiku/backups/kaiku-<ts>.sql.gz && \
+  gunzip -c /var/lib/kaiku/backups/kaiku-<ts>.sql.gz | \
   docker exec -i canis-postgres sh -c 'PGPASSWORD="$POSTGRESQL_PASSWORD" psql -v ON_ERROR_STOP=1 -U "$POSTGRESQL_USERNAME" -d voicechat_restore'
 # Any ERROR: stop here. The running database is untouched so far.
 

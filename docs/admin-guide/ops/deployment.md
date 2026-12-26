@@ -187,7 +187,17 @@ S3_SECRET_KEY=your-secret-key
 
 Compose hands `S3_ACCESS_KEY` and `S3_SECRET_KEY` to the server as
 `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. The bundled `rustfs` service
-is used when `S3_ENDPOINT=http://rustfs:9000`; it takes the same two keys.
+is used when `S3_ENDPOINT=http://rustfs:9000`; it takes the same two keys. Its
+storage is empty at first. Create the bucket once and restart the server, which
+turns uploads off when it does not find the bucket at start:
+
+```bash
+docker exec canis-rustfs sh -c 'curl -sS -X PUT -w "%{http_code}\n" \
+  --aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" \
+  http://localhost:9000/voicechat'   # prints 200
+docker compose restart server
+docker compose logs server | grep 'S3 storage connected'
+```
 
 ### Optional: SSO/OIDC
 

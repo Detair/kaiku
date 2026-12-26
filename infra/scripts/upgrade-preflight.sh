@@ -112,7 +112,8 @@ if (cd "$COMPOSE_DIR" && docker compose config -q 2>/dev/null); then
 else
     fail "docker compose config is invalid — fix before deploying"
 fi
-server_image=$(docker inspect -f '{{.Config.Image}}' canis-server 2>/dev/null || true)
+# .Image, not the tag: the tag may point to a newer image by now
+server_image=$(docker inspect -f '{{.Image}}' canis-server 2>/dev/null || true)
 current_image=""
 if [ -n "$server_image" ]; then
     current_image=$(docker image inspect --format '{{index .RepoDigests 0}}' "$server_image" 2>/dev/null || true)

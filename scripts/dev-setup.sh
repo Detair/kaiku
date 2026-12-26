@@ -406,9 +406,9 @@ cd "${PROJECT_ROOT}"
 
 if $HAS_SQLX; then
     log_info "Running database migrations..."
-    # sqlx reads DATABASE_URL from .env
-    sqlx database create 2>/dev/null || true
-    sqlx migrate run --source server/migrations
+    # DATABASE_URL comes from .env, not from the shell that runs this script
+    env -u DATABASE_URL sqlx database create 2>/dev/null || true
+    env -u DATABASE_URL sqlx migrate run --source server/migrations
     log_success "Migrations completed"
 else
     log_info "Without sqlx-cli the server applies the migrations when it starts"

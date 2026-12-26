@@ -101,5 +101,5 @@ make docker-down
 - **Valkey** must be reachable at server start. During a later outage, general API and WebSocket rate limits fail open; authentication limits answer 503 unless `RATE_LIMIT_FAIL_OPEN=true` (`server/src/ratelimit/`)
 - **S3** is optional: without credentials, or if the check at start fails, file uploads are disabled
 - **Voice**: SFU (not MCU), the server forwards RTP and clients mix audio. UDP ports are ephemeral unless `VOICE_UDP_PORT_MIN`/`MAX` are set
-- **E2EE**: text via vodozemac (Olm/Megolm); voice media uses DTLS-SRTP terminated at the server
+- **E2EE**: turned off in v1.0 (`client/src/lib/featureFlags.ts`), messages are stored in plain text; the implementation for DMs uses vodozemac (Olm/Megolm); voice media uses DTLS-SRTP terminated at the server
 - **Tech debt**: `docs/developer-guide/project/tech-debt.md`; roadmap next to it

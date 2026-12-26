@@ -104,7 +104,8 @@ curl -sf https://<your-domain>/health
 ```
 
 `--no-deps` keeps the older compose file from replacing PostgreSQL and the other
-services as well.
+services as well. Releases up to 1.0.0-rc.5 call their server image `latest`:
+going back to one of them, do not pull, the image is still on the host.
 
 ### B. New migrations ran (schema changed)
 

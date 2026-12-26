@@ -33,7 +33,7 @@ docker run --rm --network container:canis-dev-rustfs --entrypoint sh minio/mc -c
 - After running `docker compose down -v` (removes volumes)
 - If file uploads return "Bucket not found" errors
 
-See [File Uploads Development Guide](../docs/development/file-uploads.md) for complete setup instructions.
+See [File Uploads Development Guide](../docs/developer-guide/development/file-uploads.md) for complete setup instructions.
 
 ## Documentation Governance
 

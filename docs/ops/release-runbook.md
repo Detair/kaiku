@@ -243,7 +243,7 @@ version tags, take the digest:
 
 ```sh
 docker buildx imagetools inspect bitnami/postgresql:latest   # "Digest:", and the version:
-docker run --rm --entrypoint postgres bitnami/postgresql:latest --version
+docker run --rm --entrypoint postgres bitnami/postgresql@<digest> --version
 ```
 
 A new PostgreSQL **major** version does not open the old data: leave it for a
