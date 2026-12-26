@@ -26,7 +26,7 @@ describe("serverPicture", () => {
 
   it("keeps complete addresses, and has none for a missing picture", () => {
     env.tauri = true;
-    for (const complete of ["https://cdn.example/a.png", "blob:https://x/1", "data:image/png;base64,AA=="]) {
+    for (const complete of ["https://cdn.example/a.png", "//cdn.example/a.png", "blob:https://x/1", "data:image/png;base64,AA=="]) {
       expect(serverPicture(complete)).toBe(complete);
     }
     expect(serverPicture(null)).toBeUndefined();

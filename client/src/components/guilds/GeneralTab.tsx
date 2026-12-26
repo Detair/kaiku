@@ -43,6 +43,7 @@ const GeneralTab: Component<GeneralTabProps> = (props) => {
   const [tags, setTags] = createSignal<string[]>([]);
   const [tagInput, setTagInput] = createSignal("");
   const [bannerUrl, setBannerUrl] = createSignal("");
+  const [savedBannerUrl, setSavedBannerUrl] = createSignal("");
   const [loading, setLoading] = createSignal(true);
   const [savingCount, setSavingCount] = createSignal(0);
   const saving = () => savingCount() > 0;
@@ -53,6 +54,8 @@ const GeneralTab: Component<GeneralTabProps> = (props) => {
   const isValidBannerUrl = createMemo(() => {
     const url = trimmedBannerUrl();
     if (!url) return false;
+    // A banner uploaded to this server is named by its path.
+    if (url === savedBannerUrl() && url.startsWith("/api/files/")) return true;
     try {
       return new URL(url).protocol === "https:";
     } catch {
@@ -90,6 +93,7 @@ const GeneralTab: Component<GeneralTabProps> = (props) => {
       setDiscoverable(settings.discoverable);
       setTags(settings.tags ?? []);
       setBannerUrl(settings.banner_url ?? "");
+      setSavedBannerUrl(settings.banner_url ?? "");
       setPromptDismissed(settings.discovery_prompt_dismissed);
     } catch (err) {
       console.error("Failed to load guild settings:", err);
@@ -218,7 +222,12 @@ const GeneralTab: Component<GeneralTabProps> = (props) => {
       return;
     }
     try {
-      await saveSetting({ banner_url: url });
+      // What is stored already needs no request; the server accepts only
+      // https addresses here, not the path of an uploaded banner.
+      if ((url ?? "") !== savedBannerUrl()) {
+        await saveSetting({ banner_url: url });
+        setSavedBannerUrl(url ?? "");
+      }
       showToast({
         type: "success",
         title: "Saved",
