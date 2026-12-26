@@ -34,6 +34,11 @@ docker compose up -d
 docker compose logs -f server
 ```
 
+A new server starts with registration closed. Its log shows a line
+`First account: enter the server setup code …`: open `https://<your domain>` and
+create your account with that code, it becomes the admin. See
+[First run](../self-hosting.md#first-run-the-first-account).
+
 Docker Compose reads `.env` from the directory of the compose file, so the file
 must live in `infra/compose/`.
 

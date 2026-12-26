@@ -510,7 +510,7 @@ fn spawn_bounded_sends(
         }
     }
     let state = state.clone();
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         use futures::StreamExt as _;
         futures::stream::iter(by_recipient)
             .for_each_concurrent(FOLLOW_UP_PARALLEL, |(recipient, list)| {
@@ -577,7 +577,7 @@ pub fn spawn_delivery(state: &AppState, event_ids: Vec<Uuid>) {
         return;
     }
     let state = state.clone();
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         if let Err(e) = deliver(&state, &event_ids).await {
             tracing::warn!(error = %e, "notice delivery failed; the sweep retries");
         }
@@ -588,7 +588,7 @@ pub fn spawn_delivery(state: &AppState, event_ids: Vec<Uuid>) {
 /// that recorded events without returning their ids, e.g. a cascade).
 pub fn spawn_pending_delivery(state: &AppState) {
     let state = state.clone();
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         if let Err(e) = deliver_pending_from_request(&state).await {
             tracing::warn!(error = %e, "notice delivery failed; the sweep retries");
         }

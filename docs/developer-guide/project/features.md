@@ -54,7 +54,7 @@ View, revoke, and manage active auth sessions. Each session displays a friendly 
 - **Client:** `client/src/components/settings/SessionsSection.tsx`
 
 ### 1.8 First User Setup Wizard
-First registered user automatically receives admin/superuser permissions with PostgreSQL row-level locking to prevent race conditions. Setup wizard configures server name, registration policy (open/invite-only/closed), and optional legal URLs. Compare-and-swap pattern for atomic completion.
+The first account needs the one-time server setup code from the server's output and receives admin permissions, with PostgreSQL row-level locking to prevent race conditions. New servers start with registration closed. Setup wizard configures server name, registration policy (open/invite-only/closed), and optional legal URLs. Compare-and-swap pattern for atomic completion.
 
 - **Server:** `server/src/api/setup.rs` — status, config, complete endpoints
 - **Client:** `client/src/components/SetupWizard.tsx`

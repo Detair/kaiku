@@ -58,9 +58,14 @@ certificate; `PUBLIC_URL` in `.env` must be this address).
 
 ### Create accounts
 
-Create them in the web client (**Create account**). An account needs a passkey, a
-key phone or an authenticator app within 30 minutes, otherwise the server deletes
-it again; the first account becomes the admin and needs a passkey or a key phone.
+Create them in the web client (**Create account**). The first account needs the
+server setup code: the server prints a line `First account: enter the server setup
+code …` while it has no account. It becomes the admin and needs a passkey or a key
+phone. For further accounts, choose **Open** in the set-up wizard; new servers
+start with registration closed.
+
+An account needs a passkey, a key phone or an authenticator app within 30 minutes,
+otherwise the server deletes it again.
 Without a passkey device: Chrome DevTools, **More tools**, **WebAuthn**, enable the
 virtual authenticator.
 

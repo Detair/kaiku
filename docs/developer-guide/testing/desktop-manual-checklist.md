@@ -9,7 +9,7 @@ once per OS before a release and record the result in the table at the bottom.
 - **Server:** the dev stack, served over HTTPS by Caddy with `tls internal` on the dev host. Install the Caddy root CA on each test PC: the bundled CSP only allows `https:` and `wss:` connections.
 - **Package:** download from the PR's CI artifacts: `tauri-linux`, `tauri-windows`, `tauri-macos`.
 - **Server address:** set the environment variable `KAIKU_SERVER_URL=https://<dev-host>` before launching, so CI-built packages point at the dev stack (the variable is not visible to normal users).
-- **Users:** create two accounts in the web client (**Create account**). Each needs a passkey, a key phone or an authenticator app within 30 minutes, otherwise the server deletes it again; the first account of a server needs a passkey or a key phone.
+- **Users:** create two accounts in the web client (**Create account**). Each needs a passkey, a key phone or an authenticator app within 30 minutes, otherwise the server deletes it again; the first account of a server needs the server setup code from the server's log and a passkey or a key phone; then set registration to **Open** in the set-up wizard for the second one.
 - **Second participant:** a browser logged in as another test user (for DMs and voice).
 - Open the devtools console where a row asks for it (right-click, Inspect, in debug/dev-enabled builds).
 
