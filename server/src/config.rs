@@ -91,8 +91,8 @@ pub struct Config {
     /// nothing. A download that started in time is not cut off.
     pub s3_presign_expiry: i64,
 
-    /// Public S3 base URL for client-facing file URLs (e.g., avatar images).
-    /// When set, file URLs use this instead of the internal S3 endpoint.
+    /// Public S3 base URL. When set, links to attachments are presigned URLs
+    /// at this address; otherwise see [`Config::storage_is_public`].
     /// Example: `https://kaiku.pmind.de/s3`
     pub s3_public_url: Option<String>,
 
@@ -382,6 +382,16 @@ impl Config {
     #[must_use]
     pub fn has_s3_credentials(&self) -> bool {
         s3_credentials_present(self.s3_access_key.as_deref(), self.s3_secret_key.as_deref())
+    }
+
+    /// Whether a viewer's browser can reach the object storage, so that file
+    /// links may point to it: `S3_PUBLIC_URL` names its public address, or
+    /// it is AWS S3 itself (no `S3_ENDPOINT`). A bare `S3_ENDPOINT` is the
+    /// address the *server* uses (`http://rustfs:9000` in the bundled
+    /// set-up); files then go through this server.
+    #[must_use]
+    pub const fn storage_is_public(&self) -> bool {
+        self.s3_public_url.is_some() || self.s3_endpoint.is_none()
     }
 
     /// CORS origins the server actually allows.

@@ -9,8 +9,8 @@ use vc_server::permissions::GuildPermissions;
 
 use super::helpers::{
     add_guild_member, create_channel, create_dm_channel, create_guild_with_default_role,
-    create_test_user, fresh_test_app_with_s3_and_pool, generate_access_token, insert_message,
-    rustfs_available, TestApp,
+    create_test_user, fresh_test_app_with_s3_and_config, fresh_test_app_with_s3_and_pool,
+    generate_access_token, insert_message, rustfs_available, test_s3_endpoint, TestApp,
 };
 
 fn member_perms() -> GuildPermissions {
@@ -679,5 +679,154 @@ async fn query_token_still_works_and_stays_out_of_traces(pool: PgPool) {
     assert!(
         !recorded.contains(signature),
         "the token reached a span or event: {recorded}"
+    );
+}
+
+/// `GET uri` without credentials.
+async fn anonymous(app: &TestApp, uri: &str) -> axum::http::Response<Body> {
+    let req = TestApp::request(Method::GET, uri)
+        .body(Body::empty())
+        .unwrap();
+    app.oneshot(req).await
+}
+
+/// The link the server hands out for the attachment (or its variant).
+async fn link_of(app: &TestApp, token: &str, attachment: Uuid, query: &str) -> String {
+    let req = TestApp::request(
+        Method::GET,
+        &format!("/api/messages/attachments/{attachment}/url{query}"),
+    )
+    .header("Authorization", format!("Bearer {token}"))
+    .body(Body::empty())
+    .unwrap();
+    let resp = app.oneshot(req).await;
+    assert_eq!(resp.status(), 200);
+    let body = super::helpers::body_to_json(resp).await;
+    body["url"].as_str().expect("url").to_string()
+}
+
+async fn body_text(resp: axum::http::Response<Body>) -> String {
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+/// Storage that only the server can reach (`S3_ENDPOINT` without
+/// `S3_PUBLIC_URL`): the link is a path of this server and loads the file
+/// and its variants without a token, each link only its own.
+#[sqlx::test]
+async fn links_go_through_the_server_when_the_storage_is_internal(pool: PgPool) {
+    let Some((app, attachment, token)) = download_fixture(&pool).await else {
+        return;
+    };
+    let base = format!("/api/messages/attachments/{attachment}/download?");
+    let original = link_of(&app, &token, attachment, "").await;
+    let thumbnail = link_of(&app, &token, attachment, "?variant=thumbnail").await;
+    assert!(original.starts_with(&base), "{original}");
+    assert!(thumbnail.starts_with(&base), "{thumbnail}");
+
+    let resp = anonymous(&app, &original).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "text/plain");
+    assert_eq!(resp.headers()["content-security-policy"], "sandbox");
+    assert_eq!(body_text(resp).await, "hello attachment");
+    let resp = anonymous(&app, &thumbnail).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.headers()["content-type"], "image/webp");
+    assert_eq!(body_text(resp).await, "thumb");
+
+    // Changed in any part, the link opens nothing.
+    let sig = original.rsplit_once("&sig=").unwrap().1;
+    let exp: i64 = original
+        .split_once("exp=")
+        .and_then(|(_, rest)| rest.split('&').next())
+        .unwrap()
+        .parse()
+        .unwrap();
+    for changed in [
+        format!("{base}exp={}&sig={sig}", exp + 1),
+        format!("{base}variant=thumbnail&exp={exp}&sig={sig}"),
+        format!("{base}sig={sig}"),
+        format!("{base}exp={exp}&sig="),
+        format!("{base}exp={exp}"),
+        format!(
+            "/api/messages/attachments/{}/download?exp={exp}&sig={sig}",
+            Uuid::now_v7()
+        ),
+    ] {
+        assert_eq!(anonymous(&app, &changed).await.status(), 403, "{changed}");
+    }
+
+    // An expired link.
+    let past = chrono::Utc::now().timestamp() - 1;
+    let expired = vc_server::chat::file_links::signed_path(
+        app.config.auth_hmac_key.as_bytes(),
+        attachment,
+        vc_server::chat::file_links::Variant::Original,
+        past,
+    );
+    assert_eq!(anonymous(&app, &expired).await.status(), 403);
+
+    // The file of a deleted message is gone with every link to it.
+    sqlx::query(
+        "UPDATE messages SET deleted_at = NOW()
+         WHERE id = (SELECT message_id FROM file_attachments WHERE id = $1)",
+    )
+    .bind(attachment)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(anonymous(&app, &original).await.status(), 403);
+}
+
+/// With a public address the link goes straight to the storage.
+#[sqlx::test]
+async fn links_go_to_the_storage_when_it_has_a_public_address(pool: PgPool) {
+    if !rustfs_available().await {
+        eprintln!("skipping: object storage not reachable");
+        return;
+    }
+    let mut config = vc_server::config::Config::default_for_test();
+    config.s3_public_url = Some(test_s3_endpoint());
+    let (app, _bucket) = fresh_test_app_with_s3_and_config(pool.clone(), config).await;
+    let (owner, _) = create_test_user(&pool).await;
+    let guild = create_guild_with_default_role(&pool, owner, member_perms()).await;
+    let channel = create_channel(&pool, guild, "general").await;
+    let message = insert_message(&pool, channel, owner, "file").await;
+    let (attachment, _) = stored_attachment(&app, message).await;
+    let token = generate_access_token(&app.config, owner);
+
+    let link = link_of(&app, &token, attachment, "").await;
+    assert!(link.starts_with(&test_s3_endpoint()), "{link}");
+    assert!(link.contains("X-Amz-Signature="), "{link}");
+}
+
+/// The signature of a link gives access to the file, so it stays out of
+/// spans and log events like the token does.
+#[sqlx::test]
+async fn link_signature_stays_out_of_traces(pool: PgPool) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let Some((app, attachment, token)) = download_fixture(&pool).await else {
+        return;
+    };
+    let link = link_of(&app, &token, attachment, "?variant=thumbnail").await;
+    let capture = Capture::default();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(capture.clone()),
+    );
+    let status = anonymous(&app, &link).await.status();
+    drop(guard);
+    assert_eq!(status, 200);
+
+    let recorded = capture.0.lock().unwrap().clone();
+    assert!(
+        recorded.contains(&format!("/api/messages/attachments/{attachment}/download")),
+        "the request span was not captured: {recorded}"
+    );
+    let signature = link.rsplit_once("sig=").unwrap().1;
+    assert!(
+        !recorded.contains(signature),
+        "the signature reached a span or event: {recorded}"
     );
 }

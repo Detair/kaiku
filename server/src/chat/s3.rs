@@ -105,7 +105,8 @@ impl S3Client {
 
         // Build presign client with public endpoint for browser-accessible presigned URLs.
         // When S3_PUBLIC_URL is set, presigned URLs point to the public proxy.
-        // When unset (dev mode), presigning uses the same internal client.
+        // When unset, presigning uses the same client; attachment links use it
+        // only if viewers can reach that address (`Config::storage_is_public`).
         let presign_client = if let Some(public_url) = &config.s3_public_url {
             let mut presign_builder = aws_sdk_s3::Config::builder()
                 .region(Region::new(
@@ -371,6 +372,25 @@ impl S3Client {
             .map_err(|e| S3Error::Download(e.to_string()))?;
 
         Ok(output.body)
+    }
+
+    /// Like [`get_object_stream`](Self::get_object_stream), with `None` for
+    /// an object that does not exist.
+    pub async fn find_object_stream(&self, key: &str) -> Result<Option<ByteStream>, S3Error> {
+        let get_future = self
+            .client
+            .get_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send();
+        match tokio::time::timeout(Duration::from_secs(30), get_future).await {
+            Err(_) => Err(S3Error::Download(
+                "S3 download timed out after 30 seconds".to_string(),
+            )),
+            Ok(Ok(output)) => Ok(Some(output.body)),
+            Ok(Err(e)) if e.as_service_error().is_some_and(|e| e.is_no_such_key()) => Ok(None),
+            Ok(Err(e)) => Err(S3Error::Download(e.to_string())),
+        }
     }
 
     /// Get the bucket name.

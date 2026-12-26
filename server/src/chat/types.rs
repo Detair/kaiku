@@ -546,10 +546,12 @@ pub struct SignedUrlQuery {
     pub variant: Option<String>,
 }
 
-/// Response containing a presigned S3 download URL.
+/// Response containing a short-lived download link.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SignedUrlResponse {
-    /// Presigned S3 URL for direct download.
+    /// The link: an absolute storage URL, or a path on this server (starting
+    /// with `/`) when the storage cannot be reached from outside. Resolve it
+    /// against the server's address.
     pub url: String,
     /// Duration in seconds from generation until the URL expires.
     pub expires_in: i64,
@@ -557,13 +559,15 @@ pub struct SignedUrlResponse {
 
 /// Query parameters for download endpoint.
 ///
-/// The deprecated `token` parameter never reaches this struct: it is taken
-/// off the URI by `uploads::strip_download_token` and handed over as a
-/// request extension.
+/// The signature of a link and the deprecated `token` never reach this
+/// struct: they are taken off the URI by `uploads::strip_download_secrets`
+/// and handed over as request extensions.
 #[derive(Debug, Deserialize)]
 pub struct DownloadQuery {
     /// Optional variant to download: "thumbnail" (256px) or "medium" (1024px).
     pub variant: Option<String>,
+    /// When a signed link expires (Unix seconds).
+    pub exp: Option<i64>,
 }
 
 // ============================================================================

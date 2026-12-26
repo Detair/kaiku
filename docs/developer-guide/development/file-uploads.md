@@ -183,7 +183,7 @@ AWS_SECRET_ACCESS_KEY=<b2-application-key>
 - Never use default dev credentials in production
 - Always use HTTPS (`https://`) endpoints in production
 - Set restrictive bucket policies (private buckets)
-- Use presigned URLs for temporary access (default: 1 hour)
+- Links to files are short-lived (`S3_PRESIGN_EXPIRY`, default 5 minutes)
 - Rotate AWS credentials regularly in production
 
 ## Architecture
@@ -195,7 +195,11 @@ File upload flow:
 3. **Server** uploads to S3 with key: `attachments/{channel_id}/{message_id}/{file_id}.{ext}`
 4. **Server** stores metadata in `message_attachments` table
 5. **Server** broadcasts message with attachment info via WebSocket
-6. **Client** requests file via `/api/messages/attachments/{id}/download`
-7. **Server** streams file from S3 with presigned URL or direct proxy
+6. **Client** asks for a link with `GET /api/messages/attachments/{id}/url` (access token in the header)
+7. **Server** checks access and answers with a short-lived link: a presigned storage URL if clients can
+   reach the storage (`S3_PUBLIC_URL` set, or AWS S3), otherwise a signed path of its own
+   (`/api/messages/attachments/{id}/download?exp=…&sig=…`). Clients resolve a path against the server's address
+8. The browser loads the file from that link, without the access token in the URL
 
-All file downloads require authentication (JWT token in header or query parameter).
+A client can also load `/api/messages/attachments/{id}/download` directly with the access token in the
+`Authorization` header. The access token as `?token=` is deprecated.

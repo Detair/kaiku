@@ -238,6 +238,7 @@ use utoipa::{Modify, OpenApi};
         // Emojis
         crate::guild::emojis::list_emojis,
         crate::guild::emojis::get_emoji,
+        crate::guild::emojis::get_emoji_image,
         crate::guild::emojis::create_emoji,
         crate::guild::emojis::update_emoji,
         crate::guild::emojis::delete_emoji,

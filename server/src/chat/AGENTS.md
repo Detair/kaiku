@@ -107,7 +107,7 @@ S3_REGION=us-east-1
 S3_BUCKET=voicechat-uploads
 S3_ACCESS_KEY=AKIA...
 S3_SECRET_KEY=...
-S3_PUBLIC_URL=https://cdn.example.com  # Optional CDN
+S3_PUBLIC_URL=https://files.example.com  # Optional: address clients can reach; without it links go through the server
 ```
 
 **S3Client Methods**:

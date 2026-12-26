@@ -3,8 +3,8 @@
 //! Handlers for managing custom guild emojis.
 
 use axum::extract::{Multipart, Path, State};
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use fred::interfaces::PubsubInterface;
@@ -144,6 +144,29 @@ pub fn router(max_upload_size: usize) -> Router<AppState> {
             "/{emoji_id}",
             get(get_emoji).patch(update_emoji).delete(delete_emoji),
         )
+}
+
+/// Emoji pictures, without sign-in: an `<img>` cannot send a token. Like
+/// avatars and server banners, a picture is open to whoever knows its
+/// address; the list of a server's emojis is not.
+pub fn public_router() -> Router<AppState> {
+    Router::new().route(
+        "/api/guilds/{id}/emojis/{emoji_id}/image",
+        get(get_emoji_image),
+    )
+}
+
+/// The picture formats an emoji can have: file extension and content type.
+const PICTURE_FORMATS: [(&str, &str); 4] = [
+    ("png", "image/png"),
+    ("webp", "image/webp"),
+    ("gif", "image/gif"),
+    ("jpg", "image/jpeg"),
+];
+
+/// Where the picture of an emoji is stored.
+fn picture_key(guild_id: Uuid, emoji_id: Uuid, extension: &str) -> String {
+    format!("emojis/{guild_id}/{emoji_id}.{extension}")
 }
 
 // ============================================================================
@@ -308,7 +331,7 @@ pub async fn create_emoji(
     let animated = content_type == "image/gif";
     let emoji_id = Uuid::now_v7();
 
-    let s3_key = format!("emojis/{guild_id}/{emoji_id}.{extension}");
+    let s3_key = picture_key(guild_id, emoji_id, extension);
     let image_url = format!("/api/guilds/{guild_id}/emojis/{emoji_id}/image");
 
     // Phase 1 — Reserve DB slot under advisory lock (short-lived).
@@ -394,6 +417,59 @@ pub async fn create_emoji(
     }
 
     Ok(Json(emoji))
+}
+
+/// The picture of an emoji (what `image_url` points to).
+///
+/// `GET /api/guilds/{id}/emojis/{emoji_id}/image`
+#[utoipa::path(
+    get,
+    path = "/api/guilds/{id}/emojis/{emoji_id}/image",
+    tag = "emojis",
+    params(
+        ("id" = Uuid, Path, description = "Guild ID"),
+        ("emoji_id" = Uuid, Path, description = "Emoji ID")
+    ),
+    responses(
+        (status = 200, description = "The picture"),
+        (status = 404, description = "No such emoji"),
+    ),
+)]
+#[tracing::instrument(skip(state))]
+pub async fn get_emoji_image(
+    State(state): State<AppState>,
+    Path((guild_id, emoji_id)): Path<(Uuid, Uuid)>,
+) -> Result<Response, EmojiError> {
+    let emoji = queries::fetch_guild_emoji(&state.db, guild_id, emoji_id).await?;
+    let s3 = state
+        .s3
+        .as_ref()
+        .ok_or_else(|| EmojiError::Storage("File storage not configured".to_string()))?;
+
+    // The row does not say which format was uploaded, only whether it is a
+    // GIF (`animated`).
+    for (extension, content_type) in PICTURE_FORMATS {
+        if emoji.animated != (extension == "gif") {
+            continue;
+        }
+        let key = picture_key(guild_id, emoji_id, extension);
+        let picture = s3
+            .find_object_stream(&key)
+            .await
+            .map_err(|e| EmojiError::Storage(e.to_string()))?;
+        if let Some(stream) = picture {
+            let headers = [
+                (header::CONTENT_TYPE, content_type),
+                // An emoji's picture never changes; the day bounds how long
+                // a deleted one stays in caches.
+                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ];
+            let body = axum::body::Body::new(stream.into_inner());
+            return Ok((headers, body).into_response());
+        }
+    }
+    Err(EmojiError::EmojiNotFound)
 }
 
 /// Update an emoji.
@@ -510,9 +586,8 @@ pub async fn delete_emoji(
 
     // Delete from S3 (best effort)
     if let Some(s3) = &state.s3 {
-        let extensions = ["png", "jpg", "gif", "webp"];
-        for ext in extensions {
-            let key = format!("emojis/{guild_id}/{emoji_id}.{ext}");
+        for (extension, _) in PICTURE_FORMATS {
+            let key = picture_key(guild_id, emoji_id, extension);
             if let Err(e) = s3.delete(&key).await {
                 tracing::warn!(
                     emoji_id = %emoji_id,

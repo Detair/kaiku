@@ -73,6 +73,8 @@ pub enum SecretPurpose {
     PasskeyHandoffCode,
     /// The one-time code for the first account of a server.
     SetupCode,
+    /// The signature of a short-lived attachment link (`chat::file_links`).
+    AttachmentLink,
 }
 
 impl SecretPurpose {
@@ -89,6 +91,7 @@ impl SecretPurpose {
             Self::RegistrationTicket => "registration_ticket",
             Self::PasskeyHandoffCode => "passkey_handoff_code",
             Self::SetupCode => "setup_code",
+            Self::AttachmentLink => "attachment_link",
         }
     }
 }

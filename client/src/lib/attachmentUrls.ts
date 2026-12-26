@@ -2,10 +2,11 @@
  * Attachment URLs for `<img src>`, links and downloads (C24).
  *
  * The access token never goes into a URL. The client asks the server for a
- * short-lived presigned URL (`GET /api/messages/attachments/{id}/url`, with
- * the Authorization header) and caches it until shortly before it expires,
- * so scrolling a message list does not ask again for every render. If the
- * presign request fails (e.g. storage without presigning), a file of at
+ * short-lived link (`GET /api/messages/attachments/{id}/url`, with the
+ * Authorization header) and caches it until shortly before it expires, so
+ * scrolling a message list does not ask again for every render. The link is
+ * a presigned storage URL, or a signed path of the server when the storage
+ * cannot be reached from outside. If the request fails, a file of at
  * most `BLOB_FALLBACK_MAX_BYTES` is fetched with the Authorization header
  * and shown from a blob URL; those blob URLs are owned by this cache and
  * revoked when evicted or cleared.
@@ -100,6 +101,13 @@ function touch(key: string, entry: Entry): void {
   cache.set(key, entry);
 }
 
+/** The link with the server's address in front if it is one of its paths. */
+async function absoluteLink(link: string): Promise<string> {
+  if (!link.startsWith("/")) return link;
+  const { baseUrl } = await getAuthContext();
+  return `${baseUrl}${link}`;
+}
+
 /** Fallback: fetch with the Authorization header and serve a blob URL. */
 async function fetchAsBlob(attachmentId: string, variant?: string): Promise<Blob> {
   const { baseUrl, accessToken } = await getAuthContext();
@@ -142,17 +150,18 @@ async function load(
   const current = () => gen === generation;
   try {
     const signed = await getSignedUrl(attachmentId, variant);
+    const url = await absoluteLink(signed.url);
     if (!current()) throw new AttachmentSessionEndedError();
     const lifetimeMs = Math.max(0, signed.expires_in * 1000);
     // Refresh a minute early; for very short lifetimes, halfway.
     const margin = Math.min(REFRESH_MARGIN_MS, lifetimeMs / 2);
     remember(key, {
       kind: "url",
-      url: signed.url,
+      url,
       refreshAt: Date.now() + lifetimeMs - margin,
       blob: false,
     });
-    return signed.url;
+    return url;
   } catch (err) {
     if (err instanceof AttachmentSessionEndedError || !current()) {
       throw new AttachmentSessionEndedError();

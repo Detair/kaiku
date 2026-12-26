@@ -10,6 +10,7 @@ pub mod dm;
 pub mod dm_search;
 pub mod embeds;
 pub mod error;
+pub mod file_links;
 pub mod files;
 pub mod forum;
 pub(crate) mod media_processing;
@@ -118,9 +119,10 @@ pub fn messages_router(max_upload_size: usize) -> Router<AppState> {
 /// Create public messages router (routes that handle their own auth).
 ///
 /// The download route authenticates with an `Authorization` header
-/// (`optional_auth`: a bad header is refused) or, deprecated, with
-/// `?token=` (moved out of the URI by [`uploads::strip_download_token`]
-/// before any tracing layer sees it).
+/// (`optional_auth`: a bad header is refused), with the signature of a link
+/// from the `/url` endpoint ([`file_links`]) or, deprecated, with `?token=`.
+/// Signature and token are moved out of the URI by
+/// [`uploads::strip_download_secrets`] before any tracing layer sees them.
 pub fn messages_public_router(state: &AppState) -> Router<AppState> {
     Router::new().route(
         "/attachments/{id}/download",
