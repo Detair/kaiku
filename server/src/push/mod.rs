@@ -817,9 +817,10 @@ pub async fn delete_device(
 }
 
 /// Delete every push subscription of one install of `user_id` (a revoked
-/// key device, after its last notice; C19 amendment 3 in C26). Nothing is
-/// deleted when the install was set up as a key device again in the meantime:
-/// the row is then the new device's.
+/// key device, after its last notice; C19 amendment 3 in C26).
+///
+/// Nothing is deleted when the install was set up as a key device again in
+/// the meantime: the row is then the new device's.
 ///
 /// # Errors
 /// The delete failed.
