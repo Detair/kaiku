@@ -106,6 +106,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server and channel settings: rename and delete a channel, rename or delete your server (owner), leave a server (everyone else). Each asks first and names what it removes.
 
 ### Changed
+- The compose file passes more settings from `.env` to the server: `S3_PUBLIC_URL`, `S3_PRESIGN_EXPIRY`, `MAX_UPLOAD_SIZE`, `MAX_AVATAR_SIZE`, `MAX_EMOJI_SIZE`, `SMTP_*`, `KAIKU_OPTIONAL_FEATURES` and `MIN_CLIENT_VERSION_*`. Values you set there earlier without effect now take effect; check your `.env` before updating.
+- `setup-beta.sh` and the guides set up the TURN server over TCP as well as UDP, so people in networks that block UDP can use voice in the browser and on Android. Existing servers: add `,turn:<your-domain>:3478?transport=tcp` to `TURN_SERVER`.
 - The compose stack uses fixed versions of PostgreSQL (18.7), Valkey, RustFS, coturn and Caddy instead of the latest ones, so an update of Kaiku no longer changes your database along the way. **Run `infra/scripts/upgrade-preflight.sh` before the next `docker compose up -d`;** if your data is from an older PostgreSQL, `POSTGRES_IMAGE` keeps it running (see the [upgrade playbook](docs/ops/upgrade-playbook.md)).
 - The upgrade and backup guides say what they left out: after new database migrations only the backup leads back to the previous version, and `infra/compose/.env` is in no backup, so keep a copy of it.
 - README, landing page and security guide no longer promise end-to-end encryption for v1.0. Connections are encrypted; whoever runs the server can read the messages stored on it.
@@ -320,6 +322,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Pictures and files in chats load on servers whose file storage browsers cannot reach, which includes the bundled one: links to them go through the Kaiku server, are valid for a few minutes and contain no access token. If your storage has a public address, set `S3_PUBLIC_URL` and files are loaded from there directly.
+- Custom server emojis show their picture in the emoji picker, the emoji suggestions and the server settings instead of a broken image.
+- Desktop app: profile pictures and server emojis are loaded from your server instead of showing as broken images.
+- Desktop app: watching a screen share works in the installed app, not only in development builds; the app's content policy had blocked the fast path between its window and its native part.
 - A phone that is removed and set up again within moments keeps its notifications.
 - Removing your last passkey in the browser now says why it is refused instead of only that it did not work.
 - The server stops cleanly and within ten seconds when its container is stopped or restarted, also while it is still starting: running requests, webhook deliveries and push messages get time to finish, and the last logs and metrics are saved. Before, it was cut off.
