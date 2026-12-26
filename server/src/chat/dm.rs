@@ -664,13 +664,13 @@ pub async fn upload_dm_icon(
     // Store S3 Key in DB
     queries::set_channel_icon(&state.db, channel_id, &s3_key).await?;
 
-    // Return API URL
-    let icon_url = format!("/api/dm/{channel_id}/icon");
+    let icon_url = super::files::file_url(&s3_key);
 
     Ok(Json(DMIconResponse { icon_url }))
 }
 
-/// Get DM icon (redirects to S3 presigned URL).
+/// Get DM icon (redirects to the picture's own address, which the
+/// conversation's `icon_url` names directly).
 #[utoipa::path(
     get,
     path = "/api/dm/{id}/icon",
@@ -706,15 +706,9 @@ pub async fn get_dm_icon(
         .icon_url
         .ok_or(ChatError::Validation("No icon set".to_string()))?;
 
-    // Generate presigned URL
-    let s3 = state.s3.as_ref().ok_or(ChatError::StorageNotConfigured)?;
-    let presigned_url = s3
-        .presign_get(&s3_key)
-        .await
-        .map_err(|e| ChatError::Storage(e.to_string()))?;
-
-    // Redirect
-    Ok(axum::response::Redirect::temporary(&presigned_url))
+    Ok(axum::response::Redirect::temporary(
+        &super::files::file_url(&s3_key),
+    ))
 }
 
 // ============================================================================

@@ -11,6 +11,7 @@
 
 import { Component, For, Show, createSignal } from "solid-js";
 import { Star, ChevronDown, ChevronRight, Hash, Volume2 } from "lucide-solid";
+import { serverPicture } from "@/lib/serverPicture";
 import { t } from "@/i18n";
 import { favoritesByGuild, isLoading } from "@/stores/favorites";
 import { selectGuild } from "@/stores/guilds";
@@ -70,7 +71,7 @@ const FavoritesSection: Component = () => {
                       }
                     >
                       <img
-                        src={group.guild.icon!}
+                        src={serverPicture(group.guild.icon)}
                         alt={group.guild.name}
                         class="w-4 h-4 rounded object-cover"
                       />

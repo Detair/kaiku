@@ -11,6 +11,7 @@ import {
   onMount,
 } from "solid-js";
 import { X, Compass, Info } from "lucide-solid";
+import { serverPicture } from "@/lib/serverPicture";
 import {
   getGuildSettings,
   updateGuildSettings,
@@ -445,7 +446,7 @@ const GeneralTab: Component<GeneralTabProps> = (props) => {
                   }
                 >
                   <img
-                    src={trimmedBannerUrl()}
+                    src={serverPicture(trimmedBannerUrl())}
                     alt="Banner preview"
                     class="w-full h-full object-cover"
                     onError={() => setBannerLoadError(true)}

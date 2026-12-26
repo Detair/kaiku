@@ -13,6 +13,7 @@ import {
   onMount,
 } from "solid-js";
 import { Phone, Check, X, ShieldCheck } from "lucide-solid";
+import { serverPicture } from "@/lib/serverPicture";
 import { isReadOnlyDM } from "@/lib/kaikuDm";
 import { loadInitialMessages, messagesState } from "@/stores/messages";
 import { t, plural } from "@/i18n";
@@ -270,7 +271,7 @@ const DMConversation: Component = () => {
               }
             >
               <img
-                src={dm()!.icon_url!}
+                src={serverPicture(dm()!.icon_url)}
                 alt={t("dm.header.iconAlt")}
                 class="w-full h-full object-cover"
               />

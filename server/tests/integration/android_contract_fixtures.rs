@@ -425,7 +425,7 @@ fn android_golden_dm_list() {
         channel: dm_channel(
             GROUP_DM_CHANNEL_ID,
             "Weekend plans",
-            Some("/api/dm/icon.png"),
+            Some("avatars/channels/weekend/icon.png"),
         )
         .into(),
         participants: vec![

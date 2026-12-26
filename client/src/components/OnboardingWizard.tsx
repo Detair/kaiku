@@ -22,6 +22,7 @@ import {
   lazy,
   Suspense,
 } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { messageHasCode } from "@/lib/errorCode";
 import {
   Check,
@@ -567,7 +568,7 @@ const OnboardingDialog: Component = () => {
                                 }
                               >
                                 <img
-                                  src={guild.icon_url!}
+                                  src={serverPicture(guild.icon_url)}
                                   alt={""}
                                   class="w-full h-full object-cover"
                                 />

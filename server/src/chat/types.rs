@@ -50,7 +50,7 @@ impl From<db::Channel> for ChannelResponse {
             category_id: ch.category_id,
             guild_id: ch.guild_id,
             topic: ch.topic,
-            icon_url: ch.icon_url.map(|_| format!("/api/dm/{}/icon", ch.id)),
+            icon_url: super::files::maybe_file_url(ch.icon_url),
             user_limit: ch.user_limit,
             position: ch.position,
             max_screen_shares: ch.max_screen_shares,

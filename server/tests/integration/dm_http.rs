@@ -214,3 +214,34 @@ async fn test_leave_dm(pool: PgPool) {
         resp.status()
     );
 }
+
+/// A conversation names its picture by an address an `<img>` can load; the
+/// earlier address leads there too.
+#[sqlx::test]
+async fn a_conversations_picture_has_a_loadable_address(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let (other, _) = create_test_user(&pool).await;
+    let token = generate_access_token(&app.config, user);
+    let (status, dm) = create_dm_via_api(&app, &token, &[other]).await;
+    assert_eq!(status, 201, "{dm}");
+    let id = dm["id"].as_str().expect("conversation id").to_string();
+    let key = format!("avatars/channels/{id}/{}.png", Uuid::now_v7());
+    sqlx::query("UPDATE channels SET icon_url = $2 WHERE id = $1")
+        .bind(Uuid::parse_str(&id).unwrap())
+        .bind(&key)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let address = format!("/api/files/{key}");
+    assert_eq!(list_dms(&app, &token).await[0]["icon_url"], address);
+
+    let req = TestApp::request(Method::GET, &format!("/api/dm/{id}/icon"))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await;
+    assert_eq!(resp.status(), 307);
+    assert_eq!(resp.headers()["location"], address);
+}
