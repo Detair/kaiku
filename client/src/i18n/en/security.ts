@@ -40,6 +40,10 @@ export const security = {
   "security.error.targetSelf": "For your own account, use Set up a phone in your security settings.",
   "security.error.serviceUnavailable": "The server can't do this right now. Please try again in a moment.",
   "security.error.lastStrong": "This is your only phone or passkey. Add another one first.",
+  "security.error.tooNew":
+    "This phone or passkey was added too recently to change your older sign-in methods. Use an older one, or try again after {{time}}.",
+  "security.error.tooNewNoTime":
+    "This phone or passkey was added too recently to change your older sign-in methods. Use an older one, or try again later.",
   "security.error.contactInvalid": "Choose someone who is not an admin.",
   "security.error.adminTarget": "Only that admin or the host CLI can do this.",
   "security.overview.title": "How you sign in",

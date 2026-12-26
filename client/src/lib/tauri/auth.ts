@@ -211,6 +211,7 @@ export async function register(
   password: string,
   email?: string,
   displayName?: string,
+  setupCode?: string,
 ): Promise<RegistrationStarted> {
   if (isTauri()) {
     try {
@@ -222,6 +223,7 @@ export async function register(
           email,
           password,
           display_name: displayName,
+          setup_code: setupCode,
         },
       });
     } catch (error) {
@@ -238,6 +240,7 @@ export async function register(
     password,
     email,
     display_name: displayName,
+    setup_code: setupCode,
   });
 }
 

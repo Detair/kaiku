@@ -14,6 +14,9 @@ pub enum SetupError {
     #[error("Only system administrators can complete setup")]
     Unauthorized,
 
+    #[error("Opening registration needs a full sign-in, for example with a passkey. Choose Closed for now; an admin can change it later")]
+    FullSessionRequired,
+
     #[error("Validation error: {0}")]
     Validation(String),
 
@@ -35,6 +38,7 @@ impl IntoResponse for SetupError {
         let (status, code) = match &self {
             Self::SetupAlreadyComplete => (StatusCode::FORBIDDEN, "SETUP_ALREADY_COMPLETE"),
             Self::Unauthorized => (StatusCode::FORBIDDEN, "FORBIDDEN"),
+            Self::FullSessionRequired => (StatusCode::FORBIDDEN, "FULL_SESSION_REQUIRED"),
             Self::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             Self::Database(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
         };

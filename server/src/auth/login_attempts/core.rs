@@ -29,6 +29,7 @@ use crate::auth::session_issue::{
     issue_session_tx, IssuedSession, NewSession, SessionClient, SignInMethod,
 };
 use crate::auth::strong::AuthenticatorRef;
+use crate::ratelimit::account::Failure;
 use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
 
 /// An attempt lives at most 10 minutes (SM1; also a DB CHECK).
@@ -669,6 +670,8 @@ pub async fn collect_tx(
         });
     }
     let class = ClientClass::parse(&row.client_class).unwrap_or(ClientClass::Web);
+    // The approving key device, checked active above under the account
+    // lock: the session ends when it is revoked.
     let collected = mint(
         conn,
         ctx,
@@ -677,6 +680,7 @@ pub async fn collect_tx(
         row.kind().phone_method(),
         class,
         client,
+        row.claimed_by_device.map(AuthenticatorRef::key_device),
     )
     .await?;
     Ok(Locked::Done(collected))
@@ -684,6 +688,10 @@ pub async fn collect_tx(
 
 /// Mint the session of a consumed attempt, record `sign_in`, end a password
 /// throttle for a QR sign-in (B.1 exit: another method).
+///
+/// `approved_by` is the key device that confirmed the sign-in (`None` for
+/// a TOTP sign-in: a phone that only claimed the attempt confirmed nothing).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn mint(
     conn: &mut PgConnection,
     ctx: &AuthCtx<'_>,
@@ -692,7 +700,28 @@ pub(crate) async fn mint(
     method: SignInMethod,
     class: ClientClass,
     client: &SessionClient,
+    approved_by: Option<AuthenticatorRef>,
 ) -> AuthResult<Collected> {
+    // The factor generations this sign-in used: stored on the session (it
+    // ends with them) and in `sign_in` (so "That wasn't me" compromises
+    // exactly those; a factor replaced since stays untouched).
+    let mut used = Vec::new();
+    if row.first_factor.as_deref() == Some("password") {
+        if let Some(generation) = row.first_factor_generation {
+            used.push(FactorRef {
+                factor: Factor::Password,
+                generation,
+            });
+        }
+    }
+    if method.auth_methods().contains(&"totp") {
+        // Verified in this transaction under the account lock: current.
+        let st = factors::states(conn, user).await?;
+        used.push(FactorRef {
+            factor: Factor::Totp,
+            generation: st.totp.generation,
+        });
+    }
     let issued = issue_session_tx(
         conn,
         ctx,
@@ -702,6 +731,8 @@ pub(crate) async fn mint(
             client,
             client_class: class,
             authenticator: None,
+            approved_by,
+            factors: &used,
         },
     )
     .await?;
@@ -718,19 +749,10 @@ pub(crate) async fn mint(
         factors::clear_throttle_tx(conn, user, Factor::Password, ExitPath::OtherMethodSignIn)
             .await?;
     }
-    // The factor generations this sign-in used, so "That wasn't me"
-    // compromises exactly those (a factor replaced since stays untouched).
-    let mut used = Vec::new();
-    if row.first_factor.as_deref() == Some("password") {
-        if let Some(generation) = row.first_factor_generation {
-            used.push(serde_json::json!({"factor": "password", "generation": generation}));
-        }
-    }
-    if method.auth_methods().contains(&"totp") {
-        // Verified in this transaction under the account lock: current.
-        let st = factors::states(conn, user).await?;
-        used.push(serde_json::json!({"factor": "totp", "generation": st.totp.generation}));
-    }
+    let used: Vec<serde_json::Value> = used
+        .iter()
+        .map(|f| serde_json::json!({"factor": f.factor.as_str(), "generation": f.generation}))
+        .collect();
     let mut details = serde_json::json!({
         "auth_methods": method.auth_methods(),
         "assurance": method.assurance().as_str(),
@@ -1155,19 +1177,23 @@ pub async fn record_unfinished(conn: &mut PgConnection, ids: &[Uuid]) -> sqlx::R
 
 /// Outcome of a TOTP step.
 pub enum TotpOutcome {
-    /// Signed in; the TOTP generation the code was checked against (its
-    /// counter alone is reset, Codex r4).
-    Signed(Collected, i64),
+    /// Signed in; the TOTP generation the code was checked against (only
+    /// that generation's counter is reset, never a renewed one's) and the
+    /// try reserved on it.
+    Signed(Collected, i64, Failure),
     /// A wrong or replayed code: `second_factor_failed` was recorded; the
-    /// TOTP generation the code was checked against (Codex r3).
-    WrongCode(Vec<Uuid>, i64),
+    /// TOTP generation the code was checked against (its counter carries
+    /// the failure) and the try reserved (counted) on it.
+    WrongCode(Vec<Uuid>, i64, Failure),
 }
 
 /// The TOTP step (SM1, F4).
 ///
 /// A `password`/`oidc` attempt in `open` or `claimed`, its first factor
 /// unchanged and not disabled (OIDC: no password check), TOTP `active` (else
-/// 403 `TOTP_UNAVAILABLE`), a code accepted once (replay store). A claimed
+/// 403 `TOTP_UNAVAILABLE`), a code accepted once (replay store). The try is
+/// reserved on the account's TOTP counter right before the check, under the
+/// account lock (429 `TOO_MANY_ATTEMPTS` while its delay runs). A claimed
 /// challenge becomes void; mints a probation session.
 #[tracing::instrument(skip(conn, ctx, secret, code, client))]
 pub async fn totp_tx(
@@ -1216,7 +1242,16 @@ pub async fn totp_tx(
     if st.totp.state.is_disabled() {
         return Err(AuthError::TotpUnavailable);
     }
-    if !crate::auth::reauth::accept_totp_ctx(ctx, user, &encrypted, &username, code).await? {
+    let (valid, reserved) = crate::auth::totp_guard::check_reserved(
+        ctx,
+        user,
+        &encrypted,
+        &username,
+        code,
+        st.totp.generation,
+    )
+    .await?;
+    if !valid {
         let mut ev = NewSecurityEvent::new(
             user,
             EventType::SecondFactorFailed,
@@ -1228,6 +1263,7 @@ pub async fn totp_tx(
         return Ok(Locked::Done(TotpOutcome::WrongCode(
             vec![record(conn, ev).await?],
             st.totp.generation,
+            reserved,
         )));
     }
     // "Phone not at hand?" while a phone holds the claim: that challenge is
@@ -1243,10 +1279,11 @@ pub async fn totp_tx(
         _ => SignInMethod::PasswordTotp,
     };
     let class = ClientClass::parse(&row.client_class).unwrap_or(ClientClass::Web);
-    let collected = mint(conn, ctx, &row, user, method, class, client).await?;
+    let collected = mint(conn, ctx, &row, user, method, class, client, None).await?;
     Ok(Locked::Done(TotpOutcome::Signed(
         collected,
         st.totp.generation,
+        reserved,
     )))
 }
 

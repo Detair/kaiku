@@ -6,7 +6,7 @@ import { errorText } from "@/i18n/errors";
 import { StepUpCancelled } from "@/lib/stepUp";
 import { codeIs } from "@/lib/errorCode";
 import { totalKey } from "@/lib/totalKey";
-import { loginErrorText } from "@/lib/authErrors";
+import { loginErrorText, tooNewText } from "@/lib/authErrors";
 
 /**
  * The one map for security actions (Fable review m5): settings, notices,
@@ -46,6 +46,9 @@ export function securityErrorText(
   if (err instanceof StepUpCancelled) return null;
   if (err instanceof HttpError && (codeIs(err.code, "TOO_MANY_ATTEMPTS") || err.status === 429)) {
     return loginErrorText(err);
+  }
+  if (err instanceof HttpError && codeIs(err.code, "AUTHENTICATOR_TOO_NEW")) {
+    return tooNewText(err.details?.allowed_at);
   }
   if (err instanceof HttpError && codeIs(err.code, "PASSWORD_REJECTED")) {
     // `details` may be missing from a proxy's or an older server's body (Flash r3 p1 #5).

@@ -125,6 +125,16 @@ class PasskeysViewModelTest {
     }
 
     @Test
+    fun `a passkey too new to remove an older one says why`() = runTest(dispatcher) {
+        coEvery { api.delete("p-1") } throws PasskeyApiException(HttpStatusCode.Forbidden, "AUTHENTICATOR_TOO_NEW")
+        val vm = vm(listOf(active))
+        advanceUntilIdle()
+        vm.remove(activity, active)
+        advanceUntilIdle()
+        assertEquals(R.string.security_authenticator_too_new, vm.state.value.errorRes)
+    }
+
+    @Test
     fun `pending passkey shows ready time`() = runTest(dispatcher) {
         val vm = vm(listOf(active, pending))
         advanceUntilIdle()

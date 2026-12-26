@@ -258,6 +258,7 @@ class SecuritySettingsViewModel internal constructor(
     @StringRes
     private fun failedText(code: String): Int = when (code) {
         "LAST_STRONG_AUTHENTICATOR" -> R.string.security_last_strong
+        "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
         "NETWORK" -> R.string.security_network_error
         "KEY_INVALIDATED" -> R.string.security_key_invalidated
         else -> R.string.security_sign_in_failed
@@ -269,6 +270,7 @@ class SecuritySettingsViewModel internal constructor(
     private fun errorFor(e: Exception): Int = when (e) {
         is ApiException -> when (e.normalizedCode) {
             "LAST_STRONG_AUTHENTICATOR" -> R.string.security_last_strong
+            "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
             "RECOVERY_CONTACT_INVALID" -> R.string.security_contact_invalid
             "FULL_SESSION_REQUIRED" -> R.string.security_probation_read_only
             "TOO_MANY_ATTEMPTS" -> R.string.errors_rate_limited

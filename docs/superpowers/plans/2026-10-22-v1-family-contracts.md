@@ -170,6 +170,7 @@ unchanged, so the firewall forwards the same UDP port numbers 1:1.
 
 - **C19 amendment (2026-10-24, server security review):** registering a `device_id` does NOT remove other users' rows with the same `device_id` (client-asserted; would let anyone disable another user's push). Cross-user cleanup only on an exact `(provider, endpoint)` match. Android uses a random per-install UUID as push `device_id`, never the E2EE device id; logout deletes the device row.
 - **C19 amendment 2 (2026-10-24):** push token/endpoint max 2048 bytes (PostgreSQL B-tree index limit on the unique (user_id, endpoint) index); longer → 400 `VALIDATION_ERROR`.
+- **C19 amendment 4 (2026-11-21, revised 2026-11-22):** a key phone's notification registration belongs to its key device and to no sign-in; every other registration belongs to the sign-in that made it. A row whose `device_id` is the install of an active or pending key device of the account belongs to the device: no session end touches it, it goes with the device's revocation (C19 amendment 3) and with the account, and within the account only a full session may register, overwrite or delete it (a probation session naming such an install id: register → 403 `FULL_SESSION_REQUIRED` with nothing changed, also when no row exists; delete-by-device → skipped, 204). Every other row belongs to the session that registered it and is deleted when that session ends, for every end reason, except that the rows of a key phone's own install stay with a session ended because that phone was removed; the removal deletes them. Listing and deleting by id need a full session (C27). A probation session may overwrite (same `device_id` or same endpoint) or delete by `device_id` only its own rows, rows without owner and rows whose session is no longer live; registering otherwise → 403 `FULL_SESSION_REQUIRED`, delete-by-device skips the row and still answers 204. A probation session's own pruning keeps the row it just registered and its most recently used other row (a key phone's row is neither counted nor pruned); at the account cap a probation caller prunes only rows that are not a key phone's and that are its own or whose owner is missing or no longer live when checked, a full caller the oldest rows whatever they are. A device-key sign-in takes over the install's rows that have no owner or whose owner is a session, still on record, of a key device of that install. "End all other sessions" also deletes every row of the account that is not a key phone's and not the acting session's, whoever owns it; removing an expired session row removes its rows (never a key phone's). Request and response bodies are unchanged.
 - **C20 note 1 (2026-10-24):** FCM keeps at most 4 collapse keys per offline device (Firebase docs, "Non-collapsible and collapsible messages") (collapse_key = channel id) with no guarantee which survive → clients must never rely on push for completeness; app start/reconnect always runs C1 catch-up.
 - **C20 note 2 (2026-10-24):** wake/read ordering is not guaranteed; on a wake the client fetches the channel and notifies only for messages newer than the server read cursor — if there are none, it shows no notification; on `read` it clears the channel notification. A trailing wake is only a fetch hint.
 - **C20 note 3 (2026-10-24):** `read` and wakes share collapse_key = channel id, so FCM may drop a `read` offline: on a wake with nothing unread after the read cursor, the client actively clears any existing notification for that channel.
@@ -366,8 +367,14 @@ changes); for `enroll` it verifies the signature first, then compares: wrong →
     Android app enrolling itself, SM2) → 201 `{enrollment_id, state: "done", authenticator_state:
     "active"|"pending", ready_at|null}` without a code.
   - `POST /auth/enrollments/status {enrollment_id, claim_secret, wait?: 0..25}` (browser: the claim
-    cookie) → 200 `{state, authenticator_state|null, ready_at|null}` (long-poll). Then device-key
-    sign-in.
+    cookie) → 200 `{state, authenticator_state|null, ready_at|null, enrollment_id}` (long-poll;
+    `enrollment_id` is additive). The answer is the stored state. `expired` is stored and final:
+    no later confirmation of the enrolment can succeed. For a `claimed` enrolment whose code
+    time is over, the call records `expired` under the enrolment's row lock. It does not wait
+    for the enrolment row while a confirmation or the sweep holds it: the answer then stays
+    `claimed`, and afterwards is the state stored then (`done` if the confirmation succeeded,
+    otherwise for example `failed` or `cancelled`), or `expired` if the enrolment is then still
+    `claimed` and past its code time. Then device-key sign-in.
   - Passkey claims from a browser: C29.
 - Limits: setup token 256-bit, single use, 10 min; code 6 digits (shown "123 456"), valid 5 min from
   the claim (unconfirmed → `expired`), 3 tries; ≤ 5 open per issuer (409 `ENROLLMENT_LIMIT`).
@@ -390,7 +397,10 @@ revoked_at|null, revoke_reason: "owner"|"admin"|"request"|"repudiated"|"key_inva
 `KEY_DEVICE_PENDING {ready_at}`, 403 `KEY_DEVICE_REVOKED` (the app deletes its key and shows setup),
 403 `ACCOUNT_BANNED`. **C19 amendment 3:** on a key device a plain sign-out keeps the push
 subscription (lapsed key devices still get call wakes and C28 notices, B.4); "Sign out and remove
-this phone" and every revocation delete it, after the last notice.
+this phone" and every revocation delete it, after the removal notice's delivery (2026-11-21: a
+revocation for cause, "That wasn't me" or an account request naming the phone lost, deletes it in
+the revoking transaction, without a last notice; a re-enrolment of the same install keeps it; no
+session end removes it, a sign-out from another device included; C19 amendment 4).
 
 **Delivery (v1.0).** No approval push and no approval list (B.2 "Delivery"). Reserved for v1.1 M2,
 never sent in v1.0, ignored by clients: push `{"t":"approval","approval_id":"<uuid>"}` (HIGH,
@@ -565,7 +575,7 @@ active at once; an existing account gets an `admin` request (SM3), and the new p
 |---|---|
 | any session, probation included | chat, DMs, voice and calls, WebSocket; `GET /auth/me`, `POST /auth/me` (name), `/auth/me/avatar`; notification and preference settings; the own-account reads of C26–C29 (`/api/me/security`, `/api/me/security-events`, `/api/approval-devices`, `/auth/passkeys`, `/auth/sessions`, `/api/me/account-requests`); `POST /auth/logout`; owner rule part 2 (cancel, repudiate with a fresh factor) |
 | full + step-up grant | every action of the step-up table (common rules) |
-| full | the contact's confirmation (C28); `/api/admin/*` (with the elevation window where it applies today); creating bot, webhook or other long-lived tokens (contract call: they would outlive a relayed probation session) |
+| full | the contact's confirmation (C28); `/api/admin/*` (with the elevation window where it applies today); creating bot, webhook or other long-lived tokens (contract call: they would outlive a relayed probation session); `GET /api/me/push-subscriptions`, `DELETE /api/me/push-subscriptions/{id}`; `DELETE /api/guilds/{id}`; `POST /api/keys/upload`, replacing an existing backup with `POST /api/keys/backup` (2026-11-21 amendment; 403 `FULL_SESSION_REQUIRED` as for the other full routes; a probation session may create the account's first backup, version 1 only, 201 as today; a full session may replace a backup a probation session made with any version) |
 | unchanged | every other route keeps its existing permission checks and is open to probation (B.4's "cannot" list read as exhaustive) |
 
 - Existing routes behind the guards: `POST /auth/me/password` `{new_password}` (`password.set`;
@@ -640,7 +650,13 @@ ticket_expires_at, registration_ticket?}` (native; web: cookie), never a session
 the Android app's own key by a claim with `X-Kaiku-Ticket`); C29 `/auth/registration/passkey/*`;
 `POST /auth/registration/totp` → `{secret, otpauth_uri}` and `POST …/totp/verify {code}` →
 `{recovery_codes}` (the account then signs in by F4 and has `bootstrap_open`). Nothing bound after
-30 min → the account is deleted.
+30 min → the account is deleted. First account: while the server has no account of a person
+(the system account and bots do not count), the request needs `setup_code` (the server setup code;
+additive optional field; one-time, 24 h, keyed hash only) and neither the policy nor the
+local-accounts switch applies; missing, wrong or expired → 403 `SETUP_CODE_REQUIRED` (one code
+for all three). `GET /api/settings` gains `setup_code_required: bool` (absent on older servers =
+false). An OIDC first sign-in never grants admin and is refused (403 `REGISTRATION_DISABLED`) while
+the server has no account.
 
 **Security overview and migration prompts (F8).** `GET /api/me/security` (any session) →
 `{session: {assurance, auth_methods}, password: {state: "active"|"throttled"|"compromised"}|null,
@@ -685,9 +701,13 @@ label}|null, place|null, ip|null, session_id|null, authenticator: {id, type, lab
 request_id|null, details, actions: [Action], repudiated_at|null}`. `ip` and `place` appear only in
 the owner's own log and the admin log, never in a contact's copy (Part C). `Action = {action:
 "repudiate"|"cancel_request"|"remove_device"|"confirm_contact", via: "step_up"|"part2"|null,
-warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read and
-listed only where usable (Part C); `warning` is the B.6.6 (rev 5) warning the screen must show
-first.
+warning: "voids_own_request"|"voids_own_bootstrap"|null}`, computed for the reader on every read
+(Part C). `repudiate` is listed only on the reader's own event; `via: "step_up"` is decided for the
+account (some phone or passkey of the account older than the event could carry the report out now),
+`via: "part2"` when the account has no active phone or passkey and the reading session is older than
+the event. The reading session may still be refused (a report confirmed with the event's own phone
+or passkey, a probation session, a part-2 report when the account has no usable TOTP and no recovery
+code left). `warning` is the B.6.6 (rev 5) warning the screen must show first.
 
 **Security log.** `GET /api/me/security-events?before=<event id>&limit=<1..100, default 50>` (any
 session) → `CursorPaginatedResponse<SecurityEvent>` (`{items, has_more, next_cursor}`), newest
@@ -726,9 +746,14 @@ answer; it is hidden from user lists, search, presence, mentions, friend and bot
   acted); UnifiedPush: the same JSON with `count` as a number. Always HIGH priority, collapse key
   `security-<notice_id>`, TTL `86400s`; not gated by the C20 coalescer or notification settings;
   `high` also ignores quiet hours. One push when a notice is created, then at most one per notice per
-  60 s while it is updated. Sent to every push subscription of the recipient: lapsed key devices,
-  devices named lost, and once to a device that "Remove device now" removed, before its subscription
-  is deleted (C19 amendment 3 in C26). No content beyond these fields; the app renders text itself.
+  60 s while it is updated. Sent to every push subscription the recipient has at that moment: lapsed
+  key devices, devices named lost while the request is open, and a device just removed by its owner,
+  an admin, `kaiku-admin` or because its key became invalid, whose subscription is deleted only
+  after the notice's delivery — without a push of its own when the notice was pushed less than 60 s
+  earlier, and possibly without one while the minute sweep is delivering it (C19 amendment 3 in
+  C26); a device removed by a completed request or by
+  "That wasn't me" has lost its subscription by then. No content beyond these fields; the app
+  renders text itself.
 - **Text keys** (C15): web `security.notice.<event_type>` and `security.push.<event_type>`, Android
   `security_notice_<event_type>` and `security_push_<event_type>`, with placeholders `{subject}`,
   `{actor}`, `{device}`, `{count}` filled from the payload and the local user cache; an unknown
@@ -908,3 +933,61 @@ not sign in someone else by mistake. Additive; absent means no check.
 **C27 amendment (2026-11-03, L1b review round 2; behaviour, no new code):**
 - A TOTP step on a QR login attempt answers 403 `TOTP_UNAVAILABLE`, as listed for the TOTP step; it no longer answers 409 `LOGIN_ATTEMPT_NOT_READY`.
 - The bootstrap request start answers the neutral 401 while its per-account TOTP counter is delayed, so a correct password is not revealed. The recovery start still answers 429 with `Retry-After` before consumption. Only a holder of a valid recovery code can reach that answer, so it reveals nothing.
+
+**C26/C27/C28 amendment (2026-11-21, sessions end with the phone and the factor that made them;
+behaviour and additive fields, no new code):**
+- C27 "Sessions and assurance": a probation session confirmed by a key device (`["qr"]`,
+  `["password","phone_confirm"]`, `["oidc","phone_confirm"]`) ends (`authenticator_revoked`) when that
+  key device is revoked, for any reason (owner, "Sign out and remove this phone", key invalidated,
+  "That wasn't me", admin, CLI, a completed request, re-enrolment of the same install). A session
+  from before this amendment whose confirming device is not known ends when **any** key device of
+  the account that had been active (`activated_at` set) is revoked; a device that was only ever
+  pending confirmed nothing. A TOTP sign-in has no confirming device, also when a phone had claimed the
+  attempt.
+- C27 "Sessions and assurance": a session that signed in with a password or TOTP generation ends
+  (`factor_ended`) when that generation ends (replaced, removed or marked compromised by its owner,
+  an admin, the CLI, a completed or cancelled request, "I didn't start this" or "That wasn't me").
+  The acting session survives: own-account changes come from a full session, which used no password
+  or TOTP; owner-rule part 2 keeps the acting session only when it proved a recovery code (with a
+  TOTP code it ends like every other session that used an ended generation).
+- At the upgrade, a live session whose recorded confirming key device is no longer active, whose
+  confirming key device is unknown while a once-active key device of the account was revoked no
+  earlier than one minute before the session was created, or whose recorded password or TOTP
+  generation is older than the account's current one, ends (`authenticator_revoked` /
+  `factor_ended`). Every other session stays.
+- An ended session answers as before: WebSocket `error SESSION_REVOKED` and close 1008, 401
+  `INVALID_TOKEN` on `/auth/refresh` and on every bearer request. No response shape changes.
+- C26 `DELETE /api/approval-devices/{id}` (and every other key-device removal): the sessions above
+  end in the same transaction.
+- C28 `details` gain `ended_sessions` (int, the sessions this event's change ended): on
+  `authenticator_removed` for a key device (its own sessions and those it confirmed) and for TOTP,
+  `key_invalidated`, `authenticator_added {type: totp}`, `password_set`, `password_changed`,
+  `password_removed`, `password_compromised`, `totp_compromised`. Clients ignore unknown fields.
+
+**C26/C28 amendment (2026-11-22, a removal names what was added through it; additive fields, no
+new code):**
+- C26 `KeyDevice` and C29 passkeys: every key device and passkey created from now on records which
+  of the account's own strong authenticators let it in (an `own` enrolment's issuing key device, or
+  the passkey whose step-up let a PC session issue it; the producer of the `passkey.add` grant for a
+  passkey added in a full session); every other way in records none. Older rows are back-filled
+  from two sources: enrolment rows that still exist, and a key device's own row that shows a set-up
+  other than `own` (it records none); everything else stays not known. Not on the wire.
+- C28 `authenticator_removed` (key device or passkey, every removal path) and `key_invalidated`:
+  `details` gain, each only when not empty, `added_through: [{type, id, label, created_at,
+  through?}]` (still-active authenticators added through the removed one, transitively; the keys a
+  key device replaced (`replaces_id`, recorded by the server at the replacing set-up, never the
+  client-sent install id) count as the removed one; `through: {type, id, label}` = the entry's
+  direct parent when that is not the removed one itself), `replaced_keys: [{id, label, created_at,
+  revoked_at}]` (those earlier keys), `removed_was_added_through: {type, id, label, created_at,
+  active}` (what the removed one itself was added through, when recorded), `maybe_added_through: [{type, id, label,
+  created_at}]` (still-active authenticators of unknown origin created at or after it),
+  `password_set_through`, `totp_set_through`, `recovery_codes_set_through: {set_at, by: {type, id,
+  label}}`
+  (the factor in force was set with the step-up of the removed one or of one added through it),
+  `recovery_contact_set_through: {user_id, username, by}` (likewise) and
+  `maybe_identities_linked_through: [{id, provider, by}]` (the still-linked identity of a provider
+  linked within twice the OIDC flow lifetime after an `identity.link` step-up for that provider by
+  one of them; every such step-up counts). The copies of the event in the recovery contact's and the
+  admins' notices carry none of these fields; the (elevated) admin log of another member carries
+  them except `maybe_identities_linked_through`. Nothing named is revoked. No event type, response shape or push
+  payload changes; clients ignore unknown fields.

@@ -195,6 +195,14 @@ class NoticeActionsViewModelTest {
         assertEquals(NoticeActionUi.Error(R.string.security_probation_read_only), vm.ui.value)
     }
 
+    @Test fun `a phone too new to change older sign-in methods says why`() = runTest {
+        security.failure = apiError(403, "AUTHENTICATOR_TOO_NEW")
+        val other = "66666666-6666-4666-8666-666666666666"
+        val a = EventAction(NoticeAction.CONFIRM_CONTACT, null, null)
+        vm.run(activity, a, event(a).copy(subjectId = other), notice(subject = other))
+        assertEquals(NoticeActionUi.Error(R.string.security_authenticator_too_new), vm.ui.value)
+    }
+
     @Test fun `a second tap while an action runs starts nothing`() = runTest {
         val gate = kotlinx.coroutines.CompletableDeferred<StepUpOutcome>()
         coEvery { stepUp.stepUp(activity, StepUpAction.EVENT_REPUDIATE, "ev1") } coAnswers { gate.await() }

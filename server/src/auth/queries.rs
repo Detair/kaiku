@@ -22,23 +22,13 @@ use crate::db::{Session, User};
 /// The lock is held until the transaction commits or rolls back, preventing
 /// the race condition where two concurrent registrations both observe
 /// `user_count = 0` and both try to grant admin to the first user.
-pub async fn lock_setup_complete(conn: &mut PgConnection) -> Result<(), AuthError> {
+pub async fn lock_setup_complete(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE",
     )
     .fetch_one(conn)
     .await?;
     Ok(())
-}
-
-/// Count all users (used for first-user detection inside a registration tx).
-pub async fn count_users(conn: &mut PgConnection) -> Result<i64, AuthError> {
-    // The system account (C28) is not a user: the first registered user
-    // still becomes the admin.
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system")
-        .fetch_one(conn)
-        .await?;
-    Ok(count)
 }
 
 /// Grant the system admin role to the first registered user.

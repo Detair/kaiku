@@ -8,6 +8,7 @@ use validator::Validate;
 use super::error::SetupError;
 use super::types::{CompleteSetupRequest, SetupConfigResponse, SetupStatusResponse};
 use crate::api::AppState;
+use crate::auth::guards::require_full;
 use crate::auth::AuthUser;
 use crate::db;
 
@@ -181,6 +182,7 @@ pub async fn get_config(
     request_body = CompleteSetupRequest,
     responses(
         (status = 204, description = "Setup completed"),
+        (status = 403, description = "FORBIDDEN, SETUP_ALREADY_COMPLETE, or FULL_SESSION_REQUIRED (a chat-only session opens registration)"),
     ),
     security(("bearer_auth" = [])),
 )]
@@ -219,6 +221,16 @@ pub async fn complete(
 
     if !is_admin {
         return Err(SetupError::Unauthorized);
+    }
+
+    // A chat-only session may finish the set-up (the first account may have
+    // only a key phone, and its sign-in on a PC is chat-only). It does not
+    // open registration: that needs a full session, as in the admin panel.
+    if body.registration_policy != "closed" && require_full(&auth).is_err() {
+        let current = db::get_config_value(&mut *tx, "registration_policy").await?;
+        if current.as_str() != Some(body.registration_policy.as_str()) {
+            return Err(SetupError::FullSessionRequired);
+        }
     }
 
     // Atomically check and mark setup as complete using compare-and-swap pattern.

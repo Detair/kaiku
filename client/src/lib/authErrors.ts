@@ -27,6 +27,7 @@ export const REGISTER_ERRORS: Partial<Record<string, MessageKey>> = {
   USER_EXISTS: "auth.register.usernameTaken",
   EMAIL_TAKEN: "auth.register.emailTaken",
   REGISTRATION_DISABLED: "auth.register.closed",
+  SETUP_CODE_REQUIRED: "auth.register.setupCodeWrong",
   SERVER_OUTDATED: "auth.login.serverOutdated",
 };
 
@@ -60,6 +61,13 @@ export const PASSKEY_ERRORS: Partial<Record<string, MessageKey>> = {
 /** The sentence for a passkey failure code. */
 export function passkeyErrorKey(code: string): MessageKey {
   return PASSKEY_ERRORS[code] ?? "passkeys.error.failed";
+}
+
+/** `AUTHENTICATOR_TOO_NEW`, with the time from which the change is allowed. */
+export function tooNewText(allowedAt: unknown): string {
+  return typeof allowedAt === "string" && !Number.isNaN(Date.parse(allowedAt))
+    ? t("security.error.tooNew", { time: formatTimestamp(allowedAt) })
+    : t("security.error.tooNewNoTime");
 }
 
 /**

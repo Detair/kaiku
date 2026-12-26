@@ -567,6 +567,8 @@ class SetupFlowViewModelTest {
     @Test fun `an expired ticket or request says so`() {
         assertEquals(SetupUi.Ended(R.string.setup_registration_expired, canRetry = false),
             setupErrorFor(apiError(404, "REGISTRATION_TICKET_INVALID")))
+        assertEquals(SetupUi.Ended(R.string.setup_issuer_too_new, canRetry = false),
+            setupErrorFor(apiError(403, "AUTHENTICATOR_TOO_NEW")))
         assertEquals(SetupUi.Ended(R.string.setup_request_expired, canRetry = false),
             setupErrorFor(apiError(409, "ACCOUNT_REQUEST_NOT_READY", io.wolftown.kaiku.data.api.ApiErrorFields(state = "expired"))))
         assertEquals(SetupUi.Ended(R.string.setup_request_not_ready, canRetry = false),

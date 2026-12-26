@@ -410,6 +410,7 @@ internal fun issuerErrorFor(e: Exception): Int = when (e) {
         "NO_INDEPENDENT_CANCELLER" -> R.string.admin_no_canceller
         "ENROLLMENT_TARGET_SELF" -> R.string.admin_target_self
         "ENROLLMENT_DEVICE_IN_USE" -> R.string.issuer_device_in_use
+        "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
         else -> R.string.security_sign_in_failed
     }
     is IOException -> R.string.security_network_error

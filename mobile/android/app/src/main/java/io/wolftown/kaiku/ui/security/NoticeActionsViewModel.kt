@@ -202,6 +202,7 @@ class NoticeActionsViewModel internal constructor(
                 "INVALID_MFA", "REQUEST_FACTOR_INVALID" -> NoticeActionUi.Error(R.string.security_part2_wrong)
                 "ADMIN_TARGET_IS_ADMIN" -> NoticeActionUi.Error(R.string.admin_target_is_admin)
                 "LAST_STRONG_AUTHENTICATOR" -> NoticeActionUi.Error(R.string.security_last_strong)
+                "AUTHENTICATOR_TOO_NEW" -> NoticeActionUi.Error(R.string.security_authenticator_too_new)
                 "FULL_SESSION_REQUIRED" -> NoticeActionUi.Error(R.string.security_probation_read_only)
                 "KEY_DEVICE_REQUIRED" -> NoticeActionUi.Error(R.string.issuer_key_phone_required)
                 else -> NoticeActionUi.Error(R.string.security_sign_in_failed)

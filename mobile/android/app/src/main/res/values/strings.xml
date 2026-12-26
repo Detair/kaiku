@@ -415,6 +415,7 @@
     <string name="setup_code_failed">Three wrong codes. Start again with a new setup code.</string>
     <string name="setup_already_used">This setup code was already used. Ask for a new one.</string>
     <string name="setup_token_invalid">This setup code is not valid any more.</string>
+    <string name="setup_issuer_too_new">This phone already has an older key, and the phone or passkey that made this code was added too recently to replace it. Make the code with an older one, or try again later.</string>
     <string name="setup_failed_generic">The setup didn\'t work. Try again.</string>
     <string name="setup_invalid">This is not a valid setup code.</string>
     <string name="setup_device_in_use">This phone is already a key of this account. Sign in with it instead.</string>
@@ -511,6 +512,7 @@
     <string name="security_factor_disabled">switched off</string>
     <string name="security_factors_elsewhere">Change these on the web or the desktop app with a passkey.</string>
     <string name="security_last_strong">This is your only phone or passkey. Add another one first.</string>
+    <string name="security_authenticator_too_new">This phone or passkey was added too recently to change your older sign-in methods. Use an older one, or try again later.</string>
     <string name="security_sign_out_others_title">Sign out everywhere else?</string>
     <string name="security_sign_out_others_body">You changed how you sign in. Sign out all other sessions now?</string>
 

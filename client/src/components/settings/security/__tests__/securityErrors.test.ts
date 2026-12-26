@@ -1,6 +1,7 @@
 // Flash r3 p1 #5: a PASSWORD_REJECTED without its details is still worded.
 import { describe, it, expect } from "vitest";
 import { securityErrorText } from "../securityErrors";
+import { formatTimestamp } from "@/i18n/format";
 import { HttpError } from "@/lib/tauri/common";
 
 describe("securityErrorText", () => {
@@ -29,5 +30,30 @@ describe("amendment codes (C26/C27, 2026-11-03)", () => {
     expect(securityErrorText(new HttpError(503, "x", "SERVICE_UNAVAILABLE"), "security.setupPhone.confirmFailed")).toBe(
       "The server can't do this right now. Please try again in a moment.",
     );
+  });
+});
+
+describe("AUTHENTICATOR_TOO_NEW", () => {
+  it("names the time from which the change is allowed", () => {
+    const at = "2026-12-27T09:30:00Z";
+    const text = securityErrorText(
+      new HttpError(403, "x", "AUTHENTICATOR_TOO_NEW", { allowed_at: at }),
+      "security.keyDevices.removeFailed",
+    );
+    expect(text).toContain("added too recently");
+    expect(text).toContain(formatTimestamp(at));
+  });
+
+  it("without a readable time it still gives the reason", () => {
+    for (const allowed_at of [undefined, "soon"]) {
+      expect(
+        securityErrorText(
+          new HttpError(403, "x", "AUTHENTICATOR_TOO_NEW", { allowed_at }),
+          "security.keyDevices.removeFailed",
+        ),
+      ).toBe(
+        "This phone or passkey was added too recently to change your older sign-in methods. Use an older one, or try again later.",
+      );
+    }
   });
 });

@@ -68,13 +68,15 @@ async fn delete_device_needs_full_and_grant(pool: PgPool) {
     let (user, _) = create_test_user(&pool).await;
     let dev = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
     let old = KeyDeviceFixture::insert(&pool, &app.config, user, "active").await;
-    // The phone to be removed has a push subscription.
+    // The phone to be removed has a push subscription, registered by its
+    // own session.
     sqlx::query(
-        "INSERT INTO push_subscriptions (user_id, provider, endpoint, device_id)
-         VALUES ($1, 'fcm', 'fcm-old-phone', $2)",
+        "INSERT INTO push_subscriptions (user_id, provider, endpoint, device_id, session_id)
+         VALUES ($1, 'fcm', 'fcm-old-phone', $2, $3)",
     )
     .bind(user)
     .bind(old.device_id)
+    .bind(old.session_id)
     .execute(&pool)
     .await
     .unwrap();
@@ -105,7 +107,16 @@ async fn delete_device_needs_full_and_grant(pool: PgPool) {
     assert_eq!(removed[0].0, "high");
     assert_eq!(removed[0].1["type"], "key_device");
     assert_eq!(removed[0].1["by"], "self");
-    assert_eq!(events(&pool, user, "step_up_action").await.len(), 1);
+    // "That wasn't me" on this event ends the session it names.
+    let action: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT session_id, authenticator_id FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(action, (dev.session_id, Some(dev.row_id)));
 
     // The removed phone got its last notice, then its subscription went.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);

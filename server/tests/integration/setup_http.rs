@@ -14,7 +14,10 @@ use axum::http::Method;
 use sqlx::PgPool;
 use tokio::time::{timeout, Duration};
 
-use super::helpers::{body_to_json, create_test_user, generate_access_token, make_admin, TestApp};
+use super::helpers::{
+    body_to_json, create_probation_session_with_token, create_test_user, generate_access_token,
+    make_admin, TestApp,
+};
 
 // ============================================================================
 // Database state helpers
@@ -243,4 +246,55 @@ async fn test_complete_already_done(pool: PgPool) {
 
     let json = body_to_json(resp).await;
     assert_eq!(json["error"], "SETUP_ALREADY_COMPLETE");
+}
+
+/// A chat-only session finishes the set-up, but does not open registration.
+#[sqlx::test]
+async fn chat_only_session_does_not_open_registration(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user_id, _) = create_test_user(&pool).await;
+    make_admin(&pool, user_id).await;
+    let (_, token) = create_probation_session_with_token(&pool, &app.config, user_id).await;
+    set_setup_complete(&pool, false).await;
+
+    let complete = |policy: &str| {
+        TestApp::request(Method::POST, "/api/setup/complete")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::from(
+                serde_json::json!({"server_name": "Family", "registration_policy": policy})
+                    .to_string(),
+            ))
+            .unwrap()
+    };
+    for policy in ["open", "invite_only"] {
+        let resp = app.oneshot(complete(policy)).await;
+        assert_eq!(resp.status(), 403, "{policy}");
+        assert_eq!(body_to_json(resp).await["error"], "FULL_SESSION_REQUIRED");
+    }
+    assert_eq!(app.oneshot(complete("closed")).await.status(), 204);
+}
+
+/// A server that was already open keeps its policy through a chat-only set-up.
+#[sqlx::test]
+async fn chat_only_session_keeps_an_open_policy(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user_id, _) = create_test_user(&pool).await;
+    make_admin(&pool, user_id).await;
+    let (_, token) = create_probation_session_with_token(&pool, &app.config, user_id).await;
+    set_setup_complete(&pool, false).await;
+    sqlx::query(
+        "UPDATE server_config SET value = '\"open\"'::jsonb WHERE key = 'registration_policy'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let req = TestApp::request(Method::POST, "/api/setup/complete")
+        .header("Content-Type", "application/json")
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::from(
+            serde_json::json!({"server_name": "Family", "registration_policy": "open"}).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.oneshot(req).await.status(), 204);
 }

@@ -26,7 +26,7 @@ import {
 } from "@/lib/tauri/passkeys";
 import { signalRemoved } from "@/lib/webauthn";
 import { StepUpCancelled, withStepUp } from "@/lib/stepUp";
-import { errorText } from "@/i18n/errors";
+import { securityErrorText } from "@/components/settings/security/securityErrors";
 
 /** "Firefox on Linux" for a new passkey's default name. */
 function defaultLabel(): string {
@@ -54,7 +54,7 @@ function defaultLabel(): string {
 
 function failureText(err: unknown): string {
   if (err instanceof PasskeyError) return formatPasskeyError(err);
-  return errorText(err, "passkeys.error.failed");
+  return securityErrorText(err, "passkeys.error.failed") ?? "";
 }
 
 const quiet = (err: unknown) =>

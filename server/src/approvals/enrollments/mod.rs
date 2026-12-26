@@ -35,6 +35,7 @@ use super::secrets::{
 use super::signing::{parse_public_key, Decision, Kind};
 use super::types::ApprovalChallenge;
 use crate::api::AppState;
+use crate::auth::added_by::AddedBy;
 use crate::auth::ctx::AuthCtx;
 use crate::auth::strong::AuthenticatorRef;
 use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
@@ -328,6 +329,8 @@ pub struct StatusResponse {
     /// `active` or `pending` once done.
     pub authenticator_state: Option<String>,
     pub ready_at: Option<DateTime<Utc>>,
+    /// The enrolment this answer is about (additive; after the fields above).
+    pub enrollment_id: Uuid,
 }
 
 /// A claim that carries the issuing client's own request secret or ticket
@@ -406,9 +409,15 @@ async fn subject_is_new(conn: &mut PgConnection, user_id: Uuid) -> Result<bool, 
 ///   on another admin's account, `ADMIN_TARGET_IS_ADMIN`. Its replacement belongs to the request's
 ///   completion (L1b). 400 `ENROLLMENT_DEVICE_IN_USE`: the phone offers to sign in with that key.
 ///
+/// - an `own` enrolment issued by a phone or passkey added less than the account request delay ago
+///   never replaces an older key: the install id is the claimant's word, so the replacement acts
+///   against that key (403 `AUTHENTICATOR_TOO_NEW`, `strong::ensure_settled` with the issuer as the
+///   acting authenticator and the replaced key as the target).
+///
 /// `lock` takes the row `FOR UPDATE` (confirm, under the account lock).
 async fn replaceable_on_install(
     conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
     row: &EnrollmentRow,
     device_id: Uuid,
     will_be: DeviceState,
@@ -433,6 +442,23 @@ async fn replaceable_on_install(
     // enrolment would replace are both "this phone is already a key".
     if row.issuer_device_id == Some(live) || will_be != DeviceState::Active {
         return Err(ApprovalError::EnrollmentDeviceInUse);
+    }
+    // An issuer that cannot be determined is never treated as settled.
+    let parent = AddedBy::of_enrollment(row).ok_or(ApprovalError::EnrollmentState)?;
+    if let AddedBy::Authenticator(issuer) = parent {
+        crate::auth::strong::ensure_settled(
+            conn,
+            row.subject_id,
+            issuer,
+            Some(AuthenticatorRef::key_device(live)),
+            ctx.config.account_request_delay_hours,
+        )
+        .await
+        .map_err(|e| match e {
+            // The issuer is gone: the enrolment is no longer valid.
+            crate::auth::AuthError::StepUpRequired => ApprovalError::EnrollmentState,
+            other => ApprovalError::Auth(other),
+        })?;
     }
     Ok(Some(live))
 }
@@ -676,7 +702,7 @@ pub async fn pop_challenge(
     // Refused before any code exists; `confirm_tx` checks again under the lock.
     let variant = EnrollmentVariant::parse(&row.variant).ok_or(ApprovalError::EnrollmentState)?;
     let will_be = activation_state(variant, subject_is_new(&mut tx, row.subject_id).await?);
-    replaceable_on_install(&mut tx, &row, req.device_id, will_be, false).await?;
+    replaceable_on_install(&mut tx, ctx, &row, req.device_id, will_be, false).await?;
     sqlx::query(
         "UPDATE approvals SET state = 'expired'
           WHERE requester_kind = 'enrollment' AND requester_id = $1 AND kind = 'enroll_pop'
@@ -1032,7 +1058,27 @@ pub async fn lock_issued_by(
 /// SM2 status for the claiming device (long-poll ≤ 25 s, re-read every 500 ms, DC13).
 ///
 /// Unknown id or wrong claim secret → 404 `ENROLLMENT_TOKEN_INVALID`; a known enrolment
-/// answers 200 with its state, also `cancelled`, `expired` or `failed`.
+/// answers 200 with its stored state, also `cancelled`, `expired` or `failed`.
+///
+/// `expired` is final: no later confirmation of this enrolment can succeed. It is stored
+/// once the code's time is over, and also earlier, for example when the issuing session
+/// ends or the issuing device is revoked.
+///
+/// The call answers the stored state. For a `claimed` row past its code time it first
+/// stores `expired` like the sweep (`expire_due`), in one statement that re-checks state
+/// and time under the row's lock. That statement locks at most the one enrolment row and
+/// skips it when a conflicting lock is held on that row (`SKIP LOCKED`): it does not wait
+/// for the row while a confirmation or the sweep holds it. Like every `UPDATE` it also takes
+/// the table's ordinary write lock, so it can wait behind a table lock that conflicts with
+/// that one (for example a queued `SHARE` lock). If it changed no row,
+/// the call reads the row once more (no lock, nothing stored) and answers that state.
+/// While a confirmation holds the row the answer stays `claimed`; afterwards it is the
+/// state stored then: `done` if the confirmation succeeded, `failed` or `cancelled` are
+/// possible too, and `expired` is stored by a status call or the sweep only if the row is
+/// then still `claimed` and past its code time. A long poll tries again with its next read
+/// (every 500 ms). The statement changes the row at most once per enrolment and runs at
+/// most once per call without waiting, at most once per 500 ms attempt of a long poll.
+/// Every other read is a plain `SELECT`.
 pub async fn status(
     ctx: &AuthCtx<'_>,
     enrollment_id: Uuid,
@@ -1047,11 +1093,12 @@ pub async fn status(
         claim_secret.as_bytes(),
     );
     let mut first_state: Option<String> = None;
+    // False only for the read right after a statement that changed no row.
+    let mut settle = true;
     loop {
-        // A code past due reads `expired` before the sweep marks it.
-        let row: Option<(String, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
-            "SELECT CASE WHEN e.state = 'claimed' AND e.code_expires_at <= NOW()
-                         THEN 'expired' ELSE e.state END,
+        let row: Option<(String, bool, Option<Vec<u8>>, Option<String>)> = sqlx::query_as(
+            "SELECT e.state,
+                    COALESCE(e.state = 'claimed' AND e.code_expires_at <= NOW(), false),
                     e.claim_secret_hash,
                     COALESCE(
                         (SELECT d.state FROM approval_devices d WHERE d.enrollment_id = e.id LIMIT 1),
@@ -1061,12 +1108,31 @@ pub async fn status(
         .bind(enrollment_id)
         .fetch_optional(ctx.db)
         .await?;
-        let Some((state, hash, device_state)) = row else {
+        let Some((state, past_due, hash, device_state)) = row else {
             return Err(ApprovalError::EnrollmentTokenInvalid);
         };
         if !hash.is_some_and(|h| ct_eq(&h, &want)) {
             return Err(ApprovalError::EnrollmentTokenInvalid);
         }
+        if past_due && settle {
+            // A row held by a running confirmation is skipped, not waited for.
+            let stored = sqlx::query(
+                "UPDATE enrollments SET state = 'expired', ended_at = NOW()
+                  WHERE id = (SELECT id FROM enrollments
+                               WHERE id = $1 AND state = 'claimed' AND code_expires_at <= NOW()
+                               FOR NO KEY UPDATE SKIP LOCKED)",
+            )
+            .bind(enrollment_id)
+            .execute(ctx.db)
+            .await?
+            .rows_affected();
+            // Changed: answer from the stored row. Not changed: read the row
+            // once more (no lock, nothing stored) and answer what is stored
+            // then; a row still held stays `claimed`.
+            settle = stored == 1;
+            continue;
+        }
+        settle = true;
         let changed = first_state.as_ref().is_some_and(|s| *s != state);
         if changed || state != "claimed" || started.elapsed() >= wait {
             let passkey_ready: Option<DateTime<Utc>> = if device_state.as_deref() == Some("pending")
@@ -1105,6 +1171,7 @@ pub async fn status(
                 state,
                 authenticator_state: device_state,
                 ready_at,
+                enrollment_id,
             });
         }
         first_state.get_or_insert(state);
@@ -1450,8 +1517,21 @@ pub async fn finish_done_tx(
             return Err(ApprovalError::NotAllowed);
         }
     }
+    // The authenticator that let it in (an `own` set-up's issuer), or none.
+    let added_by =
+        crate::auth::added_by::AddedBy::of_enrollment(row).ok_or(ApprovalError::EnrollmentState)?;
     if row.authenticator_type.as_deref() == Some("passkey") {
-        return finish_done_passkey_tx(conn, ctx, row, variant, state, issuer_user, actor).await;
+        return finish_done_passkey_tx(
+            conn,
+            ctx,
+            row,
+            variant,
+            state,
+            issuer_user,
+            actor,
+            added_by,
+        )
+        .await;
     }
     let device_row_id = Uuid::new_v4();
     let claimed_device_id = row
@@ -1467,7 +1547,7 @@ pub async fn finish_done_tx(
     // keyed by (account, install id) and now belongs to the new key of the
     // same install.
     let mut event_ids = Vec::with_capacity(2);
-    let replaced = replaceable_on_install(conn, row, claimed_device_id, state, true).await?;
+    let replaced = replaceable_on_install(conn, ctx, row, claimed_device_id, state, true).await?;
     if let Some(old) = replaced {
         // Out of the live index first; its cascade runs once the new key
         // exists (Fable r2 M-B: an admin whose only key re-enrols stays a
@@ -1484,9 +1564,10 @@ pub async fn finish_done_tx(
     sqlx::query(
         "INSERT INTO approval_devices (id, user_id, device_id, public_key, public_key_hash,
              attestation_chain, attestation_properties, uv_class, api_level, label, state,
-             enrolled_via, enrollment_id, activated_at)
+             enrolled_via, enrollment_id, activated_at, added_by_type, added_by_id,
+             replaces_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-                 CASE WHEN $11 = 'active' THEN NOW() END)",
+                 CASE WHEN $11 = 'active' THEN NOW() END, $14, $15, $16)",
     )
     .bind(device_row_id)
     .bind(row.subject_id)
@@ -1513,16 +1594,28 @@ pub async fn finish_done_tx(
     .bind(state.as_str())
     .bind(variant.as_str())
     .bind(row.id)
+    .bind(added_by.columns().0)
+    .bind(added_by.columns().1)
+    // The key this set-up replaces (revoked above): the phone's earlier key.
+    .bind(replaced)
     .execute(&mut *conn)
     .await?;
     if let Some(old) = replaced {
         let old = AuthenticatorRef::key_device(old);
-        super::cascade::on_authenticator_revoked(conn, ctx, row.subject_id, old).await?;
+        let outcome =
+            super::cascade::on_authenticator_revoked(conn, ctx, row.subject_id, old).await?;
+        let mut details = serde_json::json!({
+            "type": "key_device",
+            "by": removed_by(actor),
+            "ended_sessions": outcome.ended_sessions.len(),
+        });
+        // What was added through the old key stays and is named.
+        outcome.named.add_to(&mut details);
         let mut ev = NewSecurityEvent::new(
             row.subject_id,
             EventType::AuthenticatorRemoved,
             actor,
-            serde_json::json!({"type": "key_device", "by": removed_by(actor)}),
+            details,
         );
         ev.authenticator = Some(old);
         event_ids.push(record(conn, ev).await?);
@@ -1608,8 +1701,10 @@ pub async fn finish_done_tx(
 }
 
 /// `done` of a browser passkey claim (C29): the `passkeys` row with the
-/// enrolment's id, `active` or `pending` by variant (SM2), staged on its
-/// request or starting the `admin` request, as for a key device.
+/// enrolment's id and its parent (`added_by`), `active` or `pending` by
+/// variant (SM2), staged on its request or starting the `admin` request, as
+/// for a key device.
+#[allow(clippy::too_many_arguments)]
 async fn finish_done_passkey_tx(
     conn: &mut PgConnection,
     ctx: &AuthCtx<'_>,
@@ -1618,6 +1713,7 @@ async fn finish_done_passkey_tx(
     state: DeviceState,
     issuer_user: Option<Uuid>,
     actor: Actor,
+    added_by: crate::auth::added_by::AddedBy,
 ) -> Result<(Enrollment, AfterDone), ApprovalError> {
     use crate::auth::passkeys::queries::PasskeyState;
     use crate::auth::passkeys::register::{complete_recorded_by, RegistrationVia};
@@ -1660,6 +1756,7 @@ async fn finish_done_passkey_tx(
         ready_at,
         RegistrationVia::Enrollment,
         actor,
+        added_by,
     )
     .await
     .map_err(ApprovalError::Auth)?;
