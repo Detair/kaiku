@@ -1,4 +1,5 @@
 import { Component, Show } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import type { UserStatus } from "@/lib/types";
 import StatusIndicator from "./StatusIndicator";
 
@@ -74,7 +75,7 @@ const Avatar: Component<AvatarProps> = (props) => {
         }
       >
         <img
-          src={props.src!}
+          src={serverPicture(props.src)}
           alt={props.alt}
           class={`${sizeClasses[size()]} rounded-full object-cover`}
         />

@@ -42,6 +42,15 @@ interface TauriVideoFrameProps {
  */
 const MAX_RESUBSCRIBES = 3;
 
+/**
+ * The bytes of a channel message. They come as an ArrayBuffer; if the web
+ * view blocks Tauri's fast transport, the same bytes come as a number array.
+ */
+function messageBytes(raw: unknown): ArrayBuffer | null {
+  if (raw instanceof ArrayBuffer) return raw;
+  return Array.isArray(raw) ? Uint8Array.from(raw as number[]).buffer : null;
+}
+
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 
 const TauriVideoFrame: Component<TauriVideoFrameProps> = (props) => {
@@ -93,7 +102,7 @@ const TauriVideoFrame: Component<TauriVideoFrameProps> = (props) => {
    * stopped.
    */
   const open = async (invoke: Invoke, Channel: typeof import("@tauri-apps/api/core").Channel) => {
-    const channel = new Channel<ArrayBuffer>();
+    const channel = new Channel<unknown>();
     let id: number | null = null;
     let over = false;
     const early: number[] = [];
@@ -108,8 +117,10 @@ const TauriVideoFrame: Component<TauriVideoFrameProps> = (props) => {
         setEnded(true);
       }
     };
-    channel.onmessage = (raw) => {
-      if (over || failed || !(raw instanceof ArrayBuffer)) return;
+    channel.onmessage = (message) => {
+      if (over || failed) return;
+      const raw = messageBytes(message);
+      if (!raw) return;
       if (isNativeFrameEnd(raw)) {
         if (id !== null) viewEnded();
         else over = true; // handled once the subscribe answered

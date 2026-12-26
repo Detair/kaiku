@@ -10,6 +10,7 @@ import {
   uploadEmoji,
   deleteEmoji,
 } from "@/stores/emoji";
+import { serverPicture } from "@/lib/serverPicture";
 import { authState } from "@/stores/auth";
 import { isGuildOwner } from "@/stores/guilds";
 import { memberHasPermission } from "@/stores/permissions";
@@ -130,7 +131,7 @@ const EmojisTab: Component<EmojisTabProps> = (props) => {
             <div class="group relative p-3 rounded-xl bg-surface-layer1 border border-white/5 hover:border-white/10 transition-colors flex items-center gap-3">
               <div class="w-10 h-10 flex-shrink-0">
                 <img
-                  src={emoji.image_url}
+                  src={serverPicture(emoji.image_url)}
                   alt={emoji.name}
                   class="w-full h-full object-contain"
                 />

@@ -86,6 +86,19 @@ describe("TauriVideoFrame", () => {
     });
   });
 
+  it("shows and acknowledges frames that arrive as number arrays (the slow transport)", async () => {
+    h.invoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "subscribe_video_frames" ? 5 : undefined),
+    );
+    const { container } = render(() => <TauriVideoFrame userId="u" streamId="s1" />);
+    await flush();
+    const canvas = () => container.querySelector("canvas");
+    expect(canvas()?.classList.contains("hidden")).toBe(true);
+    h.channels[0].onmessage?.(Array.from(new Uint8Array(frameNo(1, 64))));
+    expect(h.invoke).toHaveBeenCalledWith("ack_video_frame", { streamId: "s1", subscriptionId: 5, seq: 1 });
+    expect(canvas()?.classList.contains("hidden")).toBe(false);
+  });
+
   it("a render error shows the tile's error and ends the subscription", async () => {
     h.renderThrows = true;
     h.invoke.mockImplementation((cmd: string) =>

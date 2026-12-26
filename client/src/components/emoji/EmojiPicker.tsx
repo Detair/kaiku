@@ -1,4 +1,5 @@
 import { Component, createSignal, For, Show, onMount } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { emojiState, addEmojiStringToRecents } from "@/stores/emoji";
 import { EMOJI_CATEGORIES, searchEmojis } from "@/lib/emojiData";
 import { t, type MessageKey } from "@/i18n";
@@ -143,7 +144,7 @@ const EmojiPicker: Component<EmojiPickerProps> = (props) => {
                       title={`:${emoji.name}:`}
                     >
                       <img
-                        src={emoji.image_url}
+                        src={serverPicture(emoji.image_url)}
                         alt={emoji.name}
                         class="w-6 h-6"
                       />

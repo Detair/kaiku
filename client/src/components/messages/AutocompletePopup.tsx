@@ -12,6 +12,7 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import PopupList, { type PopupListItem } from "@/components/ui/PopupList";
 import Avatar from "@/components/ui/Avatar";
 import { Hash, Terminal } from "lucide-solid";
@@ -154,7 +155,7 @@ const AutocompletePopup: Component<AutocompletePopupProps> = (props) => {
           id: `:${e.name}:`,
           label: e.name,
           description: t("chat.emoji.server"),
-          icon: <img src={e.image_url} alt={e.name} class="w-5 h-5" />,
+          icon: <img src={serverPicture(e.image_url)} alt={e.name} class="w-5 h-5" />,
         })),
       );
     }
