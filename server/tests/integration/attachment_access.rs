@@ -812,9 +812,8 @@ async fn link_signature_stays_out_of_traces(pool: PgPool) {
     };
     let link = link_of(&app, &token, attachment, "?variant=thumbnail").await;
     let capture = Capture::default();
-    let guard = tracing::subscriber::set_default(
-        tracing_subscriber::registry().with(capture.clone()),
-    );
+    let guard =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(capture.clone()));
     let status = anonymous(&app, &link).await.status();
     drop(guard);
     assert_eq!(status, 200);
