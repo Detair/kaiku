@@ -713,7 +713,7 @@ async fn body_text(resp: axum::http::Response<Body>) -> String {
 }
 
 /// Storage that only the server can reach (`S3_ENDPOINT` without
-/// `S3_PUBLIC_URL`): the link is a path of this server and loads the file
+/// `S3_PUBLIC_URL`): the link leads to this server and loads the file
 /// and its variants without a token, each link only its own.
 #[sqlx::test]
 async fn links_go_through_the_server_when_the_storage_is_internal(pool: PgPool) {
@@ -721,8 +721,15 @@ async fn links_go_through_the_server_when_the_storage_is_internal(pool: PgPool) 
         return;
     };
     let base = format!("/api/messages/attachments/{attachment}/download?");
-    let original = link_of(&app, &token, attachment, "").await;
-    let thumbnail = link_of(&app, &token, attachment, "?variant=thumbnail").await;
+    // Complete links, as the desktop app needs them; the rest of the test
+    // requests their path.
+    let mut paths = Vec::new();
+    for query in ["", "?variant=thumbnail"] {
+        let link = link_of(&app, &token, attachment, query).await;
+        let path = link.strip_prefix(&app.config.public_origin.origin);
+        paths.push(path.expect("at the public address").to_string());
+    }
+    let [original, thumbnail] = paths.try_into().unwrap();
     assert!(original.starts_with(&base), "{original}");
     assert!(thumbnail.starts_with(&base), "{thumbnail}");
 

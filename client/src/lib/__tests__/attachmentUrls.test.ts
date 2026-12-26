@@ -71,16 +71,6 @@ describe("attachment URLs (C24)", () => {
     expect(getSignedUrl).toHaveBeenCalledTimes(3);
   });
 
-  it("resolves a link that is a path of the server against the server's address", async () => {
-    const path = "/api/messages/attachments/p1/download?variant=thumbnail&exp=1800000300&sig=abc";
-    vi.mocked(getSignedUrl).mockResolvedValue({ url: path, expires_in: 300 });
-    expect(await getAttachmentUrl("p1", "thumbnail")).toBe(`https://chat.example${path}`);
-    // Cached in the resolved form, and loaded by link, not as a blob.
-    expect(await getAttachmentUrl("p1", "thumbnail")).toBe(`https://chat.example${path}`);
-    expect(getSignedUrl).toHaveBeenCalledTimes(1);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   it("shares one request between concurrent callers", async () => {
     vi.mocked(getSignedUrl).mockResolvedValue({ url: "https://s3.example/b", expires_in: 300 });
     const [x, y] = await Promise.all([getAttachmentUrl("b1"), getAttachmentUrl("b1")]);

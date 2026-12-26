@@ -163,6 +163,7 @@ AWS_REGION=us-east-1
 
 ```bash
 S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+S3_PUBLIC_URL=https://<account-id>.r2.cloudflarestorage.com  # viewers load files directly
 S3_BUCKET=your-r2-bucket
 AWS_ACCESS_KEY_ID=<r2-access-key>
 AWS_SECRET_ACCESS_KEY=<r2-secret-key>
@@ -172,6 +173,7 @@ AWS_SECRET_ACCESS_KEY=<r2-secret-key>
 
 ```bash
 S3_ENDPOINT=https://s3.us-west-002.backblazeb2.com
+S3_PUBLIC_URL=https://s3.us-west-002.backblazeb2.com  # viewers load files directly
 S3_BUCKET=your-b2-bucket
 AWS_ACCESS_KEY_ID=<b2-key-id>
 AWS_SECRET_ACCESS_KEY=<b2-application-key>
@@ -197,8 +199,8 @@ File upload flow:
 5. **Server** broadcasts message with attachment info via WebSocket
 6. **Client** asks for a link with `GET /api/messages/attachments/{id}/url` (access token in the header)
 7. **Server** checks access and answers with a short-lived link: a presigned storage URL if clients can
-   reach the storage (`S3_PUBLIC_URL` set, or AWS S3), otherwise a signed path of its own
-   (`/api/messages/attachments/{id}/download?exp=…&sig=…`). Clients resolve a path against the server's address
+   reach the storage (`S3_PUBLIC_URL` set, or AWS S3), otherwise a signed link to itself
+   (`<PUBLIC_URL>/api/messages/attachments/{id}/download?exp=…&sig=…`)
 8. The browser loads the file from that link, without the access token in the URL
 
 A client can also load `/api/messages/attachments/{id}/download` directly with the access token in the

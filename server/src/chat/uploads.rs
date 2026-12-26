@@ -930,8 +930,9 @@ pub async fn download(
 ///
 /// The link can be used directly as `<img src>` or for downloads, without the
 /// access token in it. Where viewers can reach the object storage it is a
-/// presigned storage URL, otherwise a signed path of this server
-/// ([`file_links`]).
+/// presigned storage URL, otherwise a signed link of this server
+/// ([`file_links`]) at its public address. Always a complete address: the
+/// desktop app's page is not served from here.
 #[utoipa::path(
     get,
     path = "/api/messages/attachments/{id}/url",
@@ -977,12 +978,13 @@ pub async fn get_signed_url(
         })?
     } else {
         let expires_at = chrono::Utc::now().timestamp().saturating_add(expires_in);
-        file_links::signed_path(
+        let path = file_links::signed_path(
             state.config.auth_hmac_key.as_bytes(),
             id,
             variant,
             expires_at,
-        )
+        );
+        format!("{}{path}", state.config.public_origin.origin)
     };
 
     Ok(Json(SignedUrlResponse { url, expires_in }))
