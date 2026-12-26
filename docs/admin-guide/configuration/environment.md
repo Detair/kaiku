@@ -17,9 +17,9 @@ environment variables only.
 - **Docker Compose.** The shipped `infra/compose/docker-compose.yml` passes only the
   variables listed under the `server` service's `environment:` to the container
   (`KAIKU_VERSION` in `.env` chooses the image tag). Any other variable on this page,
-  for example `SMTP_*`, `JWT_ACCESS_EXPIRY`, `MAX_UPLOAD_SIZE`, `KAIKU_OPTIONAL_FEATURES`
-  or the individual `RATE_LIMIT_*` limits, has no effect from `.env` until you add a line such as
-  `- MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-}` to that list. Compose also takes the
+  for example `JWT_ACCESS_EXPIRY`, `ALLOWED_MIME_TYPES` or the individual `RATE_LIMIT_*`
+  limits, has no effect from `.env` until you add a line such as
+  `- JWT_ACCESS_EXPIRY=${JWT_ACCESS_EXPIRY:-900}` to that list. Compose also takes the
   database name (`voicechat`) from its own file, and derives `PUBLIC_URL` from `DOMAIN`.
 
 "Required" means the server refuses to start without the variable. Boolean variables accept
@@ -107,8 +107,8 @@ Rate limiting also uses Valkey; see [rate-limiting.md](rate-limiting.md).
 |----------|--------------------|---------|
 | `S3_ENDPOINT` | unset (empty = unset) | S3-compatible endpoint (for example MinIO) |
 | `S3_BUCKET` | `voicechat` | Bucket for uploads |
-| `S3_PUBLIC_URL` | unset (empty = unset) | Public URL prefix for stored objects |
-| `S3_PRESIGN_EXPIRY` | `300` | Presigned URL lifetime in seconds (minimum 1). A file link keeps working until it expires, even if the viewer has lost access or the file was deleted meanwhile; keep it short |
+| `S3_PUBLIC_URL` | unset (empty = unset) | Address at which browsers and apps can reach the storage. When set, links to attachments are presigned URLs at this address. When unset and `S3_ENDPOINT` is set (the bundled storage), links are short-lived signed paths of the Kaiku server, which passes the file on. Without `S3_ENDPOINT` (AWS S3) links are presigned AWS URLs |
+| `S3_PRESIGN_EXPIRY` | `300` | Lifetime of a file link in seconds (minimum 1, empty = default). A link keeps working until it expires, even if the viewer has lost access meanwhile, and a link straight to the storage also after the message was deleted; keep it short |
 | `AWS_ACCESS_KEY_ID` | unset (empty = unset) | S3 access key |
 | `AWS_SECRET_ACCESS_KEY` | unset (empty = unset) | S3 secret key |
 | `ALLOWED_MIME_TYPES` | unset (server default) | Comma-separated list of accepted upload MIME types |

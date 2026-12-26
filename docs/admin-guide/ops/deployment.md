@@ -172,9 +172,9 @@ For users behind restrictive NATs. The stack contains a TURN server (coturn); it
 and the server share a secret:
 
 ```bash
-# One URL, or several separated by commas (e.g. add ?transport=tcp for
-# networks without UDP)
-TURN_SERVER=turn:chat.yourdomain.com:3478
+# Several URLs are separated by commas; the second one (over TCP) is for web and
+# Android clients in networks that block UDP
+TURN_SERVER=turn:chat.yourdomain.com:3478,turn:chat.yourdomain.com:3478?transport=tcp
 TURN_SHARED_SECRET=...   # output of: openssl rand -hex 32
 ```
 
@@ -205,6 +205,11 @@ docker exec canis-rustfs sh -c 'curl -sS -X PUT -w "%{http_code}\n" \
 docker compose restart server
 docker compose logs server | grep 'S3 storage connected'
 ```
+
+Browsers and apps load files through the Kaiku server by default, so the
+storage needs no public address. If yours has one and you want files to be
+loaded from there directly, set `S3_PUBLIC_URL` to it and add its origin to
+`KAIKU_MEDIA_ORIGINS`.
 
 ### Optional: SSO/OIDC
 
