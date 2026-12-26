@@ -22,8 +22,7 @@ import {
   createSignal,
   createEffect,
   createMemo,
-  lazy,
-} from "solid-js";
+  } from "solid-js";
 import { Plus, Mic, GripVertical } from "lucide-solid";
 import {
   channelsState,
@@ -65,11 +64,12 @@ import {
   type DraggableType,
 } from "./ChannelDragContext";
 import { t } from "@/i18n";
+import { lazyWindow } from "@/lib/chunkLoadError";
 
 // Open on demand: each loads with its first use, off the startup payload.
-const CreateChannelModal = lazy(() => import("./CreateChannelModal"));
-const ChannelSettingsModal = lazy(() => import("./ChannelSettingsModal"));
-const MicrophoneTest = lazy(() => import("../voice/MicrophoneTest"));
+const CreateChannelModal = lazyWindow(() => import("./CreateChannelModal"));
+const ChannelSettingsModal = lazyWindow(() => import("./ChannelSettingsModal"));
+const MicrophoneTest = lazyWindow(() => import("../voice/MicrophoneTest"));
 
 interface ChannelListProps {
   /** Called after a navigation action (e.g. channel selected). Used to close the mobile drawer. */
@@ -721,7 +721,7 @@ const ChannelList: Component<ChannelListProps> = (props) => {
 
       {/* Create Channel Modal */}
       <Show when={showCreateModal() && guildsState.activeGuildId}>
-        <LazyDialog name="CreateChannelModal">
+        <LazyDialog name="CreateChannelModal" onClose={() => setShowCreateModal(false)}>
           <CreateChannelModal
             guildId={guildsState.activeGuildId!}
             initialType={createModalType()}
@@ -734,7 +734,7 @@ const ChannelList: Component<ChannelListProps> = (props) => {
 
       {/* Channel Settings Modal */}
       <Show when={settingsChannelId() && guildsState.activeGuildId}>
-        <LazyDialog name="ChannelSettingsModal">
+        <LazyDialog name="ChannelSettingsModal" onClose={() => setSettingsChannelId(null)}>
           <ChannelSettingsModal
             channelId={settingsChannelId()!}
             guildId={guildsState.activeGuildId!}
