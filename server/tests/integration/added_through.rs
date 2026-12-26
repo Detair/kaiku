@@ -1266,21 +1266,21 @@ async fn chain_is_followed_once_even_with_a_cycle(pool: PgPool) {
 async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
     const N: i32 = 10_000;
     let (user, _) = create_test_user(&pool).await;
-    // Row i has id md5(salt || i) and was added through row i - 1.
+    // Row i has an id hashed from salt and i and was added through row i - 1.
     let salt = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO approval_devices
             (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
              enrolled_via, activated_at, revoked_at, revoke_reason, added_by_type, added_by_id,
              created_at)
-         SELECT md5($3 || i)::uuid, $1, gen_random_uuid(), '\\x01'::bytea,
+         SELECT encode(substr(sha256(($3 || i)::bytea), 1, 16), 'hex')::uuid, $1, gen_random_uuid(), '\\x01'::bytea,
                 sha256(($3 || i)::bytea), 'per_use', 'Phone ' || i,
                 CASE WHEN i IN (0, $2 - 1) THEN 'active' ELSE 'revoked' END,
                 CASE WHEN i = 0 THEN 'cli' ELSE 'own' END, NOW(),
                 CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE NOW() END,
                 CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE 'owner' END,
                 CASE WHEN i = 0 THEN 'none' ELSE 'key_device' END,
-                CASE WHEN i = 0 THEN NULL ELSE md5($3 || (i - 1))::uuid END,
+                CASE WHEN i = 0 THEN NULL ELSE encode(substr(sha256(($3 || (i - 1))::bytea), 1, 16), 'hex')::uuid END,
                 NOW() - INTERVAL '1 day' + i * INTERVAL '1 millisecond'
            FROM generate_series(0, $2 - 1) i",
     )
@@ -1294,7 +1294,7 @@ async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
         let pool = pool.clone();
         let salt = salt.clone();
         async move {
-            sqlx::query_scalar::<_, Uuid>("SELECT md5($1 || $2)::uuid")
+            sqlx::query_scalar::<_, Uuid>("SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid")
                 .bind(salt)
                 .bind(i)
                 .fetch_one(&pool)
@@ -1349,21 +1349,21 @@ async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
 async fn a_wide_tree_is_walked_in_linear_time(pool: PgPool) {
     const N: i32 = 10_000;
     let (user, _) = create_test_user(&pool).await;
-    // Row i has id md5(salt || i); rows 1.. were added through row 0.
+    // Row i has an id hashed from salt and i; rows 1.. were added through row 0.
     let salt = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO approval_devices
             (id, user_id, device_id, public_key, public_key_hash, uv_class, label, state,
              enrolled_via, activated_at, revoked_at, revoke_reason, added_by_type, added_by_id,
              created_at)
-         SELECT md5($3 || i)::uuid, $1, gen_random_uuid(), '\\x01'::bytea,
+         SELECT encode(substr(sha256(($3 || i)::bytea), 1, 16), 'hex')::uuid, $1, gen_random_uuid(), '\\x01'::bytea,
                 sha256(($3 || i)::bytea), 'per_use', 'Phone ' || i,
                 CASE WHEN i IN (0, $2 - 1) THEN 'active' ELSE 'revoked' END,
                 CASE WHEN i = 0 THEN 'cli' ELSE 'own' END, NOW(),
                 CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE NOW() END,
                 CASE WHEN i IN (0, $2 - 1) THEN NULL ELSE 'owner' END,
                 CASE WHEN i = 0 THEN 'none' ELSE 'key_device' END,
-                CASE WHEN i = 0 THEN NULL ELSE md5($3 || 0)::uuid END,
+                CASE WHEN i = 0 THEN NULL ELSE encode(substr(sha256(($3 || 0)::bytea), 1, 16), 'hex')::uuid END,
                 NOW() - INTERVAL '1 day' + i * INTERVAL '1 millisecond'
            FROM generate_series(0, $2 - 1) i",
     )
@@ -1377,7 +1377,7 @@ async fn a_wide_tree_is_walked_in_linear_time(pool: PgPool) {
         let pool = pool.clone();
         let salt = salt.clone();
         async move {
-            sqlx::query_scalar::<_, Uuid>("SELECT md5($1 || $2)::uuid")
+            sqlx::query_scalar::<_, Uuid>("SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid")
                 .bind(salt)
                 .bind(i)
                 .fetch_one(&pool)
