@@ -492,21 +492,64 @@ async fn run_tick_until<S: ObjectStore>(
     }
 }
 
-/// Remove the attachment rows of every message `user_id` wrote.
+/// Queue every file of `user_id` for deletion: the attachments of the
+/// messages they wrote, their data exports and their profile picture.
 ///
-/// The trigger queues their objects. For account deletion (self-service
-/// and admin): the messages stay anonymized, their files go. Call in the
-/// transaction that deletes the user row.
+/// For account deletion (self-service and admin): the messages stay
+/// anonymized, the files go. Call in the transaction that deletes the user
+/// row, after locking the account.
 ///
 /// Returns the queued object keys (for [`spawn_drain`] after the commit).
-pub async fn remove_attachments_of_user(
+pub async fn remove_files_of_user(
     conn: &mut sqlx::PgConnection,
     user_id: uuid::Uuid,
 ) -> sqlx::Result<Vec<String>> {
+    // Messages being written by the account finish now, later ones wait and
+    // find no author.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *conn)
+        .await?;
+    // The messages first, like every other delete (message, channel, server):
+    // the reverse order could deadlock with them. An upload in progress holds
+    // its message's lock too: it commits before this, or finds no author.
+    sqlx::query(
+        "WITH mine AS (
+             SELECT id FROM messages WHERE user_id = $1 ORDER BY id FOR NO KEY UPDATE
+         )
+         SELECT count(*) FROM mine",
+    )
+    .bind(user_id)
+    .execute(&mut *conn)
+    .await?;
+    // The trigger queues the objects of the removed rows.
     let rows: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "DELETE FROM file_attachments fa USING messages m
          WHERE m.id = fa.message_id AND m.user_id = $1
          RETURNING fa.s3_key, fa.thumbnail_s3_key, fa.medium_s3_key",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    // Removing the export jobs makes an export that is still being built find
+    // no job when it is done, and queue its archive itself. `avatar_url` holds
+    // an address of ours or of a sign-in provider: only the person's own
+    // folder counts.
+    let own: Vec<String> = sqlx::query_scalar(
+        "WITH jobs AS (
+             DELETE FROM data_export_jobs WHERE user_id = $1 RETURNING s3_key
+         ), files AS (
+             SELECT s3_key AS k FROM jobs
+             UNION
+             SELECT split_part(substring(avatar_url FROM 'avatars/.*$'), '?', 1)
+               FROM users WHERE id = $1
+         )
+         INSERT INTO storage_pending_deletes (s3_key)
+         SELECT k FROM files
+          WHERE starts_with(k, 'exports/' || $1::text || '/')
+             OR starts_with(k, 'avatars/' || $1::text || '/')
+         ON CONFLICT (s3_key) DO NOTHING
+         RETURNING s3_key",
     )
     .bind(user_id)
     .fetch_all(conn)
@@ -516,7 +559,19 @@ pub async fn remove_attachments_of_user(
         .flat_map(|(a, b, c)| [Some(a), b, c])
         .flatten()
         .filter(|k| !k.is_empty())
+        .chain(own)
         .collect())
+}
+
+/// Queue one object that no row refers to (any more).
+pub async fn queue_object(pool: &PgPool, s3_key: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO storage_pending_deletes (s3_key) VALUES ($1) ON CONFLICT (s3_key) DO NOTHING",
+    )
+    .bind(s3_key)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// The running object-cleanup worker.

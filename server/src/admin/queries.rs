@@ -554,8 +554,7 @@ pub(super) async fn delete_user(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
 ) -> Result<(u64, Vec<String>), AdminError> {
-    let keys =
-        crate::chat::storage_cleanup::remove_attachments_of_user(&mut *conn, user_id).await?;
+    let keys = crate::chat::storage_cleanup::remove_files_of_user(&mut *conn, user_id).await?;
     let result = sqlx::query!("DELETE FROM users WHERE id = $1 AND NOT is_system", user_id)
         .execute(conn)
         .await?;

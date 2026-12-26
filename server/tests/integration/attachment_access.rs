@@ -482,7 +482,7 @@ async fn account_deletion_removes_files(pool: PgPool) {
     .await
     .unwrap();
 
-    vc_server::governance::deletion::process_pending_deletions(&pool, &None)
+    vc_server::governance::deletion::process_pending_deletions(&pool)
         .await
         .unwrap();
 

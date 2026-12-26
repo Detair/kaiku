@@ -61,8 +61,13 @@ pub async fn process_export_job(
             let expires_at = Utc::now() + Duration::days(7);
 
             // Mark as completed
-            queries::mark_export_job_completed(pool, job_id, &s3_key, file_size, expires_at)
-                .await?;
+            if !queries::mark_export_job_completed(pool, job_id, &s3_key, file_size, expires_at)
+                .await?
+            {
+                // The account was deleted meanwhile, and its job with it.
+                crate::chat::storage_cleanup::queue_object(pool, &s3_key).await?;
+                return Ok(());
+            }
 
             tracing::info!(
                 job_id = %job_id,

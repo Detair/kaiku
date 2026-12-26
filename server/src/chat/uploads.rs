@@ -285,9 +285,11 @@ pub async fn upload_file(
     let stored = async {
         let mut tx = state.db.begin().await?;
         let live: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM messages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE",
+            "SELECT id FROM messages
+              WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE",
         )
         .bind(message_id)
+        .bind(auth_user.id)
         .fetch_optional(&mut *tx)
         .await?;
         if live.is_none() {

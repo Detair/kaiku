@@ -189,7 +189,7 @@ async fn worker_keeps_a_server_owner_and_deletes_the_next_account(pool: PgPool) 
     make_due(&pool, owner, 2).await;
     make_due(&pool, other, 1).await;
 
-    process_pending_deletions(&pool, &None).await.unwrap();
+    process_pending_deletions(&pool).await.unwrap();
 
     assert!(exists(&pool, "guilds", guild).await);
     let scheduled: Option<bool> =
@@ -222,7 +222,7 @@ async fn worker_goes_on_after_an_account_that_fails(pool: PgPool) {
     .await
     .unwrap();
 
-    let _ = process_pending_deletions(&pool, &None).await;
+    let _ = process_pending_deletions(&pool).await;
 
     assert!(exists(&pool, "users", failing).await);
     assert!(!exists(&pool, "users", other).await);
@@ -242,7 +242,7 @@ async fn worker_respects_a_cancel_that_commits_first(pool: PgPool) {
     .await
     .unwrap();
 
-    let (result, ()) = tokio::join!(process_pending_deletions(&pool, &None), async {
+    let (result, ()) = tokio::join!(process_pending_deletions(&pool), async {
         wait_for_lock_waiters(&pool, 1).await;
         cancel.commit().await.unwrap();
     });
@@ -264,7 +264,7 @@ async fn worker_waits_for_a_session_in_use_without_a_deadlock(pool: PgPool) {
         .await
         .unwrap();
 
-    let (result, ()) = tokio::join!(process_pending_deletions(&pool, &None), async {
+    let (result, ()) = tokio::join!(process_pending_deletions(&pool), async {
         wait_for_lock_waiters(&pool, 1).await;
         // The lock that a foreign key to the account takes.
         sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR KEY SHARE")
@@ -307,7 +307,7 @@ async fn cancel_during_the_deletion_reports_no_pending_deletion(pool: PgPool) {
         blocker.commit().await.unwrap();
     };
     let (result, (status, body), ()) =
-        tokio::join!(process_pending_deletions(&pool, &None), cancel, release);
+        tokio::join!(process_pending_deletions(&pool), cancel, release);
     result.unwrap();
     assert_eq!(status, 404, "{body}");
     assert!(!exists(&pool, "users", user).await);
@@ -528,4 +528,141 @@ async fn emoji_without_uploader_needs_manage_guild(pool: PgPool) {
     assert_eq!(status, 200, "{body}");
     let (status, body) = call(&app, Method::DELETE, &uri, &t.owner_token, None).await;
     assert_eq!(status, 204, "{body}");
+}
+
+// ============================================================================
+// Files of a deleted account
+// ============================================================================
+
+async fn queued_files(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT s3_key FROM storage_pending_deletes ORDER BY s3_key")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Give `user_id` a profile picture at `avatar_url` and a finished export;
+/// returns the export's key.
+async fn give_files(pool: &PgPool, user_id: Uuid, avatar_url: &str) -> String {
+    let job = Uuid::now_v7();
+    let key = format!("exports/{user_id}/{job}.zip");
+    sqlx::query("UPDATE users SET avatar_url = $2 WHERE id = $1")
+        .bind(user_id)
+        .bind(avatar_url)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO data_export_jobs (id, user_id, status, s3_key) VALUES ($1, $2, 'completed', $3)",
+    )
+    .bind(job)
+    .bind(user_id)
+    .bind(&key)
+    .execute(pool)
+    .await
+    .unwrap();
+    key
+}
+
+/// The profile picture and the data exports are queued together with the
+/// account's deletion, whoever deletes it.
+#[sqlx::test]
+async fn a_deleted_account_leaves_no_picture_and_no_export(pool: PgPool) {
+    let (app, _, token) = app_with_admin(&pool).await;
+    let (by_worker, _) = create_test_user(&pool).await;
+    let (by_admin, _) = create_test_user(&pool).await;
+    let mut expected = Vec::new();
+    for user in [by_worker, by_admin] {
+        let picture = format!("avatars/{user}/1700_me.png");
+        expected.push(give_files(&pool, user, &format!("/api/files/{picture}")).await);
+        expected.push(picture);
+    }
+    expected.sort();
+
+    make_due(&pool, by_worker, 1).await;
+    process_pending_deletions(&pool).await.unwrap();
+    let uri = format!("/api/admin/users/{by_admin}");
+    let (status, body) = call(&app, Method::DELETE, &uri, &token, None).await;
+    assert_eq!(status, 200, "{body}");
+
+    assert_eq!(queued_files(&pool).await, expected);
+}
+
+/// Only files in the person's own folder are theirs: a picture hosted by a
+/// sign-in provider, or an address that names another folder, queues nothing.
+#[sqlx::test]
+async fn a_picture_elsewhere_is_not_queued(pool: PgPool) {
+    let (other, _) = create_test_user(&pool).await;
+    for url in [
+        "https://cdn.example.com/avatars/1234/abc.png".to_string(),
+        format!("/api/files/avatars/{other}/1700_me.png"),
+    ] {
+        let (leaver, _) = create_test_user(&pool).await;
+        let export = give_files(&pool, leaver, &url).await;
+        make_due(&pool, leaver, 1).await;
+        process_pending_deletions(&pool).await.unwrap();
+        assert!(!exists(&pool, "users", leaver).await);
+        assert_eq!(queued_files(&pool).await, vec![export], "{url}");
+        sqlx::query("DELETE FROM storage_pending_deletes")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+/// A message being deleted while its author's account goes: both wait for
+/// the message first, so neither is cut off by a deadlock.
+#[sqlx::test]
+async fn an_account_and_its_message_can_be_deleted_together(pool: PgPool) {
+    let (owner, _) = create_test_user(&pool).await;
+    let (leaver, _) = create_test_user(&pool).await;
+    let guild =
+        create_guild_with_default_role(&pool, owner, GuildPermissions::EVERYONE_DEFAULT).await;
+    let channel = create_channel(&pool, guild, "general").await;
+    let message = super::helpers::insert_message(&pool, channel, leaver, "file").await;
+    super::helpers::insert_attachment(&pool, message).await;
+    make_due(&pool, leaver, 1).await;
+
+    let mut deletion = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM messages WHERE id = $1 FOR UPDATE")
+        .bind(message)
+        .execute(&mut *deletion)
+        .await
+        .unwrap();
+    let (result, ()) = tokio::join!(process_pending_deletions(&pool), async {
+        wait_for_lock_waiters(&pool, 1).await;
+        // The trigger removes the attachment row.
+        sqlx::query("UPDATE messages SET deleted_at = NOW() WHERE id = $1")
+            .bind(message)
+            .execute(&mut *deletion)
+            .await
+            .expect("delete the message");
+        deletion.commit().await.unwrap();
+    });
+    result.unwrap();
+
+    assert!(!exists(&pool, "users", leaver).await, "account not deleted");
+    assert_eq!(queued_files(&pool).await, vec!["uploads/test.png"]);
+}
+
+/// An export that finishes after its account is gone finds no job; its
+/// archive does not stay behind.
+#[sqlx::test]
+async fn an_export_without_a_job_is_removed_again(pool: PgPool) {
+    if !super::helpers::rustfs_available().await {
+        return;
+    }
+    let (app, _bucket) = super::helpers::fresh_test_app_with_s3_and_pool(pool.clone()).await;
+    let s3 = app.state.s3.clone().expect("object storage configured");
+    let (user, _) = create_test_user(&pool).await;
+
+    // No job row: as if the account's deletion had just removed it.
+    let job = Uuid::now_v7();
+    vc_server::governance::export::process_export_job(&pool, &s3, &None, job, user)
+        .await
+        .unwrap();
+
+    let key = format!("exports/{user}/{job}.zip");
+    assert!(s3.get_object_stream(&key).await.is_ok(), "archive stored");
+    assert_eq!(queued_files(&pool).await, vec![key]);
 }

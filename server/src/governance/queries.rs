@@ -259,6 +259,8 @@ pub async fn mark_export_job_processing(pool: &PgPool, job_id: Uuid) -> sqlx::Re
 }
 
 /// Mark an export job as `completed` with the uploaded archive metadata.
+///
+/// Returns whether the job still exists: it goes with a deleted account.
 #[tracing::instrument(skip(pool))]
 pub async fn mark_export_job_completed(
     pool: &PgPool,
@@ -266,8 +268,8 @@ pub async fn mark_export_job_completed(
     s3_key: &str,
     file_size: i64,
     expires_at: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query(
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
         "UPDATE data_export_jobs
          SET status = 'completed', s3_key = $1, file_size_bytes = $2,
              expires_at = $3, completed_at = NOW()
@@ -279,7 +281,7 @@ pub async fn mark_export_job_completed(
     .bind(job_id)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 /// Mark an export job as `failed` with the given error message.
@@ -440,39 +442,10 @@ pub async fn is_deletion_due(ex: impl sqlx::PgExecutor<'_>, user_id: Uuid) -> sq
     .await
 }
 
-/// Fetch the avatar URL for a user.
-#[tracing::instrument(skip(ex))]
-pub async fn get_user_avatar_url(
-    ex: impl sqlx::PgExecutor<'_>,
-    user_id: Uuid,
-) -> sqlx::Result<Option<String>> {
-    let row: Option<Option<String>> =
-        sqlx::query_scalar("SELECT avatar_url FROM users WHERE id = $1")
-            .bind(user_id)
-            .fetch_optional(ex)
-            .await?;
-    Ok(row.flatten())
-}
-
-/// List the S3 keys for the user's data export archives.
-#[tracing::instrument(skip(ex))]
-pub async fn list_user_export_s3_keys(
-    ex: impl sqlx::PgExecutor<'_>,
-    user_id: Uuid,
-) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT s3_key FROM data_export_jobs
-         WHERE user_id = $1 AND s3_key IS NOT NULL",
-    )
-    .bind(user_id)
-    .fetch_all(ex)
-    .await
-}
-
 /// Delete a user row, cascading to all dependent tables. Returns rows affected.
 ///
 /// The user's messages stay (anonymized), their files do not: call
-/// `chat::storage_cleanup::remove_attachments_of_user` before, in the same
+/// `chat::storage_cleanup::remove_files_of_user` before, in the same
 /// transaction.
 #[tracing::instrument(skip(ex))]
 pub async fn delete_user(ex: impl sqlx::PgExecutor<'_>, user_id: Uuid) -> sqlx::Result<u64> {
