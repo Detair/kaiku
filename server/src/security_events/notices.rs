@@ -604,9 +604,10 @@ pub async fn deliver_pending(state: &AppState) -> anyhow::Result<usize> {
     deliver_pending_bounded(state, SWEEP_BATCH).await
 }
 
-/// [`deliver_pending`] started by a request, in a task of its own: each push
-/// is sent right after its event, in this task, as [`deliver`] does. Only the
-/// minute sweep hands its pushes to the background sender.
+/// [`deliver_pending`] started by a request, in a task of its own.
+///
+/// Each push is sent right after its event, in this task, as [`deliver`]
+/// does. Only the minute sweep hands its pushes to the background sender.
 pub async fn deliver_pending_from_request(state: &AppState) -> anyhow::Result<usize> {
     deliver_pending_mode(state, SWEEP_BATCH, PushMode::Inline).await
 }
