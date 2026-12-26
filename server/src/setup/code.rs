@@ -253,22 +253,43 @@ pub async fn issue_at_start(
     key: &[u8; 32],
     out: &mut impl Write,
 ) -> sqlx::Result<bool> {
+    if make_without_accounts(db, key, out, false).await? {
+        return Ok(true);
+    }
+    let open = crate::db::get_config_value(db, "registration_policy")
+        .await
+        .is_ok_and(|v| v.as_str() == Some("open"));
+    if open {
+        tracing::info!(
+            "Registration is open: anyone who reaches this server can create an account. \
+             An admin can change this in the admin panel's server settings (registration policy)."
+        );
+    }
+    Ok(false)
+}
+
+/// The minute sweep's step: a new code when there is no account and no code.
+///
+/// While the server has no account and no valid code (the first account was
+/// removed by the clean-up, every account was deleted, or the code expired),
+/// make a new one and write its line to `out`, as at start. Returns whether a
+/// code was made.
+pub async fn ensure_code(db: &PgPool, key: &[u8; 32], out: &mut impl Write) -> sqlx::Result<bool> {
+    make_without_accounts(db, key, out, true).await
+}
+
+/// Make a code and write its line, unless the server has an account or, with
+/// `keep_valid`, a code that is still valid. Serialized with a first
+/// registration by its row lock.
+async fn make_without_accounts(
+    db: &PgPool,
+    key: &[u8; 32],
+    out: &mut impl Write,
+    keep_valid: bool,
+) -> sqlx::Result<bool> {
     let mut tx = db.begin().await?;
-    // The same row lock as a first registration and the renewal.
-    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
-        .execute(&mut *tx)
-        .await?;
-    if !no_accounts(&mut tx).await? {
-        drop(tx);
-        let open = crate::db::get_config_value(db, "registration_policy")
-            .await
-            .is_ok_and(|v| v.as_str() == Some("open"));
-        if open {
-            tracing::info!(
-                "Registration is open: anyone who reaches this server can create an account. \
-                 An admin can change this in the admin panel's server settings (registration policy)."
-            );
-        }
+    crate::auth::queries::lock_setup_complete(&mut tx).await?;
+    if !no_accounts(&mut tx).await? || (keep_valid && has_valid_code(&mut tx).await?) {
         return Ok(false);
     }
     let (code, expires_at) = issue(&mut tx, key).await?;
@@ -279,37 +300,15 @@ pub async fn issue_at_start(
     Ok(true)
 }
 
-/// The minute sweep's step: a new code when there is no account and no code.
-///
-/// While the server has no account and no valid code (the first account was
-/// removed by the clean-up, every account was deleted, or the code expired),
-/// make a new one and write its line to `out`, as at start. Serialized with a
-/// first registration by the same row lock. Returns whether a code was made.
-pub async fn ensure_code(db: &PgPool, key: &[u8; 32], out: &mut impl Write) -> sqlx::Result<bool> {
-    let mut tx = db.begin().await?;
-    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
-        .execute(&mut *tx)
-        .await?;
-    if !no_accounts(&mut tx).await? {
-        return Ok(false);
-    }
+async fn has_valid_code(conn: &mut PgConnection) -> sqlx::Result<bool> {
     let value: Option<serde_json::Value> =
         sqlx::query_scalar("SELECT value FROM server_config WHERE key = $1")
             .bind(CONFIG_KEY)
-            .fetch_optional(&mut *tx)
+            .fetch_optional(conn)
             .await?;
-    let valid = value
+    Ok(value
         .and_then(|v| serde_json::from_value::<Stored>(v).ok())
-        .is_some_and(|stored| stored.expires_at > Utc::now());
-    if valid {
-        return Ok(false);
-    }
-    let (code, expires_at) = issue(&mut tx, key).await?;
-    tx.commit().await?;
-    // Only after the commit: the printed code has been stored; a later start
-    // or kaiku-admin may already have replaced it.
-    write_line(out, &code, expires_at);
-    Ok(true)
+        .is_some_and(|stored| stored.expires_at > Utc::now()))
 }
 
 #[cfg(test)]

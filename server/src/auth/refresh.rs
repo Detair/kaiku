@@ -362,14 +362,7 @@ pub async fn refresh_token(
             crate::observability::metrics::record_token_refresh(false);
             if matches!(e, AuthError::SessionReused) {
                 // Deliver the reuse notice now instead of with the sweep.
-                let state = state.clone();
-                tokio::spawn(async move {
-                    if let Err(e) =
-                        crate::security_events::notices::deliver_pending_from_request(&state).await
-                    {
-                        tracing::warn!(error = %e, "reuse notice delivery failed; the sweep retries");
-                    }
-                });
+                crate::security_events::notices::spawn_pending_delivery(&state);
             }
             return Err(e);
         }

@@ -648,8 +648,9 @@ async fn the_failure_script_sets_the_schedules_delay(pool: PgPool) {
     for before in [0_i64, 3, 4, 5, 10, 11, 50] {
         set_count(&app, &key, before).await;
         let start = chrono::Utc::now().timestamp();
-        let (n, epoch) = limiter.record_failure_epoch(&key).await.unwrap();
-        assert_eq!((i64::from(n), epoch), (before + 1, 0));
+        let failure = limiter.count_failure(&key).await.unwrap();
+        let n = failure.count;
+        assert_eq!((i64::from(n), failure.epoch), (before + 1, 0));
         let next: Option<i64> = app.state.redis.hget(key.redis_key(), "next").await.unwrap();
         match delay_after(n) {
             None => assert_eq!(next, None, "n = {n}"),

@@ -22,7 +22,7 @@ use crate::db::{Session, User};
 /// The lock is held until the transaction commits or rolls back, preventing
 /// the race condition where two concurrent registrations both observe
 /// `user_count = 0` and both try to grant admin to the first user.
-pub async fn lock_setup_complete(conn: &mut PgConnection) -> Result<(), AuthError> {
+pub async fn lock_setup_complete(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE",
     )

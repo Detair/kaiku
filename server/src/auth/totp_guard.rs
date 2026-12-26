@@ -134,8 +134,9 @@ async fn reset_after_success(ctx: &AuthCtx<'_>, user: Uuid, generation: i64) {
     }
 }
 
-/// Count the outcome of a TOTP check made without a reservation (tools and
-/// tests); sign-in paths use [`check_reserved`] and [`settle`].
+/// Count the outcome of a TOTP check made without a reservation. For tests
+/// only: sign-in paths use [`check_reserved`] and [`settle`].
+#[doc(hidden)]
 pub async fn after(
     ctx: &AuthCtx<'_>,
     state: Option<&crate::api::AppState>,
@@ -173,7 +174,7 @@ fn failure_effects(
     let redis = ctx.redis.clone();
     let config = ctx.config.clone();
     let state = state.cloned();
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         let ctx = AuthCtx {
             db: &db,
             redis: &redis,

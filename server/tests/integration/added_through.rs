@@ -1294,12 +1294,14 @@ async fn a_long_chain_is_walked_in_linear_time(pool: PgPool) {
         let pool = pool.clone();
         let salt = salt.clone();
         async move {
-            sqlx::query_scalar::<_, Uuid>("SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid")
-                .bind(salt)
-                .bind(i)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid",
+            )
+            .bind(salt)
+            .bind(i)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
         }
     };
     let (root, last, before_last) = (id(0).await, id(N - 1).await, id(N - 2).await);
@@ -1377,12 +1379,14 @@ async fn a_wide_tree_is_walked_in_linear_time(pool: PgPool) {
         let pool = pool.clone();
         let salt = salt.clone();
         async move {
-            sqlx::query_scalar::<_, Uuid>("SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid")
-                .bind(salt)
-                .bind(i)
-                .fetch_one(&pool)
-                .await
-                .unwrap()
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT encode(substr(sha256(($1 || $2)::bytea), 1, 16), 'hex')::uuid",
+            )
+            .bind(salt)
+            .bind(i)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
         }
     };
     let (parent, last) = (id(0).await, id(N - 1).await);

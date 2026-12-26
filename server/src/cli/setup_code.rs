@@ -15,9 +15,7 @@ pub async fn run(ctx: &CliCtx, io: &mut impl CliIo) -> anyhow::Result<()> {
     let mut tx = ctx.db.begin().await?;
     // The same lock as a first registration: no code is issued while one
     // is being created.
-    sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
-        .execute(&mut *tx)
-        .await?;
+    crate::auth::queries::lock_setup_complete(&mut tx).await?;
     if !code::no_accounts(&mut tx).await? {
         anyhow::bail!(
             "This server already has accounts; a server setup code is only for the first one. \

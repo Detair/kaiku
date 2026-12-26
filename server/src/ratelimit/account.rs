@@ -131,21 +131,6 @@ impl<'a> AccountLimiter<'a> {
         })
     }
 
-    /// Count a failure; returns the consecutive count.
-    pub async fn record_failure(&self, key: &CounterKey) -> Result<u32, RateLimitError> {
-        Ok(self.count_failure(key).await?.count)
-    }
-
-    /// Count a failure atomically with the counter's epoch (a success bumps
-    /// it): `(consecutive count, epoch)`.
-    pub async fn record_failure_epoch(
-        &self,
-        key: &CounterKey,
-    ) -> Result<(u32, i64), RateLimitError> {
-        let f = self.count_failure(key).await?;
-        Ok((f.count, f.epoch))
-    }
-
     /// Count a failure. The count, the epoch, the delay (`next`), the
     /// expiry and the throttle claim are one script, so a success never
     /// interleaves with a half-recorded failure and leaves a stale delay

@@ -314,7 +314,7 @@ async fn a_cleared_counter_is_no_reset_event(pool: PgPool) {
     let key = CounterKey::totp(user, 1);
     let _: () = app.state.redis.del(key.redis_key()).await.unwrap();
     let limiter = AccountLimiter::new(&app.state.redis);
-    limiter.record_failure_epoch(&key).await.unwrap();
+    limiter.count_failure(&key).await.unwrap();
     limiter.reset_epoch(&key).await.unwrap();
     cli(&app, &["throttle", "reset", &name]).await.unwrap();
     let resets: i64 = sqlx::query_scalar(

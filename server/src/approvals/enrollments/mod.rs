@@ -35,6 +35,7 @@ use super::secrets::{
 use super::signing::{parse_public_key, Decision, Kind};
 use super::types::ApprovalChallenge;
 use crate::api::AppState;
+use crate::auth::added_by::AddedBy;
 use crate::auth::ctx::AuthCtx;
 use crate::auth::strong::AuthenticatorRef;
 use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
@@ -442,13 +443,9 @@ async fn replaceable_on_install(
     if row.issuer_device_id == Some(live) || will_be != DeviceState::Active {
         return Err(ApprovalError::EnrollmentDeviceInUse);
     }
-    if EnrollmentVariant::parse(&row.variant) == Some(EnrollmentVariant::Own) {
-        let issuer = row
-            .issuer_device_id
-            .map(AuthenticatorRef::key_device)
-            .or_else(|| row.issuer_passkey_id.map(AuthenticatorRef::passkey));
-        // An issuer that cannot be determined is never treated as settled.
-        let issuer = issuer.ok_or(ApprovalError::EnrollmentState)?;
+    // An issuer that cannot be determined is never treated as settled.
+    let parent = AddedBy::of_enrollment(row).ok_or(ApprovalError::EnrollmentState)?;
+    if let AddedBy::Authenticator(issuer) = parent {
         crate::auth::strong::ensure_settled(
             conn,
             row.subject_id,
