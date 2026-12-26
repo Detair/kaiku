@@ -15,11 +15,12 @@ use webrtc::track::track_local::TrackLocalWriter;
 use webrtc::track::track_remote::TrackRemote;
 
 use crate::audio::{
-    AudioDeviceList, AudioError, AudioErrorEvent, AudioErrorKind, AudioHandle, AUDIO_ERROR_EVENT,
-    CHANNELS, FRAME_SIZE, FRAME_SIZE_MS, SAMPLE_RATE,
+    AudioDeviceList, AudioError, AudioErrorEvent, AudioErrorKind, AudioHandle, EncodedFrame,
+    OutputLevel, AUDIO_ERROR_EVENT,
 };
 use crate::network::{ClientEvent, WebSocketManager};
-use crate::voice::audio_mixer::AudioMixer;
+use crate::voice::audio_mixer::{AudioMixer, RtpIn};
+use crate::voice::playout::PlayoutStats;
 use crate::webrtc::IceServerConfig;
 use crate::{voice, AppState, VoiceState};
 
@@ -381,26 +382,35 @@ pub async fn join_voice(
                 let app = app_clone.clone();
                 let voice_arc = voice_arc.clone();
                 let track_id = format!("{user_id}:{source_type}");
+                // Ordered by announcement: a registration that runs late
+                // can never retire a track announced after it.
+                let instance = AudioMixer::new_instance();
 
                 tokio::spawn(async move {
-                    // Get the mixer and stats registry from voice state
+                    // The mixer and stats registry of the session that
+                    // announced the track; a later session's are not ours.
                     let state_parts = {
                         let voice_guard = voice_arc.read().await;
                         voice_guard
                             .as_ref()
+                            .filter(|v| v.session_epoch == epoch)
                             .map(|v| (v.audio_mixer.clone(), v.connection_stats.clone()))
                     };
 
                     let Some((Some(mixer), stats_registry)) = state_parts else {
                         warn!(
                             track_id = %track_id,
-                            "Audio mixer not ready, dropping remote audio track"
+                            "Audio mixer not ready or session ended, dropping remote audio track"
                         );
                         return;
                     };
 
-                    // Add track to mixer, get PCM sender
-                    let pcm_tx = mixer.add_track(track_id.clone()).await;
+                    // Add track to mixer (it gets its own jitter buffer and
+                    // decoder there), get the packet sender
+                    let Some(handle) = mixer.add_instance(instance, track_id.clone()).await else {
+                        info!(track_id = %track_id, "Stale remote audio track ignored");
+                        return;
+                    };
 
                     info!(
                         track_id = %track_id,
@@ -417,21 +427,36 @@ pub async fn join_voice(
                         }),
                     );
 
-                    // Decode RTP → Opus → PCM loop
-                    decode_remote_audio_track(track, pcm_tx, &track_id, &stats_registry).await;
+                    // RTP → mixer loop (decoding happens in the mixer)
+                    forward_remote_audio_track(
+                        track,
+                        handle.packets,
+                        &handle.queue_full,
+                        &track_id,
+                        &stats_registry,
+                    )
+                    .await;
 
-                    // Track ended — remove from mixer and stats registry
-                    stats_registry.remove_track(&track_id);
-                    mixer.remove_track(track_id.clone()).await;
-                    info!(track_id = %track_id, "Remote audio track ended");
-
-                    let _ = app.emit(
-                        "voice:remote_track_removed",
-                        serde_json::json!({
-                            "user_id": user_id,
-                            "source_type": source_type,
-                        }),
-                    );
+                    // Track ended — remove this instance from the mixer. A
+                    // replacement with the same id (participant rejoined)
+                    // keeps playing; only the current instance reports the
+                    // track as gone.
+                    mixer.remove_track(handle.instance).await;
+                    let reported = mixer.release_with(&track_id, handle.instance, || {
+                        stats_registry.remove_track(&track_id);
+                        let _ = app.emit(
+                            "voice:remote_track_removed",
+                            serde_json::json!({
+                                "user_id": user_id,
+                                "source_type": source_type,
+                            }),
+                        );
+                    });
+                    if reported {
+                        info!(track_id = %track_id, "Remote audio track ended");
+                    } else {
+                        info!(track_id = %track_id, "Replaced remote audio track ended");
+                    }
                 });
             } else if voice::subscriber::is_video_track(&source_type) {
                 let count = active_video_count.clone();
@@ -447,21 +472,14 @@ pub async fn join_voice(
 
                 // Atomic check-and-increment to avoid TOCTOU race between
                 // load() and fetch_add() when multiple tracks arrive concurrently.
-                let mut current = count.load(Ordering::SeqCst);
-                let was_under_cap = loop {
-                    if current >= voice::video_decoder::MAX_VIDEO_STREAMS {
-                        break false;
+                let was_under_cap = crate::audio::update_usize(&count, |c| {
+                    if c < voice::video_decoder::MAX_VIDEO_STREAMS {
+                        Some(c + 1)
+                    } else {
+                        None
                     }
-                    match count.compare_exchange_weak(
-                        current,
-                        current + 1,
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    ) {
-                        Ok(_) => break true,
-                        Err(seen) => current = seen,
-                    }
-                };
+                })
+                .is_ok();
 
                 if !was_under_cap {
                     // Cap reached — emit metadata only so the UI knows the track exists.
@@ -494,7 +512,7 @@ pub async fn join_voice(
                     return;
                 }
 
-                // Count already incremented by fetch_update — proceed with decode.
+                // Count already incremented by the update above — proceed with decode.
                 // A view that opens late asks the sender for a key frame.
                 let keyframe_voice = voice_arc.clone();
                 let request_keyframe: Arc<dyn Fn(u32) + Send + Sync> = Arc::new(move |ssrc| {
@@ -640,26 +658,31 @@ pub async fn handle_voice_publisher_answer(
 trait CallAudio {
     fn start_capture(
         &mut self,
-        output_tx: mpsc::Sender<Vec<u8>>,
+        output_tx: mpsc::Sender<EncodedFrame>,
     ) -> impl std::future::Future<Output = Result<(), AudioError>> + Send;
     fn start_pcm_playback(
         &mut self,
         input_rx: mpsc::Receiver<Vec<f32>>,
+        level: OutputLevel,
     ) -> impl std::future::Future<Output = Result<(), AudioError>> + Send;
     /// Device name for an audio error of `kind`.
     fn device_label(&self, kind: AudioErrorKind) -> String;
 }
 
 impl CallAudio for AudioHandle {
-    async fn start_capture(&mut self, output_tx: mpsc::Sender<Vec<u8>>) -> Result<(), AudioError> {
+    async fn start_capture(
+        &mut self,
+        output_tx: mpsc::Sender<EncodedFrame>,
+    ) -> Result<(), AudioError> {
         Self::start_capture(self, output_tx).await
     }
 
     async fn start_pcm_playback(
         &mut self,
         input_rx: mpsc::Receiver<Vec<f32>>,
+        level: OutputLevel,
     ) -> Result<(), AudioError> {
-        Self::start_pcm_playback(self, input_rx).await
+        Self::start_pcm_playback(self, input_rx, level).await
     }
 
     fn device_label(&self, kind: AudioErrorKind) -> String {
@@ -670,7 +693,7 @@ impl CallAudio for AudioHandle {
 /// Result of [`start_call_audio`].
 struct StartedCallAudio {
     /// Where captured Opus frames go (kept in the voice state).
-    audio_tx: mpsc::Sender<Vec<u8>>,
+    audio_tx: mpsc::Sender<EncodedFrame>,
     mixer: AudioMixer,
     /// Combined user-facing error when the microphone or speaker failed.
     result: Result<(), String>,
@@ -687,7 +710,7 @@ async fn start_call_audio<A: CallAudio + Send>(
     audio: &mut A,
     gains: crate::voice::audio_mixer::UserGains,
     emit: impl Fn(&AudioErrorEvent) + Send + Sync,
-    spawn_sender: impl FnOnce(mpsc::Receiver<Vec<u8>>) + Send,
+    spawn_sender: impl FnOnce(mpsc::Receiver<EncodedFrame>) + Send,
 ) -> StartedCallAudio {
     let mut problems = Vec::new();
     let mut fail = |kind: AudioErrorKind, what: &str, e: &AudioError, audio: &A| {
@@ -699,16 +722,18 @@ async fn start_call_audio<A: CallAudio + Send>(
         problems.push(format!("{what} could not be started: {e}"));
     };
 
-    let (audio_tx, audio_rx) = mpsc::channel::<Vec<u8>>(100);
+    let (audio_tx, audio_rx) = mpsc::channel::<EncodedFrame>(100);
     if let Err(e) = audio.start_capture(audio_tx.clone()).await {
         fail(AudioErrorKind::CaptureFailed, "Microphone", &e, audio);
     }
     spawn_sender(audio_rx);
 
-    // The mixer combines all decoded remote audio tracks into one stream.
+    // The mixer plays out all remote audio tracks (jitter buffer + decoder
+    // per track) as one stream, paced by what the output device consumes.
     let (pcm_output_tx, pcm_output_rx) = mpsc::channel::<Vec<f32>>(100);
-    let mixer = AudioMixer::with_gains(pcm_output_tx, gains);
-    if let Err(e) = audio.start_pcm_playback(pcm_output_rx).await {
+    let level = OutputLevel::new();
+    let mixer = AudioMixer::new(pcm_output_tx, gains, level.clone());
+    if let Err(e) = audio.start_pcm_playback(pcm_output_rx, level).await {
         fail(AudioErrorKind::PlaybackFailed, "Speaker", &e, audio);
     }
 
@@ -878,10 +903,15 @@ impl NativeSession for VoiceState {
         // which ends its emitter task.
         self.video_frame_sinks.clear();
 
-        // Stop audio and drop mixer
+        // End the mixer first, so its task, the PCM thread and the RTP
+        // readers end with the session even if a later step times out or a
+        // reader still holds a mixer handle.
+        if let Some(mixer) = self.audio_mixer.take() {
+            mixer.shutdown();
+        }
+        // Stop audio
         bounded_step("audio", self.audio.stop_all()).await;
         self.audio_tx = None;
-        self.audio_mixer = None;
         // Disconnect WebRTC. A failed or slow disconnect must not keep the
         // rest of the session alive.
         if let Some(Err(e)) = bounded_step("peer connections", self.webrtc.disconnect()).await {
@@ -1225,7 +1255,7 @@ pub async fn is_in_voice(state: State<'_, AppState>) -> Result<bool, String> {
 /// with the same thresholds. `null` fields mean "not measured yet" — the
 /// frontend maps a fully unmeasured payload to the "unknown" state instead
 /// of fabricating a confident 0 ms / good reading.
-#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ConnectionStatsPayload {
     /// Round-trip time in milliseconds (RTCP receiver reports), if measured.
     pub rtt_ms: Option<f64>,
@@ -1234,6 +1264,69 @@ pub struct ConnectionStatsPayload {
     /// Cumulative receive-side counters summed across inbound audio tracks.
     pub packets_lost: u64,
     pub packets_received: u64,
+    /// Jitter buffer and loss concealment counters per remote audio track
+    /// (for listening tests; the UI does not show them).
+    pub playout: Vec<TrackPlayoutReport>,
+}
+
+/// Playout counters of one remote audio track since it was added.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct TrackPlayoutReport {
+    /// `"{user_id}:{source}"`.
+    pub track_id: String,
+    pub packets_received: u64,
+    pub reordered: u64,
+    pub duplicates: u64,
+    pub late_dropped: u64,
+    /// Sequence number and timestamp did not agree with the stream.
+    pub discarded: u64,
+    /// Not decodable as Opus, or shorter than 10 ms.
+    pub rejected: u64,
+    /// Waited too long (mixer stall) and dropped before buffering.
+    pub expired: u64,
+    /// Dropped by the reader because the queue to the mixer was full.
+    pub queue_full: u64,
+    /// Packets whose audio did not arrive in time.
+    pub lost: u64,
+    pub concealed_plc: u64,
+    pub recovered_fec: u64,
+    pub underruns: u64,
+    pub drift_drops: u64,
+    pub drift_inserts: u64,
+    pub resets: u64,
+    pub decode_errors: u64,
+    pub target_delay_ms: f64,
+    pub level_ms: f64,
+}
+
+/// Reports for all tracks, sorted by track id.
+fn playout_reports(stats: Vec<(String, PlayoutStats)>) -> Vec<TrackPlayoutReport> {
+    let mut reports: Vec<_> = stats
+        .into_iter()
+        .map(|(track_id, s)| TrackPlayoutReport {
+            track_id,
+            packets_received: s.buffer.packets_received,
+            reordered: s.buffer.reordered,
+            duplicates: s.buffer.duplicates,
+            late_dropped: s.buffer.late_dropped,
+            discarded: s.buffer.discarded,
+            rejected: s.rejected,
+            expired: s.expired,
+            queue_full: s.queue_full,
+            lost: s.buffer.lost,
+            concealed_plc: s.concealed_plc,
+            recovered_fec: s.recovered_fec,
+            underruns: s.buffer.underruns,
+            drift_drops: s.buffer.drift_drops,
+            drift_inserts: s.buffer.drift_inserts,
+            resets: s.buffer.resets,
+            decode_errors: s.decode_errors,
+            target_delay_ms: s.target_delay_ms,
+            level_ms: s.level_ms,
+        })
+        .collect();
+    reports.sort_by(|a, b| a.track_id.cmp(&b.track_id));
+    reports
 }
 
 /// Fetch native WebRTC connection metrics (TD-16).
@@ -1248,7 +1341,7 @@ pub async fn voice_connection_stats(
     // get_stats(): it walks every transceiver and can be slow on a degraded
     // connection, and holding the read guard would queue join/leave/mute
     // (write-lock takers) behind every 3 s stats poll.
-    let (publisher_pc, registry) = {
+    let (publisher_pc, registry, mixer) = {
         let voice = state.voice.read().await;
         let Some(voice_state) = voice.as_ref() else {
             return Ok(None);
@@ -1259,6 +1352,7 @@ pub async fn voice_connection_stats(
         (
             voice_state.webrtc.publisher_pc().await,
             voice_state.connection_stats.clone(),
+            voice_state.audio_mixer.clone(),
         )
     };
 
@@ -1273,6 +1367,7 @@ pub async fn voice_connection_stats(
         jitter_ms: receive.map(|r| r.max_jitter_ms),
         packets_lost: receive.map_or(0, |r| r.packets_lost),
         packets_received: receive.map_or(0, |r| r.packets_received),
+        playout: mixer.map_or_else(Vec::new, |m| playout_reports(m.playout_stats())),
     }))
 }
 
@@ -1355,23 +1450,21 @@ pub async fn unsubscribe_video_frames(
 ///
 /// This function runs in a background task and:
 /// 1. Receives Opus-encoded audio frames from the capture task
-/// 2. Creates RTP packets with proper headers (sequence number, timestamp, SSRC)
+/// 2. Creates RTP packets with proper headers (sequence number, timestamp, SSRC); the timestamp
+///    advances over frames the voice-activity gate skipped and the first packet after such a pause
+///    carries the marker bit
 /// 3. Writes the RTP packets to the WebRTC track for transmission
 async fn send_audio_to_track(
     track: Arc<TrackLocalStaticRTP>,
-    mut audio_rx: mpsc::Receiver<Vec<u8>>,
+    mut audio_rx: mpsc::Receiver<EncodedFrame>,
 ) {
-    // Calculate samples per frame (20ms at 48kHz)
-    const SAMPLES_PER_FRAME: u32 = SAMPLE_RATE / 1000 * FRAME_SIZE_MS as u32;
-
     // RTP payload type for Opus (as configured in webrtc/mod.rs)
     const OPUS_PAYLOAD_TYPE: u8 = 111;
 
     // Per RFC 3550 §5.1: start seq and timestamp at random values for each session.
     // SSRC is already per-session (derived from SystemTime at spawn), so combining
     // with a random seq start ensures receivers see a fresh stream after reconnect.
-    let mut seq: u16 = rand::random();
-    let mut timestamp: u32 = rand::random();
+    let mut clock = voice::rtp_clock::RtpClock::new(rand::random(), rand::random());
 
     // Generate SSRC (Synchronization Source identifier) from timestamp
     // This provides a unique value per stream session
@@ -1382,21 +1475,27 @@ async fn send_audio_to_track(
 
     info!("Starting RTP audio sender task (SSRC: {})", ssrc);
 
-    while let Some(opus_data) = audio_rx.recv().await {
+    while let Some(frame) = audio_rx.recv().await {
+        let stamp = clock.stamp(voice::rtp_clock::CapturePosition {
+            capture: frame.capture,
+            frame: frame.frame,
+            at: frame.captured_at,
+            talkspurt: frame.talkspurt,
+        });
         // Create RTP packet
         let rtp_packet = RtpPacket {
             header: webrtc::rtp::header::Header {
                 version: 2,
                 padding: false,
                 extension: false,
-                marker: false,
+                marker: stamp.marker,
                 payload_type: OPUS_PAYLOAD_TYPE,
-                sequence_number: seq,
-                timestamp,
+                sequence_number: stamp.seq,
+                timestamp: stamp.ts,
                 ssrc,
                 ..Default::default()
             },
-            payload: opus_data.into(),
+            payload: frame.opus.into(),
         };
 
         // Write packet to track
@@ -1404,11 +1503,6 @@ async fn send_audio_to_track(
             warn!("Failed to write RTP packet: {}", e);
             // Don't break - connection might recover
         }
-
-        // Advance state for next packet. The first packet uses the random
-        // initial values per RFC 3550 §5.1.
-        seq = seq.wrapping_add(1);
-        timestamp = timestamp.wrapping_add(SAMPLES_PER_FRAME);
     }
 
     info!("RTP audio sender task ended");
@@ -1420,46 +1514,48 @@ async fn send_audio_to_track(
 /// (mutex + insert) is throttled.
 const STATS_PUBLISH_INTERVAL_PACKETS: u64 = 50;
 
-/// Decode a remote audio track from RTP/Opus to PCM and send to the mixer.
+/// How often (in dropped packets) a full mixer queue is logged.
+const DROPPED_LOG_EVERY: u64 = 50;
+
+/// Forward a remote audio track's RTP packets to its jitter buffer in the
+/// mixer.
 ///
-/// Runs in a spawned task per remote audio track. Each task owns its own
-/// Opus decoder instance (`opus::Decoder` is `Send` but not `Sync`).
+/// Runs in a spawned task per remote audio track. Packets are stamped with
+/// their arrival time here; ordering, loss concealment and decoding happen
+/// in the mixer, which owns one jitter buffer and one Opus decoder per
+/// track. The queue to the mixer is bounded and never awaited: if the mixer
+/// stalls, packets are dropped here (counted) instead of piling up.
 ///
 /// Also measures per-track receive jitter (RFC 3550, from RTP timestamps)
 /// and packet loss (expected-vs-received, from RTP sequence numbers):
 /// webrtc-rs does not expose either in `get_stats()`, and this loop is
 /// where every inbound audio RTP packet already passes through.
-///
-/// Known limitation: arrival times are sampled after `read_rtp()` returns,
-/// so if the mixer backpressures `pcm_tx.send()`, buffered packets read in
-/// a burst inflate the jitter estimate — local stall shows up as network
-/// jitter. Acceptable: both indicate degraded audio.
-async fn decode_remote_audio_track(
+async fn forward_remote_audio_track(
     track: Arc<TrackRemote>,
-    pcm_tx: mpsc::Sender<Vec<f32>>,
+    packet_tx: mpsc::Sender<RtpIn>,
+    queue_full: &std::sync::atomic::AtomicU64,
     track_id: &str,
     stats_registry: &voice::connection_stats::ConnectionStatsRegistry,
 ) {
-    let mut decoder = match opus::Decoder::new(SAMPLE_RATE, opus::Channels::Stereo) {
-        Ok(dec) => dec,
-        Err(e) => {
-            error!("Failed to create Opus decoder for remote track: {}", e);
-            return;
-        }
-    };
-
-    // Output buffer: one stereo frame at 48 kHz / 20 ms = 960 samples * 2 channels
-    let frame_samples = FRAME_SIZE * CHANNELS as usize;
-    let mut pcm_f32 = vec![0.0f32; frame_samples];
-
     let mut jitter = voice::connection_stats::JitterEstimator::new();
     let mut loss = voice::connection_stats::LossTracker::new();
     let mut packets_since_publish: u64 = 0;
+    let mut dropped: u64 = 0;
 
     loop {
-        match track.read_rtp().await {
+        // Also wake when the mixer retired this instance or ended: a silent
+        // track would otherwise keep its reader (and a mixer handle) alive.
+        let read = tokio::select! {
+            read = track.read_rtp() => read,
+            () = packet_tx.closed() => {
+                debug!("Mixer queue closed, stopping remote audio track");
+                break;
+            }
+        };
+        match read {
             Ok((rtp_packet, _attributes)) => {
-                jitter.on_packet(rtp_packet.header.timestamp, std::time::Instant::now());
+                let arrival = std::time::Instant::now();
+                jitter.on_packet(rtp_packet.header.timestamp, arrival);
                 loss.on_packet(rtp_packet.header.sequence_number);
                 packets_since_publish += 1;
                 if packets_since_publish >= STATS_PUBLISH_INTERVAL_PACKETS {
@@ -1473,22 +1569,33 @@ async fn decode_remote_audio_track(
                         },
                     );
                 }
-                let payload = &rtp_packet.payload[..];
-                if payload.is_empty() {
+                if rtp_packet.payload.is_empty() {
                     continue;
                 }
-
-                match decoder.decode_float(payload, &mut pcm_f32, false) {
-                    Ok(samples_per_channel) => {
-                        let total_samples = samples_per_channel * CHANNELS as usize;
-                        let frame = pcm_f32[..total_samples].to_vec();
-                        if pcm_tx.send(frame).await.is_err() {
-                            debug!("Mixer channel closed, stopping remote audio decode");
-                            break;
+                let packet = RtpIn {
+                    ssrc: rtp_packet.header.ssrc,
+                    seq: rtp_packet.header.sequence_number,
+                    ts: rtp_packet.header.timestamp,
+                    marker: rtp_packet.header.marker,
+                    arrival,
+                    payload: rtp_packet.payload.to_vec(),
+                };
+                match packet_tx.try_send(packet) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        dropped += 1;
+                        queue_full.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if dropped % DROPPED_LOG_EVERY == 1 {
+                            warn!(
+                                track_id = %track_id,
+                                dropped,
+                                "Mixer queue full, dropping remote audio packets"
+                            );
                         }
                     }
-                    Err(e) => {
-                        warn!("Opus decode error on remote track: {}", e);
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        debug!("Mixer channel closed, stopping remote audio track");
+                        break;
                     }
                 }
             }
@@ -1516,10 +1623,11 @@ mod tests {
         log: Vec<&'static str>,
     }
 
+    #[allow(unknown_lints, clippy::unused_async_trait_impl)] // fakes match the trait
     impl CallAudio for FakeCallAudio {
         fn start_capture(
             &mut self,
-            _tx: mpsc::Sender<Vec<u8>>,
+            _tx: mpsc::Sender<EncodedFrame>,
         ) -> impl std::future::Future<Output = Result<(), AudioError>> + Send {
             self.log.push("capture");
             std::future::ready(if self.capture_ok {
@@ -1532,6 +1640,7 @@ mod tests {
         fn start_pcm_playback(
             &mut self,
             _rx: mpsc::Receiver<Vec<f32>>,
+            _level: OutputLevel,
         ) -> impl std::future::Future<Output = Result<(), AudioError>> + Send {
             self.log.push("playback");
             std::future::ready(if self.playback_ok {
@@ -1556,7 +1665,7 @@ mod tests {
         FakeCallAudio,
         StartedCallAudio,
         Vec<AudioErrorEvent>,
-        Option<mpsc::Receiver<Vec<u8>>>,
+        Option<mpsc::Receiver<EncodedFrame>>,
     ) {
         let mut audio = FakeCallAudio {
             capture_ok,
@@ -1577,6 +1686,54 @@ mod tests {
         (audio, started, events.into_inner().unwrap(), sender_rx)
     }
 
+    #[test]
+    fn playout_reports_carry_every_counter_sorted_by_track() {
+        let mut b = PlayoutStats::default();
+        b.buffer.packets_received = 500;
+        b.buffer.reordered = 3;
+        b.buffer.duplicates = 2;
+        b.buffer.late_dropped = 1;
+        b.buffer.lost = 7;
+        b.buffer.underruns = 1;
+        b.buffer.drift_drops = 4;
+        b.buffer.drift_inserts = 5;
+        b.buffer.resets = 1;
+        b.buffer.discarded = 6;
+        b.rejected = 8;
+        b.expired = 4;
+        b.queue_full = 5;
+        b.decode_errors = 9;
+        b.concealed_plc = 2;
+        b.recovered_fec = 5;
+        b.target_delay_ms = 60.0;
+        b.level_ms = 40.0;
+        let reports = playout_reports(vec![
+            ("u2:microphone".into(), b),
+            ("u1:microphone".into(), PlayoutStats::default()),
+        ]);
+        assert_eq!(reports[0].track_id, "u1:microphone");
+        let json = serde_json::to_value(&reports[1]).unwrap();
+        assert_eq!(json["track_id"], "u2:microphone");
+        assert_eq!(json["packets_received"], 500);
+        assert_eq!(json["reordered"], 3);
+        assert_eq!(json["duplicates"], 2);
+        assert_eq!(json["late_dropped"], 1);
+        assert_eq!(json["lost"], 7);
+        assert_eq!(json["concealed_plc"], 2);
+        assert_eq!(json["recovered_fec"], 5);
+        assert_eq!(json["underruns"], 1);
+        assert_eq!(json["drift_drops"], 4);
+        assert_eq!(json["drift_inserts"], 5);
+        assert_eq!(json["resets"], 1);
+        assert_eq!(json["discarded"], 6);
+        assert_eq!(json["rejected"], 8);
+        assert_eq!(json["expired"], 4);
+        assert_eq!(json["queue_full"], 5);
+        assert_eq!(json["decode_errors"], 9);
+        assert_eq!(json["target_delay_ms"], 60.0);
+        assert_eq!(json["level_ms"], 40.0);
+    }
+
     #[tokio::test]
     async fn sender_is_wired_even_when_playback_fails() {
         // Saved headset unplugged between calls: the speaker cannot start.
@@ -1585,8 +1742,15 @@ mod tests {
         assert_eq!(audio.log, ["capture", "playback"]);
         let mut sender_rx = sender_rx.expect("uplink sender wired");
         // The microphone's frames still reach the WebRTC sender.
-        started.audio_tx.try_send(vec![7]).unwrap();
-        assert_eq!(sender_rx.try_recv().unwrap(), vec![7]);
+        let frame = EncodedFrame {
+            capture: 1,
+            frame: 0,
+            captured_at: std::time::Instant::now(),
+            talkspurt: false,
+            opus: vec![7],
+        };
+        started.audio_tx.try_send(frame.clone()).unwrap();
+        assert_eq!(sender_rx.try_recv().unwrap(), frame);
 
         assert_eq!(
             events,
@@ -1722,6 +1886,7 @@ mod tests {
         sent: std::sync::Mutex<Vec<String>>,
     }
 
+    #[allow(unknown_lints, clippy::unused_async_trait_impl)] // fakes match the trait
     impl VoiceSignal for FakeSignal {
         fn send_event(
             &self,

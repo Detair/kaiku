@@ -309,7 +309,7 @@ pub struct VoiceState {
     /// the join that created it): a leave for an older session leaves it.
     pub session_epoch: Option<u64>,
     /// Sender for encoded audio to WebRTC.
-    pub audio_tx: Option<mpsc::Sender<Vec<u8>>>,
+    pub audio_tx: Option<mpsc::Sender<audio::EncodedFrame>>,
     /// The one screen share (prepared until the server accepts it, then live).
     pub shares: ShareSlot<PreparedShare, LiveShare>,
     /// Camera prepared but not yet accepted by the server.
