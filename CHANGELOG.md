@@ -325,7 +325,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the server does not let you into a voice channel or call (it is full, you lack the permission, it is gone, or you cannot join that call), the app says so and stops at once, on the web, desktop and Android. Before, it kept trying with the microphone open and then gave no reason.
 - Pictures and files in chats load on servers whose file storage browsers cannot reach, which includes the bundled one: links to them go through the Kaiku server, are valid for a few minutes and contain no access token. If your storage has a public address, set `S3_PUBLIC_URL` and files are loaded from there directly.
 - Custom server emojis show their picture in the emoji picker, the emoji suggestions and the server settings instead of a broken image.
-- Desktop app: profile pictures and server emojis are loaded from your server instead of showing as broken images.
+- Desktop app: profile pictures, server pictures and banners, and server emojis are loaded from your server instead of showing as broken images.
+- Pictures of group chats show again, in the browser and the desktop app.
+- When an account is deleted, its profile picture and its data exports are removed from the file storage as well, also when an admin deletes the account or the storage cannot be reached at that moment.
+- A mail server that does not answer delays the start of the Kaiku server by at most 10 seconds instead of a minute.
 - Desktop app: watching a screen share works in the installed app, not only in development builds; the app's content policy had blocked the fast path between its window and its native part.
 - A phone that is removed and set up again within moments keeps its notifications.
 - Removing your last passkey in the browser now says why it is refused instead of only that it did not work.
