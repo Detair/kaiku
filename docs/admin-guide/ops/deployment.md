@@ -172,6 +172,8 @@ For users behind restrictive NATs. The stack contains a TURN server (coturn); it
 and the server share a secret:
 
 ```bash
+# One URL, or several separated by commas (e.g. add ?transport=tcp for
+# networks without UDP)
 TURN_SERVER=turn:chat.yourdomain.com:3478
 TURN_SHARED_SECRET=...   # output of: openssl rand -hex 32
 ```

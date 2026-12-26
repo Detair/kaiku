@@ -454,22 +454,6 @@ pub async fn get_user_avatar_url(
     Ok(row.flatten())
 }
 
-/// List the S3 keys for all file attachments authored by the user.
-#[tracing::instrument(skip(ex))]
-pub async fn list_user_attachment_s3_keys(
-    ex: impl sqlx::PgExecutor<'_>,
-    user_id: Uuid,
-) -> sqlx::Result<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT fa.s3_key FROM file_attachments fa
-         JOIN messages m ON m.id = fa.message_id
-         WHERE m.user_id = $1",
-    )
-    .bind(user_id)
-    .fetch_all(ex)
-    .await
-}
-
 /// List the S3 keys for the user's data export archives.
 #[tracing::instrument(skip(ex))]
 pub async fn list_user_export_s3_keys(
@@ -486,6 +470,10 @@ pub async fn list_user_export_s3_keys(
 }
 
 /// Delete a user row, cascading to all dependent tables. Returns rows affected.
+///
+/// The user's messages stay (anonymized), their files do not: call
+/// `chat::storage_cleanup::remove_attachments_of_user` before, in the same
+/// transaction.
 #[tracing::instrument(skip(ex))]
 pub async fn delete_user(ex: impl sqlx::PgExecutor<'_>, user_id: Uuid) -> sqlx::Result<u64> {
     let result = sqlx::query("DELETE FROM users WHERE id = $1")

@@ -11,12 +11,11 @@ use super::queries;
 use crate::approvals::transition::lock_accounts;
 use crate::chat::S3Client;
 
-/// S3 keys that belong to a user and must be cleaned up before deletion.
+/// S3 keys of a user's own files. Those of their messages are queued in the
+/// transaction instead (`storage_pending_deletes`).
 struct UserS3Objects {
     /// Avatar image key (e.g. `avatars/{user_id}/...`).
     avatar_key: Option<String>,
-    /// File attachment keys from the user's messages.
-    attachment_keys: Vec<String>,
     /// Data export archive keys.
     export_keys: Vec<String>,
 }
@@ -31,26 +30,18 @@ async fn collect_user_s3_keys(
         .await?
         .and_then(|url| url.find("avatars/").map(|pos| url[pos..].to_string()));
 
-    // File attachments on the user's messages
-    let attachment_keys = queries::list_user_attachment_s3_keys(&mut *conn, user_id).await?;
-
     // Data export archives
     let export_keys = queries::list_user_export_s3_keys(&mut *conn, user_id).await?;
 
     Ok(UserS3Objects {
         avatar_key,
-        attachment_keys,
         export_keys,
     })
 }
 
 /// Delete collected S3 objects, logging but not failing on individual errors.
 async fn delete_s3_objects(s3: &S3Client, objects: &UserS3Objects, user_id: Uuid) {
-    let all_keys = objects
-        .avatar_key
-        .iter()
-        .chain(&objects.attachment_keys)
-        .chain(&objects.export_keys);
+    let all_keys = objects.avatar_key.iter().chain(&objects.export_keys);
 
     for key in all_keys {
         if let Err(e) = s3.delete(key).await {
@@ -66,8 +57,12 @@ async fn delete_s3_objects(s3: &S3Client, objects: &UserS3Objects, user_id: Uuid
 
 /// What became of one due account.
 enum Outcome {
-    /// Deleted; its files are still in storage.
-    Deleted(UserS3Objects),
+    /// Deleted; these files are still in storage. `attachments` more are
+    /// queued for the object clean-up worker.
+    Deleted {
+        objects: UserS3Objects,
+        attachments: usize,
+    },
     /// No longer scheduled (cancelled) or already gone.
     NotDue,
     /// Kept, with its schedule, because it owns these servers.
@@ -90,7 +85,7 @@ async fn delete_due_account(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Outcom
     }
 
     // Collect S3 keys before deleting the user (FK relationships still intact)
-    let s3_objects = collect_user_s3_keys(&mut tx, user_id).await?;
+    let objects = collect_user_s3_keys(&mut tx, user_id).await?;
 
     // Delete the user row — cascades handle everything:
     //   CASCADE: sessions, guild_members, channel_members, user_keys, user_roles,
@@ -98,17 +93,31 @@ async fn delete_due_account(pool: &PgPool, user_id: Uuid) -> sqlx::Result<Outcom
     //            mfa_backup_codes, password_reset_tokens, device_transfers,
     //            prekeys, user_blocks, user_reports, bot_installations, etc.
     //   SET NULL: messages.user_id, content filters, audit logs, etc.
+    // The messages stay (anonymized), their files go: removing the
+    // attachment rows queues the stored objects for deletion.
+    let attachments =
+        crate::chat::storage_cleanup::remove_attachments_of_user(&mut tx, user_id).await?;
     queries::delete_user(&mut *tx, user_id).await?;
-    tx.commit().await?;
-    Ok(Outcome::Deleted(s3_objects))
+    // Open connections of the account are fenced in the poll in which the
+    // delete commits. This job has no room registry at hand: a voice peer of
+    // the account is removed by its own socket, which the bump wakes.
+    let ((), _fenced) = crate::ws::access::bump_after(
+        crate::ws::access::AccessChange::AccountDeleted { user_id },
+        tx.commit(),
+    )
+    .await?;
+    Ok(Outcome::Deleted {
+        objects,
+        attachments: attachments.len(),
+    })
 }
 
 /// Process accounts whose deletion grace period has expired.
 ///
 /// For each due account:
 /// 1. In one transaction: lock the account, check again that the deletion is due and that it owns
-///    no server, collect S3 keys (avatar, attachments, exports), delete the user row (cascades
-///    handle DB cleanup, SET NULL anonymizes messages)
+///    no server, collect S3 keys (avatar, exports), queue the files of the user's messages for
+///    deletion, delete the user row (cascades handle DB cleanup, SET NULL anonymizes messages)
 /// 2. After the commit, clean up S3 objects
 ///
 /// An account that cannot be deleted is logged and tried again on the next
@@ -128,8 +137,11 @@ pub async fn process_pending_deletions(pool: &PgPool, s3: &Option<S3Client>) -> 
             "Processing account deletion"
         );
 
-        let s3_objects = match delete_due_account(pool, *user_id).await {
-            Ok(Outcome::Deleted(objects)) => objects,
+        let (s3_objects, attachments) = match delete_due_account(pool, *user_id).await {
+            Ok(Outcome::Deleted {
+                objects,
+                attachments,
+            }) => (objects, attachments),
             Ok(Outcome::NotDue) => {
                 tracing::info!(user_id = %user_id, "Account deletion no longer due, skipping");
                 continue;
@@ -157,7 +169,7 @@ pub async fn process_pending_deletions(pool: &PgPool, s3: &Option<S3Client>) -> 
         tracing::info!(
             user_id = %user_id,
             username = %username,
-            attachments_cleaned = s3_objects.attachment_keys.len(),
+            attachments_queued = attachments,
             exports_cleaned = s3_objects.export_keys.len(),
             "Account deletion completed"
         );
