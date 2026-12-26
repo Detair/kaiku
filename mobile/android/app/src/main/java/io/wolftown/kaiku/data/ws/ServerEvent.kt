@@ -202,9 +202,17 @@ sealed class ServerEvent {
         val screenShares: List<ScreenShareInfo> = emptyList()
     ) : ServerEvent()
 
+    /**
+     * A voice request failed. [channelId] is there exactly when this answers
+     * a `voice_join` for that channel (servers before it was added never send it).
+     */
     @Serializable
     @SerialName("voice_error")
-    data class VoiceError(val code: String, val message: String) : ServerEvent()
+    data class VoiceError(
+        val code: String,
+        val message: String,
+        val channelId: String? = null,
+    ) : ServerEvent()
 
     /**
      * C31: the server removed this socket's voice peer (kick, ban, lost

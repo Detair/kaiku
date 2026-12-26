@@ -430,30 +430,6 @@ describe("TauriVoiceAdapter sessions (one handle per join)", () => {
     adapter.dispose();
   });
 
-  it("reports each native voice_join with the session it was sent for, also one that has ended", async () => {
-    const last = await nativeCounter();
-    const adapter = new TauriVoiceAdapter();
-    await flushListen();
-    const onJoinSent = vi.fn();
-    adapter.setEventHandlers({ onJoinSent });
-    await adapter.join(A);
-    const epochOfA = last();
-    await adapter.leave(A);
-    await adapter.join(B);
-
-    // A's join went out right before it was left.
-    emit("voice:join_sent", { epoch: epochOfA });
-    emit("voice:join_sent", { epoch: last() });
-    expect(onJoinSent.mock.calls).toEqual([[A], [B]]);
-
-    // Each join is reported once; a join of another window is not ours.
-    emit("voice:join_sent", { epoch: last() });
-    emit("voice:join_sent", { epoch: last() + 1 });
-    emit("voice:join_sent", { epoch: null });
-    expect(onJoinSent).toHaveBeenCalledTimes(2);
-    adapter.dispose();
-  });
-
   it("a reloaded window (new JS context) joins under the native order", async () => {
     const { invoke } = await import("@tauri-apps/api/core");
     const last = await nativeCounter();

@@ -350,6 +350,15 @@ class ServerEventParsingTest {
         assertIs<ServerEvent.VoiceError>(event)
         assertEquals("room_full", event.code)
         assertEquals("Voice channel is full", event.message)
+        assertEquals(null, event.channelId)
+    }
+
+    @Test
+    fun `VoiceError names the channel when it answers a join`() {
+        val json = """{"type":"voice_error","code":"CHANNEL_FULL","message":"m","channel_id":"voice-001"}"""
+        val event = WsJson.decodeFromString<ServerEvent>(json)
+        assertIs<ServerEvent.VoiceError>(event)
+        assertEquals("voice-001", event.channelId)
     }
 
     // ========================================================================

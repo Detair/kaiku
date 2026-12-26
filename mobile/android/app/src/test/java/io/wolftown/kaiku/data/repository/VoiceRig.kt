@@ -314,9 +314,9 @@ internal class VoiceRig(
         fun receive(socket: Long, event: ClientEvent) {
             when (event) {
                 is ClientEvent.VoiceJoin -> if (silent) {
-                    // No seat and no answer yet.
+                    // No seat and no answer.
                 } else if (refusal != null) {
-                    events.tryEmit(ServerEvent.VoiceError(code = refusal!!, message = "refused"))
+                    events.tryEmit(ServerEvent.VoiceError(code = refusal!!, message = "refused", channelId = event.channelId))
                 } else if (peer == null) {
                     peer = socket
                 } else {

@@ -84,7 +84,11 @@ export type ServerEvent =
       screen_shares?: ScreenShareServerInfo[];
       webcams?: import("./voice").WebcamServerInfo[];
     }
-  | { type: "voice_error"; code: string; message: string }
+  /**
+   * `channel_id` is there exactly when this answers a `voice_join` for that
+   * channel (servers before it was added never send it).
+   */
+  | { type: "voice_error"; code: string; message: string; channel_id?: string }
   /**
    * C31: this socket's voice peer was removed by the server (not by an own
    * leave). `reason`: kicked, banned, permission_lost, channel_deleted,

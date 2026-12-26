@@ -280,8 +280,7 @@ class VoiceRepositoryTest {
         repository.joinChannel("ch-1")
         advanceUntilIdle()
 
-        // The session's collector, next to the repository's own for the answers to joins.
-        assertEquals(2, wsEvents.subscriptionCount.value)
+        assertEquals(1, wsEvents.subscriptionCount.value)
         wsEvents.emit(ServerEvent.VoicePublisherAnswer(channelId = "ch-1", sdp = "v=0\r\no=answer\r\n"))
         advanceUntilIdle()
 
@@ -294,8 +293,7 @@ class VoiceRepositoryTest {
         repository.joinChannel("ch-1")
         advanceUntilIdle()
 
-        // The session's collector, next to the repository's own for the answers to joins.
-        assertEquals(2, wsEvents.subscriptionCount.value)
+        assertEquals(1, wsEvents.subscriptionCount.value)
         wsEvents.emit(ServerEvent.VoiceSubscriberOffer(channelId = "ch-1", sdp = "v=0\r\no=offer\r\n"))
         advanceUntilIdle()
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { joinRefusalText, voiceErrorText } from "../webrtc/voiceErrorText";
+import { isJoinRefusal, joinRefusalText, voiceErrorText } from "../webrtc/voiceErrorText";
 
 describe("voiceErrorText", () => {
   it("maps known device errors to catalog text, not the adapter message", () => {
@@ -27,6 +27,13 @@ describe("joinRefusalText", () => {
       "You don't have permission to join this voice channel.",
     );
     expect(joinRefusalText("CHANNEL_NOT_FOUND")).toBe("This voice channel no longer exists.");
+  });
+
+  it("only the final answers count as a refusal", () => {
+    expect(isJoinRefusal("CHANNEL_FULL")).toBe(true);
+    for (const code of ["RATE_LIMITED", "INTERNAL_ERROR", "WEBRTC_ERROR", "toString"]) {
+      expect(isJoinRefusal(code)).toBe(false);
+    }
   });
 
   it("a call that cannot be joined gives no reason", () => {

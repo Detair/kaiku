@@ -5,7 +5,7 @@
  */
 
 import { noteMediaAnswer } from "@/stores/mediaAckHook";
-import { noteVoiceInbound, noteVoiceRefused, noteVoiceSeated } from "../voiceShutdownHook";
+import { noteVoiceInbound, noteVoiceRefused } from "../voiceShutdownHook";
 import { loadServerFeatures, isHiddenChannel } from "@/stores/serverFeatures";
 import { isTextLikeChannelType } from "@/lib/channelTypes";
 import { createStore } from "solid-js/store";
@@ -520,7 +520,6 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
       break;
 
     case "voice_room_state":
-      noteVoiceSeated(event.channel_id);
       await handleVoiceRoomState(
         event.channel_id,
         event.participants,
@@ -563,8 +562,8 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
       console.error("Voice error:", event.code, event.message);
       // A refused screen share / webcam start, or a dropped video (C30).
       noteMediaAnswer(event);
-      // A refused join: a final answer ends that voice session at once.
-      noteVoiceRefused(event.code, event.message);
+      // With a channel it answers the `voice_join` for it.
+      if (event.channel_id) noteVoiceRefused(event.channel_id, event.code);
       break;
 
     case "voice_removed": {

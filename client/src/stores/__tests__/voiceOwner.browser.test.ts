@@ -119,13 +119,12 @@ import {
   leaveVoice,
   handleVoiceRemoved,
   noteSignallingLost,
-  noteSignallingUp,
   rejoinVoiceAfterReconnect,
 } from "../voice";
+import { handleServerEvent } from "../websocket";
 import { resetVoiceAdapter } from "@/lib/webrtc";
 import { showToast } from "@/components/ui/Toast";
 import { voiceOwner } from "../voiceOwner";
-import { noteVoiceRefused, noteVoiceSeated } from "../voiceShutdownHook";
 
 // --- microphone and peer connections ---------------------------------------
 
@@ -669,46 +668,58 @@ describe("one owner for the voice session (browser adapter)", () => {
     expect(voiceState.lostChannelId).toBeNull();
   });
 
-  describe("a refused join", () => {
+  describe("a voice_error of the server", () => {
+    /** The error frame; `channel` is only there on the answer to a `voice_join`. */
+    function refuse(code: string, channel?: string): void {
+      const answer = channel === undefined ? {} : { channel_id: channel };
+      void handleServerEvent({ type: "voice_error", code, message: "from the server", ...answer });
+    }
+
+    /** What went out for the voice seats, in order. */
+    const seats = () =>
+      sent
+        .filter((m) => m.type === "voice_join" || m.type === "voice_leave")
+        .map((m) => `${m.type.slice("voice_".length)}:${m.channel_id}`);
+
     /** Nothing of a voice session is left and nothing starts one again. */
-    async function expectOverForGood(joins: number): Promise<void> {
+    async function expectOverForGood(wire: string[]): Promise<void> {
       expect(voiceState.state).toBe("disconnected");
       expect(voiceState.channelId).toBeNull();
       expect(openMics()).toHaveLength(0);
       expect(openPcs()).toHaveLength(0);
-      const sentSoFar = sent.length;
       await vi.advanceTimersByTimeAsync(120_000);
       await settle();
-      expect(sent).toHaveLength(sentSoFar);
-      expect(sentOf("voice_join")).toHaveLength(joins);
+      expect(seats()).toEqual(wire);
       expect(voiceState.state).toBe("disconnected");
       expect(voiceState.lostChannelId).toBeNull(); // no "Rejoin" offer
       expect(voiceState.error).toBeNull();
     }
 
-    beforeEach(() => {
-      vi.mocked(showToast).mockClear();
-      // A socket of its own: what an earlier one still owed is not answered.
-      noteSignallingLost();
-      noteSignallingUp();
-    });
+    /** The session for `channelId` goes on as if nothing had arrived. */
+    function expectUntouched(channelId: string, state: string): void {
+      expect(voiceState.state).toBe(state);
+      expect(voiceState.channelId).toBe(channelId);
+      expect(openMics()).toHaveLength(1);
+      expect(showToast).not.toHaveBeenCalled();
+    }
+
+    beforeEach(() => vi.mocked(showToast).mockClear());
 
     it.each([
       ["CHANNEL_FULL", "This voice channel is full."],
       ["UNAUTHORIZED", "You don't have permission to join this voice channel."],
       ["JOIN_REFUSED", "You can't join this call."],
       ["CHANNEL_NOT_FOUND", "This voice channel no longer exists."],
-    ])("%s ends the session at once and says why", async (code, text) => {
+    ])("%s for the join ends the session at once and says why", async (code, text) => {
       await joinVoice("A");
       await settle();
-      expect(voiceState.state).toBe("connecting");
-      expect(openMics()).toHaveLength(1);
+      expectUntouched("A", "connecting");
 
-      noteVoiceRefused(code, "from the server");
+      refuse(code, "A");
 
       // In the same turn: nothing is awaited before the microphone is off.
-      await expectOverForGood(1);
-      expect(sentOf("voice_leave")).toHaveLength(0); // there is no seat to leave
+      // The leave gives back a seat a later join may have got meanwhile.
+      await expectOverForGood(["join:A", "leave:A"]);
       expect(showToast).toHaveBeenCalledTimes(1);
       expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ title: text }));
     });
@@ -716,60 +727,52 @@ describe("one owner for the voice session (browser adapter)", () => {
     it("the channel can be joined again afterwards", async () => {
       await joinVoice("A");
       await settle();
-      noteVoiceRefused("CHANNEL_FULL", "");
+      refuse("CHANNEL_FULL", "A");
       await settle();
 
       await inChannel("A");
-      expect(sentOf("voice_join", "A")).toHaveLength(2);
+      expect(seats()).toEqual(["join:A", "leave:A", "join:A"]);
       expect(openMics()).toHaveLength(1);
     });
 
-    it.each(["RATE_LIMITED", "INTERNAL_ERROR", "DATABASE_ERROR"])(
-      "%s is temporary: the join is tried again",
+    it.each([
+      ["RATE_LIMITED", "A"],
+      ["INTERNAL_ERROR", "A"],
+      ["DATABASE_ERROR", "A"],
+      ["WEBRTC_ERROR", "A"],
+      ["RATE_LIMITED", undefined],
+    ])("%s (channel %s) is temporary: the join is tried again", async (code, channel) => {
+      await joinVoice("A");
+      await settle();
+      refuse(code, channel);
+      await settle();
+      expectUntouched("A", "connecting");
+
+      openPcs()[0]!.report("failed");
+      await vi.advanceTimersByTimeAsync(1000);
+      await settle();
+      expect(seats()).toEqual(["join:A", "join:A"]);
+
+      refuse("CHANNEL_FULL", "A");
+      await expectOverForGood(["join:A", "join:A", "leave:A"]);
+    });
+
+    it.each(["CHANNEL_FULL", "UNAUTHORIZED", "JOIN_REFUSED", "CHANNEL_NOT_FOUND"])(
+      "%s without a channel is no answer to a join and ends nothing",
       async (code) => {
         await joinVoice("A");
         await settle();
-        noteVoiceRefused(code, "");
+        refuse(code); // an older server, or another request
         await settle();
-        expect(voiceState.state).toBe("connecting");
-        expect(openMics()).toHaveLength(1);
-        expect(showToast).not.toHaveBeenCalled();
+        expectUntouched("A", "connecting");
 
-        openPcs()[0]!.report("failed");
-        await vi.advanceTimersByTimeAsync(1000);
+        publisherConnects();
+        refuse(code); // a share or camera start
         await settle();
-        expect(sentOf("voice_join", "A")).toHaveLength(2);
-
-        // The second join has its own answer.
-        noteVoiceRefused("CHANNEL_FULL", "");
-        await expectOverForGood(2);
+        expectUntouched("A", "connected");
+        expect(seats()).toEqual(["join:A"]);
       },
     );
-
-    it("the same codes change nothing once the seat is there", async () => {
-      await joinVoice("A");
-      await settle();
-      noteVoiceSeated("A"); // the room state; media is still connecting
-      noteVoiceRefused("UNAUTHORIZED", "");
-      await settle();
-      expect(voiceState.state).toBe("connecting");
-      publisherConnects();
-      // The answer to a share or camera start.
-      noteVoiceRefused("UNAUTHORIZED", "");
-      await settle();
-      expect(voiceState.state).toBe("connected");
-      expect(voiceState.channelId).toBe("A");
-      expect(openMics()).toHaveLength(1);
-      expect(showToast).not.toHaveBeenCalled();
-    });
-
-    it("a connected publisher proves the seat as well", async () => {
-      await inChannel("A");
-      noteVoiceRefused("UNAUTHORIZED", "");
-      await settle();
-      expect(voiceState.state).toBe("connected");
-      expect(openMics()).toHaveLength(1);
-    });
 
     it("during an automatic rejoin: no further attempt, no Rejoin offer", async () => {
       await inChannel("A");
@@ -777,102 +780,76 @@ describe("one owner for the voice session (browser adapter)", () => {
       const flow = rejoinVoiceAfterReconnect();
       await vi.advanceTimersByTimeAsync(1000);
       await settle();
-      expect(sentOf("voice_join", "A")).toHaveLength(2);
+      expect(seats()).toEqual(["join:A", "join:A"]);
       expect(voiceState.state).toBe("reconnecting");
 
-      noteVoiceRefused("CHANNEL_FULL", "");
+      refuse("CHANNEL_FULL", "A");
       await flow;
-      await expectOverForGood(2);
+      await expectOverForGood(["join:A", "join:A", "leave:A"]);
       expect(showToast).toHaveBeenCalledWith(
         expect.objectContaining({ title: "This voice channel is full." }),
       );
     });
 
-    it("a refusal that arrives between two attempts ends the recovery", async () => {
+    it("while the next attempt is still due: the recovery ends", async () => {
       await joinVoice("A");
       await settle();
       openPcs()[0]!.report("failed"); // before the server answered
       await settle();
-      expect(sentOf("voice_join", "A")).toHaveLength(1);
+      expect(seats()).toEqual(["join:A"]);
 
-      noteVoiceRefused("CHANNEL_FULL", "");
-      await expectOverForGood(1);
+      refuse("CHANNEL_FULL", "A");
+      await expectOverForGood(["join:A", "leave:A"]);
       expect(showToast).toHaveBeenCalledTimes(1);
     });
 
-    it("a first attempt that broke on the server does not hide the refusal of the next one", async () => {
-      await joinVoice("A");
-      await settle();
-      // Not certain to answer the join: a session with a seat can get it too.
-      noteVoiceRefused("WEBRTC_ERROR", "WebRTC operation failed");
-      openPcs()[0]!.report("failed");
-      await vi.advanceTimersByTimeAsync(1000);
-      await settle();
-      expect(sentOf("voice_join", "A")).toHaveLength(2);
-
-      noteVoiceRefused("CHANNEL_FULL", "");
-      await expectOverForGood(2);
-      expect(showToast).toHaveBeenCalledTimes(1);
-    });
-
-    it("the late refusal of an older join leaves the newer session alone", async () => {
-      await joinVoice("A");
-      await settle();
-      await joinVoice("B"); // before A was answered
-      await settle();
-      expect(sentOf("voice_join")).toHaveLength(2);
-
-      noteVoiceRefused("CHANNEL_FULL", ""); // A's answer
-      await settle();
-      expect(voiceState.state).toBe("connecting");
-      expect(voiceState.channelId).toBe("B");
-      expect(openMics()).toHaveLength(1);
-      expect(showToast).not.toHaveBeenCalled();
-
-      noteVoiceRefused("UNAUTHORIZED", ""); // B's own answer
-      await expectOverForGood(2);
-      expect(showToast).toHaveBeenCalledTimes(1);
-    });
-
-    it("the late refusal of a join of the same channel that was left does not end the new one", async () => {
+    it("the late refusal of an earlier join gives back the seat a newer join of A may have", async () => {
       await joinVoice("A");
       await settle();
       await leaveVoice();
       await joinVoice("A");
       await settle();
 
-      noteVoiceRefused("CHANNEL_FULL", "");
+      refuse("CHANNEL_FULL", "A");
+      await expectOverForGood(["join:A", "leave:A", "join:A", "leave:A"]);
+    });
+
+    it("left A for B before A was answered: B's refusal ends B at once", async () => {
+      await joinVoice("A");
       await settle();
-      expect(voiceState.state).toBe("connecting");
-      noteVoiceSeated("A");
+      await joinVoice("B");
+      await settle();
+      expect(seats()).toEqual(["join:A", "leave:A", "join:B"]);
+
+      // A never gets an answer.
+      refuse("CHANNEL_FULL", "B");
+      await expectOverForGood(["join:A", "leave:A", "join:B", "leave:B"]);
+      expect(showToast).toHaveBeenCalledTimes(1);
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "This voice channel is full." }),
+      );
+    });
+
+    it("a refusal for another channel changes nothing", async () => {
+      await joinVoice("A");
+      await settle();
+      await joinVoice("B");
+      await settle();
+
+      refuse("CHANNEL_FULL", "A"); // late
+      await settle();
+      expectUntouched("B", "connecting");
       publisherConnects();
-      expect(voiceState.state).toBe("connected");
-      expect(showToast).not.toHaveBeenCalled();
+      refuse("CHANNEL_FULL", "A");
+      await settle();
+      expectUntouched("B", "connected");
     });
 
-    it("a join whose socket is gone is not answered any more: the next answer is the rejoin's", async () => {
+    it("without a voice session nothing happens", async () => {
       await joinVoice("A");
       await settle();
-      noteSignallingLost(); // no answer came on that socket
-      void rejoinVoiceAfterReconnect();
-      await vi.advanceTimersByTimeAsync(1000);
-      await settle();
-      expect(sentOf("voice_join", "A")).toHaveLength(2);
-
-      noteVoiceRefused("CHANNEL_FULL", "");
-      await expectOverForGood(2);
-    });
-
-    it("the rate limit of another request is no answer to the join", async () => {
-      await joinVoice("A");
-      await settle();
-      noteVoiceRefused("RATE_LIMITED", "Rate limited: voice_stats");
-      noteVoiceRefused("CHANNEL_FULL", "");
-      await expectOverForGood(1);
-    });
-
-    it("without a voice session the codes do nothing", async () => {
-      noteVoiceRefused("UNAUTHORIZED", "");
+      await leaveVoice();
+      refuse("CHANNEL_FULL", "A"); // the join that was left
       await settle();
       expect(voiceState.state).toBe("disconnected");
       expect(showToast).not.toHaveBeenCalled();

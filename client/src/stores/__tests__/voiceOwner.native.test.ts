@@ -40,8 +40,6 @@ interface NativeModel {
   publisherAlive: boolean;
   /** Whether the server answers a ping on the native socket. */
   socketAnswers: boolean;
-  /** Whether there is a socket at all. */
-  socketUp: boolean;
   listeners: Map<string, Array<(event: { payload: unknown }) => void>>;
   parked: Map<string, Deferred<void>[]>;
 }
@@ -54,7 +52,6 @@ const native: NativeModel = {
   tornDown: [],
   publisherAlive: true,
   socketAnswers: true,
-  socketUp: true,
   listeners: new Map(),
   parked: new Map(),
 };
@@ -89,8 +86,6 @@ async function fakeInvoke(command: string, args: Record<string, unknown> = {}): 
       if (epoch !== null && epoch < native.floor) throw "VOICE_JOIN_CANCELLED";
       if (native.held) throw "Already in a voice channel. Leave first.";
       native.held = { channelId, epoch };
-      emit("voice:join_sent", { epoch }); // told before it is sent
-      if (!native.socketUp) throw "Failed to send VoiceJoin: WebSocket not connected";
       native.wire.push(`join:${channelId}`);
       // What native still does after its `voice_join` went out.
       const rest = native.parked.get("after_join")?.shift();
@@ -203,13 +198,12 @@ import {
   leaveVoice,
   handleVoiceRemoved,
   noteSignallingLost,
-  noteSignallingUp,
   rejoinVoiceAfterReconnect,
 } from "../voice";
 import { resetVoiceAdapter } from "@/lib/webrtc";
 import { showToast } from "@/components/ui/Toast";
 import { voiceOwner } from "../voiceOwner";
-import { noteVoiceRefused, noteVoiceSeated } from "../voiceShutdownHook";
+import { noteVoiceRefused } from "../voiceShutdownHook";
 
 /** Let everything that can run, run (microtasks, due timers, module loads). */
 async function settle(rounds = 6): Promise<void> {
@@ -241,7 +235,6 @@ describe("one owner for the voice session (desktop adapter)", () => {
     native.tornDown = [];
     native.publisherAlive = true;
     native.socketAnswers = true;
-    native.socketUp = true;
     native.parked.clear();
     for (const level of ["log", "info", "warn", "error"] as const) {
       vi.spyOn(console, level).mockImplementation(() => {});
@@ -368,13 +361,13 @@ describe("one owner for the voice session (desktop adapter)", () => {
     expect(voiceState.lostChannelId).toBeNull();
   });
 
-  it("a refused join ends the native session at once: no retry, no leave, and the reason is shown", async () => {
+  it("a refused join ends the native session at once: no retry, and the reason is shown", async () => {
     vi.mocked(showToast).mockClear();
     await joinVoice("A");
     await settle();
     expect(voiceState.state).toBe("connecting");
 
-    noteVoiceRefused("CHANNEL_FULL", "");
+    noteVoiceRefused("A", "CHANNEL_FULL");
     expect(voiceState.state).toBe("disconnected");
     await settle();
     expect(native.held).toBeNull();
@@ -384,7 +377,7 @@ describe("one owner for the voice session (desktop adapter)", () => {
 
     await vi.advanceTimersByTimeAsync(120_000);
     await settle();
-    expect(native.wire).toEqual(["join:A"]);
+    expect(native.wire).toEqual(["join:A", "leave:A"]);
     expect(voiceState.lostChannelId).toBeNull();
   });
 
@@ -395,7 +388,7 @@ describe("one owner for the voice session (desktop adapter)", () => {
     await settle();
     expect(native.wire).toEqual(["join:A"]);
 
-    noteVoiceRefused("UNAUTHORIZED", "");
+    noteVoiceRefused("A", "UNAUTHORIZED");
     await settle();
     expect(voiceState.state).toBe("disconnected");
     expect(native.held).toBeNull();
@@ -404,55 +397,21 @@ describe("one owner for the voice session (desktop adapter)", () => {
     await joining; // nothing is thrown on top of the shown reason
     await vi.advanceTimersByTimeAsync(120_000);
     await settle();
-    expect(native.wire).toEqual(["join:A"]);
+    expect(native.wire).toEqual(["join:A", "leave:A"]);
     expect(showToast).toHaveBeenCalledTimes(1);
   });
 
-  it("the late refusal of an older native join leaves the newer session alone", async () => {
+  it("the late refusal of a native join that was left leaves the newer session alone", async () => {
     vi.mocked(showToast).mockClear();
     await joinVoice("A");
     await settle();
     await joinVoice("B");
     await settle();
-    noteVoiceRefused("CHANNEL_FULL", ""); // A's answer
+    noteVoiceRefused("A", "CHANNEL_FULL");
     await settle();
     expect(native.held?.channelId).toBe("B");
-    noteVoiceSeated("B");
     nativeState("Connected");
     expect(voiceState.state).toBe("connected");
     expect(showToast).not.toHaveBeenCalled();
-  });
-
-  it("a native join that failed without a socket has no answer to wait for", async () => {
-    noteSignallingLost();
-    native.socketUp = false;
-    await expect(joinVoice("A")).rejects.toThrow();
-    native.socketUp = true;
-    noteSignallingUp();
-
-    await joinVoice("A");
-    await settle();
-    noteVoiceRefused("CHANNEL_FULL", "");
-    await settle();
-    expect(voiceState.state).toBe("disconnected");
-    expect(native.held).toBeNull();
-  });
-
-  it("a native join that was cancelled before it was sent has no answer to wait for", async () => {
-    const joinOfA = park("join_voice");
-    const toA = joinVoice("A").catch(() => undefined);
-    await settle();
-    const toB = joinVoice("B").catch(() => undefined);
-    await settle();
-    joinOfA.resolve(); // cancelled: nothing went out
-    await toA;
-    await toB;
-    await settle();
-    expect(native.wire).toEqual(["join:B"]);
-
-    noteVoiceRefused("CHANNEL_FULL", "");
-    await settle();
-    expect(voiceState.state).toBe("disconnected");
-    expect(native.held).toBeNull();
   });
 });

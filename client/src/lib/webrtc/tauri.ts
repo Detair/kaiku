@@ -114,11 +114,6 @@ export class TauriVoiceAdapter implements VoiceAdapter {
   private channelId: string | null = null;
   /** The open session (its join may still be running). */
   private session: NativeSession | null = null;
-  /**
-   * Sessions by native epoch whose `voice_join` was not reported as sent
-   * yet, open or ended: native may have sent it right before the end.
-   */
-  private readonly unsentJoins = new Map<number, VoiceSessionHandle>();
   private muted = false;
   private deafened = false;
   private noiseSuppression = false;
@@ -173,7 +168,6 @@ export class TauriVoiceAdapter implements VoiceAdapter {
       // Ended before native knew the epoch: nothing native exists for it.
       if (session.ended) return cancelled();
       session.nativeEpoch = nativeEpoch;
-      this.unsentJoins.set(nativeEpoch, handle);
       await invoke("join_voice", { channelId, epoch: nativeEpoch });
       // Ended after native finished: the leave that ended it named this
       // epoch and runs after this join on the native side.
@@ -767,19 +761,6 @@ export class TauriVoiceAdapter implements VoiceAdapter {
         }
         this.setState(next.state, session.handle);
         if (next.lost) this.eventHandlers.onConnectionLost?.(session.handle);
-      }),
-
-      // Native sends a `voice_join` (told before it goes out)
-      listen<{ epoch: number | null }>("voice:join_sent", (event) => {
-        const { epoch } = event.payload;
-        const handle = epoch === null ? undefined : this.unsentJoins.get(epoch);
-        if (epoch === null || !handle) return; // another window's join
-        // Joins go out in the order of their epochs: an older one that was
-        // not sent by now was cancelled.
-        for (const known of [...this.unsentJoins.keys()]) {
-          if (known <= epoch) this.unsentJoins.delete(known);
-        }
-        this.eventHandlers.onJoinSent?.(handle);
       }),
 
       // Remote audio track events

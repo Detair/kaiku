@@ -25,7 +25,6 @@ type Session = { token: number; channelId: string };
 type AdapterHandlers = {
   onStateChange: (state: string, session: Session | null) => void;
   onConnectionLost: (session: Session | null) => void;
-  onJoinSent: (session: Session) => void;
 };
 
 /** Handlers the voice owner installed on the adapter. */
@@ -82,7 +81,7 @@ import {
   RING_CAP_MS,
 } from "../call";
 import { voiceOwner, RECOVERY_OFFLINE_CAP_MS } from "../voiceOwner";
-import { noteVoiceRefused, noteVoiceSeated } from "../voiceShutdownHook";
+import { noteVoiceRefused } from "../voiceShutdownHook";
 import { showToast } from "@/components/ui/Toast";
 import type { CallStateResponse } from "@/lib/types";
 import { stopRinging } from "@/lib/sound/ring";
@@ -762,23 +761,14 @@ describe("DM call voice is a session of the voice owner (C32, desktop)", () => {
   });
 
   describe("the server refuses the call's voice join", () => {
-    /** Joins go out (the server owes each an answer) and never connect by themselves. */
-    function joinsAreSent(): void {
-      mockAdapter.join.mockImplementation(async (session: Session) => {
-        adapterHandlers!.onJoinSent(session);
-        return { ok: true, value: session };
-      });
-    }
-
     it("an accepted call ends here with a reason, is left on the server and never joins again", async () => {
       const tauri = await import("@/lib/tauri");
-      joinsAreSent();
       receiveIncomingCall("dm-x", "u2", "Bob", "call-1");
       await acceptCall("dm-x");
       const session = joinedSessions()[0]!;
 
-      noteVoiceRefused("JOIN_REFUSED", "Cannot join this call");
-      expect(endedWith("teardown", session)).toBe(true); // in the same turn
+      noteVoiceRefused("dm-x", "JOIN_REFUSED");
+      expect(endedWith("leave", session)).toBe(true); // in the same turn
       expect(callState.currentCall.status).toBe("idle");
       expect(showToast).toHaveBeenCalledTimes(1);
       expect(showToast).toHaveBeenCalledWith(
@@ -786,7 +776,6 @@ describe("DM call voice is a session of the voice owner (C32, desktop)", () => {
       );
 
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(mockAdapter.leave).not.toHaveBeenCalled();
       expect(mockAdapter.join).toHaveBeenCalledTimes(1);
       expect(tauri.leaveDMCall).toHaveBeenCalledTimes(1);
       expect(tauri.leaveDMCall).toHaveBeenCalledWith("dm-x");
@@ -794,16 +783,13 @@ describe("DM call voice is a session of the voice owner (C32, desktop)", () => {
 
     it("an outgoing call ends the same way and starting it reports no second error", async () => {
       const tauri = await import("@/lib/tauri");
-      joinsAreSent();
-      mockAdapter.join.mockImplementationOnce((session: Session) => {
-        adapterHandlers!.onJoinSent(session);
-        return new Promise(() => {}); // the adapter is still setting up
-      });
+      // The adapter is still setting up.
+      mockAdapter.join.mockImplementationOnce(() => new Promise(() => {}));
       const starting = startOutgoingCall("dm-x");
       await vi.advanceTimersByTimeAsync(0);
       expect(mockAdapter.join).toHaveBeenCalledTimes(1);
 
-      noteVoiceRefused("JOIN_REFUSED", "");
+      noteVoiceRefused("dm-x", "JOIN_REFUSED");
       await expect(starting).resolves.toBeUndefined();
       expect(callState.currentCall.status).toBe("idle");
       expect(tauri.leaveDMCall).toHaveBeenCalledWith("dm-x");
@@ -812,12 +798,11 @@ describe("DM call voice is a session of the voice owner (C32, desktop)", () => {
 
     it("during a recovery: the call ends, no further attempt", async () => {
       await connectedCall();
-      joinsAreSent();
       const done = resyncCallAfterReconnect("me", activeWithMe);
       await vi.advanceTimersByTimeAsync(1000);
       expect(mockAdapter.join).toHaveBeenCalledTimes(1);
 
-      noteVoiceRefused("JOIN_REFUSED", "");
+      noteVoiceRefused("dm-x", "JOIN_REFUSED");
       await done;
       expect(isCallRecoveryRunning()).toBe(false);
       expect(callState.voiceReconnecting).toBe(false);
@@ -826,15 +811,11 @@ describe("DM call voice is a session of the voice owner (C32, desktop)", () => {
       expect(mockAdapter.join).toHaveBeenCalledTimes(1);
     });
 
-    it("a code that is not for the join leaves the connected call alone", async () => {
-      joinsAreSent();
-      receiveIncomingCall("dm-x", "u2", "Bob", "call-1");
-      await acceptCall("dm-x");
-      noteVoiceSeated("dm-x");
-      callConnected("dm-x", ["u2"]);
-      noteVoiceRefused("UNAUTHORIZED", "");
+    it("a refusal for another channel leaves the call alone", async () => {
+      await connectedCall();
+      noteVoiceRefused("dm-y", "JOIN_REFUSED");
       expect(callState.currentCall.status).toBe("connected");
-      expect(mockAdapter.teardown).not.toHaveBeenCalled();
+      expect(mockAdapter.leave).not.toHaveBeenCalled();
       expect(showToast).not.toHaveBeenCalled();
     });
   });
