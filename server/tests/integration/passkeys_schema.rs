@@ -57,6 +57,7 @@ async fn duplicate_credential_is_reported(pool: PgPool) {
             label: "again",
             state: PasskeyState::Active,
             ready_at: None,
+            added_by: vc_server::auth::added_by::AddedBy::Nothing,
         },
     )
     .await
@@ -74,7 +75,7 @@ async fn revoke_only_active(pool: PgPool) {
     let revoked = queries::revoke(&mut tx, &ctx, user, row.id, "removed_by_owner")
         .await
         .unwrap();
-    assert_eq!(revoked.map(|r| r.state), Some(PasskeyState::Revoked));
+    assert_eq!(revoked.map(|(r, _)| r.state), Some(PasskeyState::Revoked));
     assert!(queries::revoke(&mut tx, &ctx, user, row.id, "again")
         .await
         .unwrap()

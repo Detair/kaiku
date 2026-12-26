@@ -33,6 +33,61 @@ Unlike platforms like Discord or TeamSpeak, a self-hosted Kaiku node grants you 
 - **Features:** [Channel permissions](features/channel-permissions.md),
   [Incoming webhooks](features/incoming-webhooks.md).
 
+## <span style="color: #88C0D0;">First run: the first account</span>
+
+A new server starts with registration **closed**, and its first account needs a one-time
+**server setup code**. Whoever creates the first account becomes the server's admin, so the code
+makes sure that this is you. (It is not the setup code that sets up a phone.)
+
+> [!WARNING]
+> Anyone who can read the server's output during the first run can create the admin account with
+> the code: typically everyone in the container runtime's group (`docker`), a log collector that
+> ships container output, or a hosting panel that shows it. Create the first account right after
+> the first start.
+
+1. Start the server. While it has no account, it writes one line to its standard output (a JSON
+   line at level WARN, whatever `RUST_LOG` says):
+
+   ```text
+   First account: enter the server setup code ABCD-EFGH-JKLM-NPQR-STUV (valid until 2026-12-01 18:00 UTC; new code: kaiku-admin setup-code)
+   ```
+
+   Read the last one with `docker compose logs server | grep "server setup code" | tail -n 1`,
+   or run `docker compose exec server kaiku-admin setup-code` for a new one. Only the **newest**
+   code is valid, whether it came from the server's output or from `kaiku-admin`. A code made with
+   `kaiku-admin` never appears in the server's output, so after running it the last line in the
+   output is no longer valid. A server without account writes one line at each start and one per
+   day (when the previous code expires). After starts that overlap (several instances, or a restart
+   loop), the last line need not be the newest code: run `kaiku-admin setup-code`.
+2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
+   shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
+   user name and a password. The current desktop app shows the same field and creates the first
+   account on the server it signs in to; older desktop versions and the Android app cannot create
+   it.
+3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
+   If you do not, the account is removed again (like every new account that binds nothing in
+   30 minutes); the server then has no account, and within a minute it writes a new
+   `First account:` line with a new code (or run `kaiku-admin setup-code`). Start again at step 2.
+   If the registration policy is already `open` (a server that was set up before keeps its policy)
+   and someone else registered in the meantime and has set up their account, the server keeps that
+   account and is left without an admin; no new code is made. Finish the first account's set-up before you open registration.
+   A passkey only works at the address in `PUBLIC_URL` (https, or `http://localhost` on the server
+   itself); a browser refuses it at another address such as `http://192.168.1.20:8080`. Open
+   `PUBLIC_URL` instead, or choose **Use the Kaiku app on your phone** to make your phone the key.
+4. Sign in. The set-up wizard asks for the server name and the registration policy; **Closed** is
+   the default and recommended: you add family members yourself
+   ([creating accounts](ops/creating-accounts.md)).
+
+The code is valid for 24 hours and works once. Every start of the server replaces it, the server
+makes a new one whenever it has no account and no valid code, and
+`docker compose exec server kaiku-admin setup-code` prints a new one at any time (the running server
+accepts it at once). Once the server has an account of a person (bots do not count), no code is
+made and none is needed. The code also works when local accounts are switched off in the server
+settings; after the first admin exists, set the server up as you want. A first sign-in through
+single sign-on never creates the first account and never makes anyone an admin. See the
+[admin guide](features/login/admin-guide.md#a-new-server-the-first-account) for details and
+troubleshooting.
+
 ## <span style="color: #88C0D0;">Infrastructure Overview</span>
 A standard Kaiku deployment (the Docker Compose stack in `infra/compose/`) consists of:
 
@@ -97,6 +152,11 @@ The bundled `infra/compose/docker-compose.yml` ships with these settings:
 - **Valkey password.** Use a hex password (`openssl rand -hex 24`). It is
   embedded in `REDIS_URL`, so characters such as `/`, `+`, `=` or `@`
   (typical for base64) break the URL. `setup-beta.sh` generates a hex password.
+- **Valkey must allow scripts.** The rate limiter loads Lua scripts at start
+  and runs them: the server's Valkey user needs `SCRIPT LOAD` and `EVALSHA`
+  (and they must not be renamed or disabled). The bundled Valkey allows them.
+  A proxy or managed service without script support is not supported with
+  rate limiting on; the server does not start there.
 - **Trusted proxies.** The server trusts forwarded client addresses only from
   the compose network (`RATE_LIMIT_TRUSTED_PROXIES`, derived from
   `KAIKU_NET_SUBNET`).
@@ -147,6 +207,41 @@ When you update an existing compose installation:
 6. **Rate-limit proxy setting.** Remove `RATE_LIMIT_TRUST_PROXY` from `.env`;
    it is replaced by `RATE_LIMIT_TRUSTED_PROXIES`, which the compose file now
    sets from `KAIKU_NET_SUBNET`.
+7. **The server no longer starts without its rate limiter.** With rate
+   limiting on (the default), a server whose limiter cannot load its scripts
+   into Valkey now exits at start, before it changes the database. Check
+   before upgrading, in this order:
+
+   1. Run `infra/scripts/upgrade-preflight.sh` (bundled compose file). Its
+      check 8 reads the log of the server's last start (from the last
+      `Starting Kaiku Server` line on) and tests script loading on the
+      Valkey container as its default user, the one the compose file gives
+      the server. It passes when the last start shows the limiter loaded
+      and the test works, or shows rate limiting switched off (then it runs
+      no test). It passes with a warning when the log no longer reaches back
+      to the last start but the test works, and when the last start loaded
+      the limiter but the default user is refused (no permission, no or a
+      wrong password; the server may use another Valkey user: test as that
+      one). Any other refusal of the test is a failure. When it cannot run
+      the test, it does not report the limiter as checked. A refused start
+      logged after the last `Starting Kaiku Server` line is a failure. With
+      `RUST_LOG` above `info` the server writes no such line: the check then
+      reads from the last start line it finds, if any, and a start without
+      one is not seen. When the log has no start line at all, the check
+      warns when its live test works and fails otherwise.
+   2. With a Valkey of your own, or a restricted Valkey user for the server,
+      test by hand as that user: `valkey-cli SCRIPT LOAD "return 1"` must
+      print a hash. The log only shows the state at the last start; a Valkey
+      changed since then (its users, renamed commands, another image or
+      configuration) is only seen by this test.
+
+   `Rate limiter initialization failed` or `the server does not start: rate
+   limiter not loaded` at the last start means the new version will not
+   start until Valkey allows the scripts; see the
+   [rate-limiting troubleshooting](configuration/rate-limiting.md#the-server-does-not-start).
+   If you switched rate
+   limiting off, write exactly `RATE_LIMIT_ENABLED=false`: other spellings
+   such as `0`, `False` or `no` mean "on".
 
 ---
 *Documentation to be expanded as the implementation stabilizes.*

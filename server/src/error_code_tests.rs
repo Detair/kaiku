@@ -144,6 +144,9 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::UserNotFound,
         AuthError::SessionReused,
         AuthError::LastStrongAuthenticator,
+        AuthError::AuthenticatorTooNew {
+            allowed_at: chrono::Utc::now(),
+        },
         AuthError::FullSessionRequired,
         AuthError::StepUpRequired,
         AuthError::SessionExpired,
@@ -200,6 +203,7 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::OidcStateMismatch,
         AuthError::OidcCodeExchangeFailed(s()),
         AuthError::RegistrationDisabled,
+        AuthError::SetupCodeRequired,
         AuthError::AuthMethodDisabled,
         AuthError::PasswordChangeRequired,
         AuthError::AccountBanned,
@@ -549,6 +553,7 @@ async fn platform_codes_are_upper_snake() {
             PushError::NotFound,
             PushError::Validation(s()),
             PushError::ProviderUnavailable,
+            PushError::Auth(crate::auth::AuthError::FullSessionRequired),
             PushError::Database(db()),
         ],
     )

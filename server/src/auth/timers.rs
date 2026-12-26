@@ -3,7 +3,8 @@
 //! One task runs [`run_once`] every 60 s. Its steps run in a fixed order;
 //! later tasks append steps (expiring challenges, enrolments, …). A failing
 //! step is logged and the loop continues; every step is idempotent, so the
-//! next tick retries.
+//! next tick retries. No step waits for a push service: the pushes of the
+//! notice steps are sent by background tasks after their commits.
 
 use std::time::Duration;
 
@@ -39,6 +40,16 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
         Ok(_) => {}
         Err(e) => {
             tracing::warn!(error = %e, "sweep: notice delivery failed");
+            first_err.get_or_insert(e);
+        }
+    }
+
+    // 1b. One follow-up push per notice whose push was held back.
+    match crate::security_events::notices::push_due_follow_ups(state).await {
+        Ok(n) if n > 0 => tracing::debug!(count = n, "sweep sent follow-up notice pushes"),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "sweep: follow-up notice pushes failed");
             first_err.get_or_insert(e);
         }
     }
@@ -92,6 +103,23 @@ pub async fn run_once(state: &AppState) -> anyhow::Result<()> {
         Err(e) => {
             tracing::warn!(error = %e, "sweep: bootstrap reminders failed");
             first_err.get_or_insert_with(|| anyhow::anyhow!(e.to_string()));
+        }
+    }
+
+    // 8. No account and no valid server setup code (the clean-up above removed an unbound first
+    //    account, every account was deleted, or the code expired): a new code and its line, as at
+    //    start.
+    match crate::setup::code::ensure_code(
+        &state.db,
+        state.config.auth_hmac_key.as_bytes(),
+        &mut std::io::stdout(),
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %e, "sweep: server setup code check failed");
+            first_err.get_or_insert_with(|| e.into());
         }
     }
 

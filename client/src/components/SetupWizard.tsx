@@ -17,6 +17,7 @@ import { authState, clearSetupRequired } from "@/stores/auth";
 import { AlertCircle, CheckCircle, Server } from "lucide-solid";
 import { getAuthContext, getServerUrl } from "@/lib/tauri";
 import Modal from "@/components/ui/Modal";
+import { t } from "@/i18n";
 
 // Setup config interface (matches server API)
 interface SetupConfig {
@@ -167,7 +168,7 @@ const SetupWizard: Component = () => {
   const [serverName, setServerName] = createSignal("");
   const [registrationPolicy, setRegistrationPolicy] = createSignal<
     "open" | "invite_only" | "closed"
-  >("open");
+  >("closed");
   const [termsUrl, setTermsUrl] = createSignal("");
   const [privacyUrl, setPrivacyUrl] = createSignal("");
 
@@ -333,11 +334,11 @@ const SetupWizard: Component = () => {
                 disabled={isLoading()}
                 class="w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled"
               >
+                <option value="closed">{t("admin.setupWizard.policyClosed")}</option>
                 <option value="open">Open - Anyone can register</option>
                 <option value="invite_only">
                   Invite Only - Requires invite code
                 </option>
-                <option value="closed">Closed - Registration disabled</option>
               </select>
               <p class="mt-1 text-xs text-text-muted">
                 You can change this later in settings

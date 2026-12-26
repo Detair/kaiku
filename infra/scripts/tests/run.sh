@@ -10,6 +10,9 @@ trap 'rm -rf "$WORK"' EXIT
 
 mkdir -p "$WORK/bin"
 cp "$HERE/fake-docker" "$WORK/bin/docker"
+# The server's health endpoint (check 2) answers.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$WORK/bin/curl"
+chmod +x "$WORK/bin/curl"
 export PATH="$WORK/bin:$PATH"
 export FAKE_DOCKER_LOG="$WORK/docker.log"
 
@@ -132,6 +135,107 @@ printf -- '-- PostgreSQL database dump\nSELECT 1;\n--\n-- PostgreSQL database du
     | gzip > "$WORK/pfbackups/kaiku-2024-01-02_000000.sql.gz"
 out=$(PATH="$WORK/slowtail:$PATH" pf)
 check "preflight sigpipe: complete backup passes check 4" grep -q "dump complete (" <<<"$out"
+
+# --- preflight: rate limiter loaded (check 8) ----------------------------------
+# Checks 1-7 pass in these runs (healthy containers, a complete backup from
+# above, the repo's migrations applied, a parseable compose
+# directory, one PostgreSQL major version), so
+# the exit status is check 8's.
+pf8() { COMPOSE_DIR="$WORK" MIN_FREE_DISK_PCT=0 FAKE_DOCKER_MIGRATIONS="20240101000001 20240101000002" pf; }
+exits() { # exits <description> <expected> <actual>
+    check "$1: exit $2" test "$3" -eq "$2"
+}
+# Log lines as the server writes them (one JSON object per line).
+START='{"level":"INFO","fields":{"message":"Starting Kaiku Server","version":"1.0.0"}}'
+LOADED='{"level":"INFO","fields":{"message":"Rate limiter initialized"}}'
+FAILED_LINE='{"level":"WARN","fields":{"message":"Rate limiter initialization failed: NOPERM. Rate limiting disabled."}}'
+FATAL='{"level":"ERROR","fields":{"message":"the server does not start: rate limiter not loaded","error":"rate limiting is enabled, but …"}}'
+OFF='{"level":"INFO","fields":{"message":"Rate limiting disabled by configuration"}}'
+LISTEN='{"level":"INFO","fields":{"message":"Server listening","address":"0.0.0.0:8080"}}'
+REFUSED="NOPERM User default has no permissions to run the 'script|load' command"
+log() { printf '%s\n' "$@"; }
+
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" pf8)
+rc=$?
+exits "preflight 8: clean start, live test ok" 0 "$rc"
+check "preflight 8: clean start: checks 1-7 pass as well" grep -q "Preflight OK — safe to deploy" <<<"$out"
+check "preflight 8: clean start, live test ok: passes" grep -q "✓ the rate limiter loaded at the server's last start" <<<"$out"
+for answer in "$REFUSED" "NOAUTH Authentication required." "AUTH failed: WRONGPASS invalid username-password pair or user is disabled."; do
+    out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" FAKE_DOCKER_SCRIPT_LOAD="$answer" pf8)
+    rc=$?
+    exits "preflight 8: clean start, default user refused (${answer%% *})" 0 "$rc"
+    check "preflight 8: clean start, default user refused (${answer%% *}): warns" grep -q "! WARNING: the rate limiter loaded at the server's last start, but the live test was refused for canis-valkey's default user" <<<"$out"
+    check "preflight 8: clean start, default user refused (${answer%% *}): conditional" grep -q "if the server uses that user, the new version will not start" <<<"$out"
+    check "preflight 8: clean start, default user refused (${answer%% *}): names the server's user" grep -q "valkey-cli --user <user>" <<<"$out"
+    check "preflight 8: clean start, default user refused (${answer%% *}): no ✗" bash -c '! grep -q "✗.*rate limiter\|✗.*will not start" <<<"$1"' _ "$out"
+done
+STOREWIDE="ERR unknown command 'SCRIPT', with args beginning with: 'LOAD' 'return 1'"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" FAKE_DOCKER_SCRIPT_LOAD="$STOREWIDE" pf8)
+rc=$?
+exits "preflight 8: clean start, the store refuses the command itself" 1 "$rc"
+check "preflight 8: clean start, the store refuses the command itself: fails" grep -q "✗ the rate limiter loaded at the server's last start, but canis-valkey refused SCRIPT LOAD" <<<"$out"
+check "preflight 8: clean start, the store refuses the command itself: names the answer" grep -q "ERR unknown command 'SCRIPT'" <<<"$out"
+check "preflight 8: clean start, the store refuses the command itself: no warning instead" bash -c '! grep -q "! WARNING: the rate limiter loaded" <<<"$1"' _ "$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" FAKE_DOCKER_VALKEY_EXEC_FAIL=1 pf8)
+rc=$?
+exits "preflight 8: clean start, no live test" 0 "$rc"
+check "preflight 8: clean start, no live test: warns, not checked" grep -q "! WARNING: the rate limiter loaded at the server's last start; the live test on canis-valkey could not run" <<<"$out"
+check "preflight 8: clean start, no live test: never claims a check" bash -c '! grep -q "✓ the rate limiter loaded" <<<"$1"' _ "$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$FAILED_LINE")" pf8)
+rc=$?
+exits "preflight 8: earlier version without limiter" 1 "$rc"
+check "preflight 8: earlier version without limiter: fails" grep -q "✗ the server's last start logged 'Rate limiter initialization failed'" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN" "$START" "$FATAL")" pf8)
+rc=$?
+exits "preflight 8: earlier success, then a refused start" 1 "$rc"
+check "preflight 8: earlier success, then a refused start: fails" grep -q "✗ the server's last start was refused" <<<"$out"
+check "preflight 8: earlier success, then a refused start: no ✓" bash -c '! grep -q "✓ the rate limiter loaded" <<<"$1"' _ "$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN" "$START")" pf8)
+rc=$?
+exits "preflight 8: an earlier start's success" 0 "$rc"
+check "preflight 8: an earlier start's success does not count" grep -q "! WARNING: the server's last start logged nothing about the rate limiter" <<<"$out"
+check "preflight 8: an earlier start's success: no ✓" bash -c '! grep -q "✓ the rate limiter loaded" <<<"$1"' _ "$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$FAILED_LINE" "$START" "$LOADED" "$LISTEN")" pf8)
+rc=$?
+exits "preflight 8: only the last start counts" 0 "$rc"
+check "preflight 8: only the last start counts" grep -q "✓ the rate limiter loaded at the server's last start" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$FAILED_LINE" '{"level":"INFO","fields":{"message":"note","text":"Rate limiter initialized"}}')" pf8)
+rc=$?
+exits "preflight 8: the words in another field" 1 "$rc"
+check "preflight 8: the words in another field do not count" grep -q "✗ the server's last start logged 'Rate limiter initialization failed'" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$START" "$OFF" "$LISTEN")" pf8)
+rc=$?
+exits "preflight 8: switched off" 0 "$rc"
+check "preflight 8: switched off: passes" grep -q "✓ rate limiting is switched off" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_LOG="$(log "$LISTEN")" pf8)
+rc=$?
+exits "preflight 8: last start not in the log, live test ok" 0 "$rc"
+check "preflight 8: last start not in the log, live test ok: warns" grep -q "! WARNING: the server's log no longer shows its last start" <<<"$out"
+check "preflight 8: last start not in the log, live test ok: names the other user" grep -q "valkey-cli --user <user>" <<<"$out"
+check "preflight 8: last start not in the log, live test ok: no ✗" bash -c '! grep -q "✗.*rate limiter\|✗.*last start" <<<"$1"' _ "$out"
+out=$(FAKE_DOCKER_SERVER_LOG='' FAKE_DOCKER_SCRIPT_LOAD="$REFUSED" pf8)
+rc=$?
+exits "preflight 8: empty log, Valkey refuses" 1 "$rc"
+check "preflight 8: empty log, Valkey refuses: fails" grep -q "✗ cannot tell from the server's log" <<<"$out"
+check "preflight 8: empty log, Valkey refuses: names the answer" grep -q "did not accept SCRIPT LOAD: NOPERM" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_LOG='' FAKE_DOCKER_VALKEY_EXEC_FAIL=1 pf8)
+rc=$?
+exits "preflight 8: empty log, no live test" 1 "$rc"
+check "preflight 8: empty log, no live test: fails" grep -q "✗ cannot tell from the server's log" <<<"$out"
+out=$(FAKE_DOCKER_LOGS_FAIL=1 pf8)
+rc=$?
+exits "preflight 8: unreadable log" 1 "$rc"
+check "preflight 8: unreadable log fails" grep -q "✗ could not read the canis-server logs" <<<"$out"
+
+# An `awk` that dies while reading the log: the check must not read that as
+# a start without a limiter message.
+mkdir -p "$WORK/badawk"
+printf '#!/usr/bin/env bash\ncat >/dev/null\nexit 2\n' >"$WORK/badawk/awk"
+chmod +x "$WORK/badawk/awk"
+out=$(PATH="$WORK/badawk:$PATH" FAKE_DOCKER_SERVER_LOG="$(log "$START" "$LOADED" "$LISTEN")" pf8)
+rc=$?
+exits "preflight 8: log reader fails" 1 "$rc"
+check "preflight 8: log reader fails: fails" grep -q "✗ could not read the canis-server logs" <<<"$out"
 
 if [ "$FAILED" -gt 0 ]; then
     echo "$FAILED check(s) failed"

@@ -102,7 +102,44 @@ client updates with the server.
 | Temporary passwords (`must_change_password`) | Cleared. `POST /api/admin/users` no longer accepts `temporary_password`. |
 | A user named `kaiku` | Renamed to `kaiku_` plus hex digits of its id (the name is reserved for the system account); the audit log records `system.username_reserved`. Tell the owner. |
 | Every account | `first_activity_at` is set, so every pre-existing account counts as *existing* (not new) for admin setups. |
+| Registration policy | Unchanged on a server that has an account or has completed set-up. Only a server with no account that was never set up starts `closed`. With `open`, the server logs one INFO line at start as a reminder; change it in the admin panel's server settings (registration policy). A running server that has no account any more (all accounts deleted, or the first account removed by the clean-up) writes a new server setup code line within about a minute. |
 | Refresh tokens | Rotate into the new format at their first refresh. A token copied before the upgrade is only recognised as reused from the second refresh after the upgrade on. |
+| Sessions confirmed by a phone, or signed in with a password or TOTP code (upgrading from a 1.0 release candidate) | Remember the phone that confirmed them and the password and TOTP they used, so that later removals and changes end them. A session a phone confirmed ends with the upgrade when that phone was removed, set up again or reported its key as no longer usable since that sign-in; where the server does not know which phone confirmed it (most sessions older than a day), any phone of the account that had been in use counts (a phone that was only being set up counts for nothing), and a removal within a minute before the sign-in counts as after it. A session ends too when the server recorded which password or authenticator app it used and that one was changed, removed or marked unsafe since; where no such record can be read (sign-ins from before the 1.0 sign-in), the account's current password and authenticator app are taken, the session stays, and it ends at their next change or with its normal lifetime (`authenticator_revoked` / `factor_ended`). The person signs in on that computer once more. Every other session stays signed in. The server reads the session row on every request, so such a session is refused from the first request after the restart. Stop the old server before the new one starts (the bundled compose file does this on `docker compose up -d`). A session that an older server process still creates after the upgrade has run records neither the confirming phone nor the password and authenticator app it used: removing that phone or changing that password or app later does not end it. It still ends by sign-out, from the session list, by `kaiku-admin sessions end` and with its normal lifetime. |
+
+### A new server: the first account
+
+A new server (no account, set-up not completed) starts with registration `closed`. While a server
+has **no account of a person** (also an old server whose accounts were all deleted), creating the
+first one needs a one-time **server setup code** (not the setup code that sets up a phone):
+
+| Rule | Detail |
+|---|---|
+| Who counts as an account | Every account of a person, also one whose registration is not finished yet. The system account and bot accounts do not count. |
+| Where the code comes from | At every start without an account the server makes a new code and writes one line to standard output (a JSON line at level WARN): `First account: enter the server setup code XXXX-XXXX-XXXX-XXXX-XXXX (valid until …)`. The line does not go through the log filter, so `RUST_LOG` cannot hide it. While the server runs, it makes a new code and writes a new line within a minute whenever it has no account and no valid code (the first account was removed because it bound nothing in 30 minutes, every account was deleted, or the code expired). `kaiku-admin setup-code` makes a new one and prints it (section 10). |
+| Who can see it | Whoever reads the server's output: the container runtime's group, log collectors, hosting panels. Create the first account right after the first start. |
+| What is stored | Only a keyed hash (`AUTH_HMAC_KEY`) and the expiry, in `server_config.setup_code`. The code is not in the log storage of the admin area and not sent to an OTLP collector. |
+| Validity | 24 hours, one use. A new code (restart, the minute check or the CLI) replaces the old one at once. |
+| What it allows | One registration, whatever the policy and also when local accounts are switched off. That account becomes the system admin; the code is cleared in the same transaction. A registration that fails (validation, database) does not use the code up. Two registrations with the right code at the same moment: one becomes the admin, the other is decided by the policy. |
+| Wrong, expired or missing code | `403 SETUP_CODE_REQUIRED`, the same answer for all three, also when local accounts are switched off. The registration limit per address applies (`RATE_LIMIT_AUTH_REGISTER`, default 5 per 60 seconds). |
+| After the first account | No code is made or needed; the local-accounts switch and the policy decide, and nobody becomes admin by registering. |
+| Single sign-on | A first sign-in through single sign-on never becomes admin. With no account on the server it is refused (`REGISTRATION_DISABLED`), whatever the policy. An installation that uses only single sign-on creates its first account locally with the code and links single sign-on to it afterwards. |
+
+If several server instances start at the same time on one database, or the server restarts in a
+loop, each start replaces the stored code: only the **newest stored** code works. After starts that
+overlap, the last line in the output need not be that code; run `kaiku-admin setup-code` for a new
+one. Use `kaiku-admin setup-code` whenever in doubt.
+
+**The first account's 30 minutes.** The first account is removed like every new account when it
+binds no passkey or key phone within 30 minutes:
+
+- If the server then has no account, it makes a new code within a minute (start again with it).
+- If the registration policy is `open` (a server that was set up before keeps its policy) and
+  someone else registered in the meantime and has set up their account, the server keeps that
+  account and is left **without an admin**. No code is made, because the server has an account, and
+  `kaiku-admin setup-code` refuses for the same reason.
+
+Finish the first account's set-up (a passkey or a key phone) before you open registration. On a
+server with registration `closed` this cannot happen: nobody else can register.
 
 ### The one rule that decides day 1
 
@@ -326,8 +363,8 @@ disabled factor gets the neutral sign-in answer.
 The panel buttons (`PUT /api/admin/users/{id}/factors`, step-up `admin.factor.set_state`):
 
 - **Mark the password / authenticator app as unsafe** (`compromised`): offered while `active` or
-  `throttled`. It starts a new generation: every open sign-in attempt and account request that used
-  the old one ends.
+  `throttled`. It starts a new generation: every sign-in made with the old one ends at once, and so
+  does every open sign-in attempt and account request that used it.
 - **Allow the password / authenticator app again** (`active`): offered only while `throttled`. A
   `compromised` factor cannot be allowed again by an admin (`400 VALIDATION_ERROR`); the panel says
   the person must replace it. Only `kaiku-admin factor reset` restores a compromised factor without
@@ -351,19 +388,114 @@ allowed, so a stolen admin phone cannot lock the other admins out. Your own acco
 
 | Who | How | Delay | Notes |
 |---|---|---|---|
-| The owner | Settings → Security → Your phones / Passkeys → Remove (full session + step-up `key_device.remove` / `passkey.remove`) | none | Never the last strong authenticator (`LAST_STRONG_AUTHENTICATOR`). |
+| The owner | Settings → Security → Your phones / Passkeys → Remove (full session + step-up `key_device.remove` / `passkey.remove`) | none, except from a new phone or passkey | Never the last strong authenticator (`LAST_STRONG_AUTHENTICATOR`). A phone or passkey added less than `ACCOUNT_REQUEST_DELAY_HOURS` ago cannot remove an older one (403 `AUTHENTICATOR_TOO_NEW {allowed_at}`); see below. |
 | The owner, on the phone itself | **Sign out and remove this phone** (screen lock) | none | Same last-authenticator rule. |
-| An admin | **Remove device now** (`POST /api/admin/users/{user_id}/authenticators/{id}/remove`, step-up `admin.authenticator.remove` for that id) | none | Works on key phones and passkeys, also on the last one and on a pending one. Not on another admin's account. |
+| An admin | **Remove device now** (`POST /api/admin/users/{user_id}/authenticators/{id}/remove`, step-up `admin.authenticator.remove` for that id) | none | Works on key phones and passkeys, also on the last one and on a pending one. Not on another admin's account. On the admin's own account, from a phone or passkey added less than the delay ago, not on an older one (`AUTHENTICATOR_TOO_NEW`). |
 | The operator | `kaiku-admin devices remove <username> <device-id>` | none | Key phones only; also on admin accounts. |
 | An account request | devices named lost are revoked when it completes | the request's delay | Naming a device lost never removes it early. |
-| The owner, on a notice | "That wasn't me" on a sign-in by a phone or passkey, or on its `authenticator_added` | none | |
+| The owner, on a notice | "That wasn't me" on a sign-in by a phone or passkey, or on its `authenticator_added` | none, except from a new phone or passkey | A phone or passkey added less than the delay ago cannot have an older one revoked this way (`AUTHENTICATOR_TOO_NEW`); the whole report is refused. |
 
 Removing an authenticator ends its sessions at once, voids its open challenges, its step-up grants,
 the setup codes it issued and the admin requests it started, and records `authenticator_removed`
-(high). A removed phone gets one last notice, then its push subscription is deleted.
+(high). For a phone removed by its owner, an admin, with `kaiku-admin` or because its key became
+invalid, the server tries once to push the removal notice to that phone and then deletes its push
+subscription (there is no push when that notice was already pushed less than a minute earlier, and
+possibly none while the minute sweep is delivering it at that moment; if the server stops between
+the two steps, the subscription is not deleted then). A phone removed by a completed account request
+or by "That wasn't me" loses its subscription in the same step, without that push.
 
-**Order for a stolen phone:** remove it **first**, then start the recovery. A thief who knows the
-screen lock holds a full key and could cancel the recovery. Removing a request's only recorded
+Removing a key phone, by any of the ways above, also ends at once every sign-in that phone
+confirmed: computers and browsers signed in by scanning a QR code with it, or with a password or an
+identity provider and a confirmation on it. The same happens when the phone itself reports its key
+as no longer usable (for example after its screen lock or fingerprints changed) and when the same
+phone is set up again: both remove its old key. A sign-in confirmed before the server recorded which
+phone confirmed it (sign-ins from before this version) ends when **any** key phone of the account that had
+been in use is removed. Sign-ins that no phone confirmed (password and authenticator code, a passkey, another
+phone) are not affected. The notice's `details.ended_sessions` counts the sessions that ended, the
+phone's own included.
+
+**What was added through it is named, not removed.** Every phone and passkey records which of the
+account's own phones or passkeys let it in: the phone (or the passkey of a computer) on which
+"Add a phone" was started and confirmed, or the phone or passkey whose confirmation was used to add
+a passkey. Phones and passkeys set up at registration, by an admin, through an account request or
+with `kaiku-admin enroll` have no such parent. When a phone or passkey is removed or revoked, by any
+of the ways above, its removal names:
+
+- every phone and passkey that is still active and was added through it, also those added through
+  those in turn, each with its kind, label and when it was added (`details.added_through`). For a
+  phone this also covers its earlier keys that a later set-up replaced (`replaced_keys`): when a
+  set-up replaced an earlier key, what was added or set through the earlier key is named too, and
+  each such entry says which key it came in through (`through`; also the phone or passkey in
+  between for one added further down). The app itself says which install it is, so the notice
+  lists the replaced keys and says for each entry which key it came in through; an old phone that
+  was already removed passes nothing on;
+- where the removed phone or passkey itself came from, when recorded
+  (`removed_was_added_through`, with "still active" or not): a phone set up again after its old
+  key was already gone is named with the device that set it up. This is the phone or passkey that
+  issued or confirmed its set-up; usually the person's own, it matters when they do not know it or
+  did not confirm anything on it;
+- the recovery contact, the password, the authenticator app and the recovery codes, when they were
+  set with the confirmation of that phone or passkey or of one added through it, and are still the
+  ones in force (`recovery_contact_set_through`, `password_set_through`, `totp_set_through`,
+  `recovery_codes_set_through`), each with the phone or passkey whose confirmation was used (`by`;
+  the command line adds "(through …)" when that was not the removed one itself);
+- sign-in identities (OIDC) that may have been linked through them
+  (`maybe_identities_linked_through`: the identity of a provider linked shortly after a link to
+  that provider was confirmed with one of them; the server infers this from the time);
+- for phones and passkeys set up before this version, where the server often does not know where
+  they came from: those added after the removed one, as "may have been added through it"
+  (`details.maybe_added_through`), so the notice never claims that nothing was added.
+
+None of them is removed or changed: check each one and remove or change what the person does not
+know.
+
+**Where to read it.** The apps released so far (1.0 release candidates) do **not** show these
+names; they show only "phone removed". Until they do, read them here:
+
+- `kaiku-admin devices remove` prints them right after the removal;
+- `kaiku-admin devices list` shows for every phone and passkey what it was added through ("nothing"
+  for set-ups without a parent, "unknown" where the server does not know, and "not among this
+  account's phones and passkeys" for a recorded parent that is not one of them);
+- the security event itself: `details` of the `authenticator_removed` (or `key_invalidated`) event in
+  `GET /api/me/security-events` (the account) and `GET /api/admin/security-events` (admins in admin
+  mode; there without the linked identities).
+
+The copies of the notice that admins and the recovery contact get in their Kaiku chat show none of
+these names; the admin panel's **Remove device now** shows none either. After a removal in the
+panel, `kaiku-admin devices list` still shows what each remaining phone and passkey was added
+through.
+
+What these rules do not reach: sessions of a phone or passkey that was added *through* the removed
+phone (it stays and stays signed in until it is removed itself), and sessions from before the 1.0 sign-in
+(`auth_methods` `legacy`). Those end on a password or TOTP change of the account; on an account
+with neither a password nor TOTP they end only with their normal lifetime (at most 30 days from
+their creation), or with `kaiku-admin sessions end --all`.
+
+**Changing a password or authenticator app** works the same way: when a password or TOTP secret is
+replaced, removed or marked unsafe (by its owner, an admin, a completed request, "I didn't start
+this" or "That wasn't me"), every session that signed in with the old one ends at once
+(`end_reason` `factor_ended`). The session that makes the change stays when it is a passkey or
+key-phone session. "That wasn't me" (or cancelling one's own request) without a strong
+authenticator is made from a chat-only session with a fresh code. With a **recovery code** that
+session stays. With a code from the **authenticator app** it gets no exception: it ends like every
+other sign-in if it used the password or authenticator app being blocked, and stays only if it used
+neither. The person then signs in again with a phone or passkey, or, without one, gets back in
+through a recovery with a recovery code (section 8). A QR sign-in used no password and stays.
+
+**Order for a stolen phone:**
+
+1. Remove it **first** (best with `kaiku-admin devices remove`, which prints what the removal
+   names).
+2. Look at what the removal names and at `kaiku-admin devices list`; remove every phone and
+   passkey the person does not know, change a recovery contact or sign-in provider they did not set.
+3. Whether or not the removal names them: set a new password and set up the authenticator app
+   again (if the account has them), create new recovery codes, and look at open account requests
+   (cancel one the person did not start). A thief with the unlocked phone could have changed all of
+   these, and a password with an authenticator app he set still signs in after the phone is gone.
+4. Then start the recovery if the person has no working phone or passkey left.
+
+A thief who knows the screen lock holds a full key and could cancel the recovery, and could have
+added a phone or passkey of his own that stays after the stolen phone is removed. Removing a request's only recorded
 canceller voids that request, so do not remove devices *during* someone's legitimate request
 unless you mean to stop it. Removing a device never shortens a delay.
 
@@ -440,7 +572,14 @@ High: `authenticator_added` (key phone or passkey), `authenticator_removed`, `ke
 [technical reference](technical-reference.md#11-security-events-and-notices-c28).
 
 Notices of the same type for the same account within 10 minutes are coalesced into one with a
-count (up to 50 events listed); pushes for one notice go out at most once a minute. Pushes are
+count (up to 50 events listed); pushes for one notice go out at most once a minute. Events held
+back by that minute get one follow-up push with the count at that moment, which replaces the first
+one on the phone. It becomes due one minute after the first push; the server looks for due
+follow-ups once a minute. There
+is no follow-up when the account owner answered the notice with "That wasn't me" after its newest
+event; this holds for the copies for admins and the recovery contact too. A push that fails (or
+is cut off by a server restart) is not sent again; the notice in the Kaiku chat shows the count of
+every event that joined. Pushes are
 always high priority, bypass notification settings, and high ones also bypass quiet hours.
 
 **Place:** v1.0 has no GeoIP lookup at all; the place field is empty. IP addresses are stored for
@@ -462,8 +601,8 @@ Exit codes: `0` done, `2` wrong command line (the usage is printed, nothing touc
 | Command | Effect | Event / notice |
 |---|---|---|
 | `enroll <username>` | Prints a setup link (valid 10 min, single use) and its QR code, waits for the phone, shows "A device calling itself '<label>' wants to become <username>'s key.", asks for the 6-digit code (spaces ignored; 3 wrong codes end it). The phone is active at once, also for existing accounts. | `authenticator_added` (high) |
-| `devices list <username>` | Lists key phones: id, state, label, enrolled via, added, last used. | audit only |
-| `devices remove <username> <device-id>` | Revokes the key phone (id from `devices list`, not the install id): its sessions end, challenges and grants void, a last notice. | `authenticator_removed {by: cli}` (high) |
+| `devices list <username>` | Lists key phones, then passkeys: id, state, label, enrolled via, added, last used, and what each was added through (or "nothing" / "unknown"). | audit only |
+| `devices remove <username> <device-id>` | Revokes the key phone (id from `devices list`, not the install id): its sessions end, challenges and grants void, a last notice. Prints what the removal names (added or set through it). | `authenticator_removed {by: cli}` (high) |
 | `sessions list <username>` | Lists live sessions: id, client class, assurance, methods, device, since, last used. | audit only |
 | `sessions end <username> <session-id>` | Ends one session. | `sessions_ended {count, by: cli}` (high) |
 | `sessions end <username> --all` | Ends every session (the flag is required, so a missing id never ends all). | `sessions_ended` (high) |
@@ -474,10 +613,11 @@ Exit codes: `0` done, `2` wrong command line (the usage is printed, nothing touc
 | `recovery-contact <username> --none` | Removes the contact. | `recovery_contact_changed` |
 | `admin demote <username>` | Removes the admin role, ends their elevations and voids the admin requests they started. | `admin_role_removed` (high) |
 | `request cancel <request-id>` | Cancels an open account request, with the normal cancel effects. | `request_cancelled` (high) |
+| `setup-code` | Only while the server has no account of a person: prints a new one-time server setup code for the first account (valid 24 h, replaces any earlier code, the running server accepts it at once). With accounts it fails and makes nothing. | audit only (`cli.setup_code`, without the code) |
 
 Every command also writes its own audit row (`cli.enroll`, `cli.devices.list`,
 `cli.devices.remove`, `cli.sessions.list`, `cli.sessions.end`, `cli.throttle.reset`,
-`cli.recovery_contact`, `cli.admin.demote`, `cli.request.cancel`, …) with the system account as
+`cli.recovery_contact`, `cli.admin.demote`, `cli.request.cancel`, `cli.setup_code`, …) with the system account as
 actor. Notices are delivered right after the command; if that fails, the server's minute sweep
 delivers them. Ended sessions reach the running server through PostgreSQL `NOTIFY`, so their
 sockets close within seconds.
@@ -487,8 +627,11 @@ Examples:
 ```bash
 # A family member lost their only phone and the thief may know the PIN
 docker compose exec server kaiku-admin devices list oma
-docker compose exec server kaiku-admin devices remove oma 0d3c…-…
-docker compose exec server kaiku-admin sessions end oma --all
+docker compose exec server kaiku-admin devices remove oma 0d3c…-…  # also ends what it confirmed
+# It prints what was added or set through that phone; remove phones the person does not know
+# (devices list shows ids and what each was added through; passkeys in the admin panel),
+# renew password, authenticator app and recovery codes with the person, then:
+docker compose exec server kaiku-admin sessions end oma --all      # recommended
 docker compose exec server kaiku-admin enroll oma        # new phone, active at once
 
 # Someone hammered a password and it is throttled
@@ -498,7 +641,8 @@ docker compose exec server kaiku-admin throttle reset papa
 docker compose exec server kaiku-admin request cancel 5b1f…-…
 ```
 
-The CLI prints no secret other than the setup link. Do not paste that link anywhere but the phone.
+The CLI prints no secret other than the setup link and the server setup code. Do not paste
+the link anywhere but the phone, nor the code anywhere but the registration page.
 On a single-admin server the CLI is a same-day bypass of every wait; that is by design, and every
 use is notified to the account, its recovery contact and all admins.
 
@@ -517,6 +661,54 @@ use is notified to the account, its recovery contact and all admins.
 | 5th on | every further try waits: 30 s after the 5th, doubling (60 s, 120 s, …) up to 1 h from the 12th; 429 `TOO_MANY_ATTEMPTS` with `Retry-After` |
 | every 20th | `guessing` notice to the account (coalesced) |
 | 100 | the factor becomes `throttled` (once per counter epoch). 100 wrong TOTP codes after a correct password also mark that password generation `compromised` |
+
+When the 100th failed password finds the password already blocked or marked unsafe, or when a
+block of the password is lifted by a QR sign-in, an administrator or a completed request, later
+failed passwords do not block it again until a right password signs in with a next step,
+`kaiku-admin` resets the counter, or 24 hours pass without a counted password try (the counter
+then starts afresh); until then each try waits one hour.
+
+A try is counted **before** it is checked: the counter is raised in the same atomic step that
+looks at the delay. So tries sent in parallel, from one address or from many, never share a count:
+after the 5th try of a burst every further one is refused without being checked, with 429 and a
+wait time. Two exceptions: on the bootstrap request a refused sign-in **code** is answered
+neutrally without a wait time (a password try that has to wait gets 429 with a wait time there
+too), and on a recovery request an exhausted start budget answers first.
+
+When a try resets its counter:
+
+- **Password** (`/auth/login`, bootstrap request, recovery request): exactly when `/auth/login`
+  would answer that password with a next step for that account. Every other try stays counted
+  with all its effects — also a right password while the password is `throttled` or
+  `compromised`, or on an account without a usable second step. On the bootstrap request a right
+  password of an account with a next step resets the password counter even when the request as a
+  whole is refused (for example because the code was wrong). A banned account is no exception: a
+  right password resets its counter, `/auth/login` then answers 403 `ACCOUNT_BANNED` and the
+  bootstrap request answers neutrally.
+- **Sign-in code**: on the sign-in step, the recovery request and a part-2 action when it is
+  right; on the bootstrap request when the request goes on past the code — it is accepted, or it
+  is refused with 409 because a request is already open or no canceller is left.
+
+The effects of the 20th and the 100th failure (the notice, the block) apply only while the counter
+is still in the epoch that failure was counted in. If a success (a right password with a next
+step, or a right code) or `kaiku-admin` resets the counter before those effects have read it under
+the account lock, they do not apply. A passkey, phone or QR sign-in does not reset the password
+counter.
+
+If the server cannot complete a check, it answers with a server error: 503 when Valkey is
+unavailable, 500 for a database or other internal error. A try whose check could not run because
+the user lookup, the stored secret or the record of used codes failed is given back (only while
+nothing else has touched the counter since); a wait time that try started stays unless the count
+falls below five. Not every failed check is given back: a database error after the password was
+checked, or a stored password hash that cannot be read, leaves the try counted. A try whose check
+failed with a server error does not reset the counter. A right password, or a right code on an
+account request or an action that needs a fresh code, resets it before the sign-in or request is
+stored, so a server error after that point can follow a reset; a right code on the sign-in step
+resets it only after the sign-in is stored. If Valkey
+fails exactly when a success resets its counter, the success still stands and the server logs a
+warning with the account id. The reset may or may not have taken effect; where it has not, the try
+stays counted until the next success or until `kaiku-admin throttle reset` clears it. The per-IP
+limits below stay in front, unchanged.
 
 Counters live in Valkey and expire after 24 h without failures. If Valkey is down, password and
 TOTP steps answer 503 `SERVICE_UNAVAILABLE`. Passkeys, QR sign-in, device-key sign-in and existing
@@ -571,6 +763,13 @@ real client address behind your proxy.
 | `ACCOUNT_REQUEST_DELAY_HOURS must be an integer from 24 to 72` | Out of range | Fix the value. |
 | `MAX_SESSIONS_PER_USER must be an integer from 1 to 1000` | Out of range | Fix the value. |
 | a message naming `AUTH_HMAC_KEY` | Not 64 hex characters | `openssl rand -hex 32`, or unset it. |
+| `rate limiting is enabled, but the rate limiter could not load its scripts into Valkey: …` | Rate limiting is on (`RATE_LIMIT_ENABLED`, default `true`; only `false` switches it off, other spellings such as `0` or `no` keep it on and are named in the message) and Valkey did not accept the limiter's scripts: Valkey went away while the server started, or it refuses to load scripts (a user without `SCRIPT LOAD`, the command renamed or disabled, a proxy without script support). A user that may load but not run scripts (`EVALSHA`) starts; see `SERVICE_UNAVAILABLE` under sign-in errors | Make Valkey reachable and allow `SCRIPT LOAD` and `EVALSHA` for the server's user, then start again. The server checks this before it changes the database. Earlier versions started without any per-address limit in this case (their log said `Rate limiter initialization failed`). Do not set `RATE_LIMIT_ENABLED=false` in production: it is meant only for tests. |
+
+The server also needs Valkey when it starts: it exits when it cannot connect, and (with rate
+limiting on) when the limiter cannot load its scripts. Both are checked before the database
+migrations run. In the compose file in `infra/compose/` the
+server waits for Valkey's health check and restarts unless stopped, so a Valkey that comes up late
+only delays the start. In other set-ups start Valkey first, or let the server restart.
 
 ### Admin and setup errors
 
@@ -596,6 +795,31 @@ real client address behind your proxy.
 | `APPROVAL_NOT_ALLOWED` (403) | `may_approve` is off for the account (or the issuing admin was demoted) | Turn it on, or use another path. |
 | `LAST_STRONG_AUTHENTICATOR` (409) | Owner removing their last phone or passkey | Add another first; an admin can still "Remove device now". |
 
+### I lost the server setup code
+
+The server has no account yet and you do not have its server setup code (the log rotated, the code
+expired after 24 hours, several starts replaced it, or your first account was removed because it
+bound no passkey or phone within 30 minutes):
+
+1. Run `docker compose exec server kaiku-admin setup-code`. It prints a new code; the old one stops
+   working.
+2. Reload the registration page and enter the new code.
+
+Only the **newest** code is valid, from the server's output or from `kaiku-admin`. A code made with
+`kaiku-admin` never appears in the server's output, so after running it the last line in the output
+is no longer valid. The server writes a new `First account:` line by itself at every start, within
+about a minute when it has no account and no valid code, and so once a day while it has no account;
+`docker compose logs server | grep "server setup code" | tail -n 1` shows the last line. After
+server starts that overlap, the last line need not be the newest code: run `kaiku-admin setup-code`.
+The registration answers
+`SETUP_CODE_REQUIRED` (403) for a wrong, expired or missing code; it does not say which.
+
+| Error code or symptom | Meaning | What to do |
+|---|---|---|
+| `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid server setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
+| `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the server setup code | Register locally with the code first; link single sign-on afterwards. |
+| An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache), or with the current desktop app that signs in to this server. |
+
 ### Sign-in errors members report
 
 | Error code | Meaning | What to do |
@@ -618,7 +842,7 @@ real client address behind your proxy.
 | `CANCEL_NOT_ALLOWED` (403) / `REPUDIATE_NOT_ALLOWED` (403) | The reader may not act on this request or event | – |
 | `CLIENT_OUTDATED` / `OIDC_CLIENT_OUTDATED` (400) | An app from before v1.0 | Update the app. |
 | `PASSKEY_*` | See [Passkeys → Troubleshooting](../../ops/passkeys.md#troubleshooting). | |
-| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable | Check Valkey; signed-in requests keep working, password and TOTP steps do not. |
+| `SERVICE_UNAVAILABLE` (503) | Valkey or the database unavailable, or Valkey refuses to run the rate limiter's scripts (`EVALSHA` not allowed for the server's Valkey user). A limit check that fails this way lets general requests through and, unless `RATE_LIMIT_FAIL_OPEN=true`, refuses the requests under the sign-in limits: signing in (password, passkey, key phone, single sign-on), registration and device enrolment, account requests, token refresh, and for signed-in users the key phone's approvals and step-up, issuing an enrolment, adding or managing passkeys and linking a single sign-on identity | Check Valkey and allow `EVALSHA` for the server's user. The limit check lets other signed-in requests through, but unless `RATE_LIMIT_FAIL_OPEN=true` an access token cannot be renewed while it fails, so they work only until the token runs out (15 minutes by default). |
 
 ### Other symptoms
 

@@ -134,6 +134,7 @@ async fn passwordless_registration_is_allowed(pool: PgPool) {
 #[sqlx::test]
 async fn registration_policy_still_applies(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
+    not_first(&pool).await;
     sqlx::query(
         "INSERT INTO server_config (key, value) VALUES ('registration_policy', '\"closed\"')
          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
@@ -295,6 +296,17 @@ async fn ticket_binds_totp_then_f4_with_bootstrap_open(pool: PgPool) {
         .await
         .unwrap();
     assert!(open);
+    // The notice carries the count like every factor change (nothing ended).
+    let added: serde_json::Value = sqlx::query_scalar(
+        "SELECT details FROM security_events
+          WHERE subject_id = $1 AND event_type = 'authenticator_added'",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(added["type"], "totp");
+    assert_eq!(added["ended_sessions"], 0, "{added}");
     // Then F4.
     let resp =
         super::helpers::login::f4_sign_in(&app, user, "totp_neu", password, &totp, &[]).await;
@@ -412,9 +424,9 @@ async fn sweep_keeps_an_account_that_binds_at_the_last_moment(pool: PgPool) {
 #[sqlx::test]
 async fn first_admin_must_bind_a_strong_authenticator(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
-    open_registration(&pool).await;
-    // A fresh server: this account becomes the first admin.
-    let (s, body) = register(&app, json!({"username": "erster"})).await;
+    // A fresh server: this account (with the setup code) becomes the first admin.
+    let code = super::first_account::new_code(&app).await;
+    let (s, body) = register(&app, json!({"username": "erster", "setup_code": code})).await;
     assert_eq!(s, 201, "{body}");
     let ticket = body["registration_ticket"].as_str().unwrap().to_string();
     let (s, err) = with_ticket(

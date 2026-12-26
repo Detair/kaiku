@@ -40,4 +40,12 @@ describe("signInServer", () => {
     const { signInServer } = await load();
     expect(signInServer()).toBe(window.location.origin);
   });
+
+  it("the browser takes the build default before the transport's address when not signed in", async () => {
+    vi.stubEnv("VITE_SERVER_URL", "https://default.example/");
+    const { signInServer } = await load();
+    expect(signInServer()).toBe("https://default.example");
+    // A session keeps its own server.
+    expect(signInServer(true)).toBe(window.location.origin);
+  });
 });
