@@ -14,6 +14,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.assertEquals
@@ -91,6 +92,9 @@ class VoiceJoinRefusedTest {
         rig.socket.ready()
         rig.repository.startJoin("ch-1")
         runCurrent()
+        // Every text on the way: the teardown clears the last one.
+        val shown = mutableListOf<Int?>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { rig.repository.error.collect { shown += it } }
 
         // Both answers arrive together: no seat, so the offer behind the join fails as well.
         rig.events.tryEmit(ServerEvent.VoiceError("CHANNEL_FULL", "from the server", channelId = "ch-1"))
@@ -98,7 +102,8 @@ class VoiceJoinRefusedTest {
         runCurrent()
 
         assertRefused(rig, "ch-1", VoiceJoinRefusal.ChannelFull)
-        assertOverForGood(rig, listOf("join:ch-1", "leave:ch-1")) // also: no error text
+        assertOverForGood(rig, listOf("join:ch-1", "leave:ch-1"))
+        assertEquals(listOf<Int?>(null), shown)
     }
 
     @Test
