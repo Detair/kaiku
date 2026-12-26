@@ -14,6 +14,7 @@ use std::time::Duration;
 use fred::interfaces::{ListInterface, LuaInterface, SortedSetsInterface};
 use fred::prelude::*;
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::types::WebhookDeliveryItem;
@@ -114,19 +115,23 @@ async fn promote_due_retries(redis: &Client) {
 /// Server-side BRPOP wait of the delivery worker.
 const BRPOP_WAIT: Duration = Duration::from_secs(2);
 
-/// Spawn the background delivery worker.
+/// The background delivery worker.
+///
+/// Ends after `stop`, at the latest after [`BRPOP_WAIT`]. Do not abort it: an
+/// abandoned BRPOP would still take the next delivery out of the queue.
 pub async fn spawn_delivery_worker(
     db: PgPool,
     redis: Client,
     http_client: reqwest::Client,
     encryption_key: Option<Arc<Vec<u8>>>,
+    stop: CancellationToken,
 ) {
     info!("Webhook delivery worker started");
 
     // H7: Track consecutive BRPOP errors for exponential backoff
     let mut consecutive_errors: u32 = 0;
 
-    loop {
+    while !stop.is_cancelled() {
         // Promote any due retries into the immediate queue
         promote_due_retries(&redis).await;
 
@@ -170,7 +175,8 @@ pub async fn spawn_delivery_worker(
                 } else {
                     error!("Failed to BRPOP from delivery queue: {}", e);
                 }
-                tokio::time::sleep(Duration::from_secs(backoff_secs)).await;
+                let pause = Duration::from_secs(backoff_secs);
+                let _ = tokio::time::timeout(pause, stop.cancelled()).await;
                 continue;
             }
         };

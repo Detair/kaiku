@@ -5,11 +5,14 @@
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use fred::interfaces::{KeysInterface, ListInterface};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio_util::sync::CancellationToken;
 use vc_server::config::Config;
 use vc_server::shutdown::DRAIN;
+use vc_server::webhooks::delivery::spawn_delivery_worker;
 
 /// What `docker stop` grants before it kills.
 const DOCKER_STOP_GRACE: Duration = Duration::from_secs(10);
@@ -196,4 +199,41 @@ async fn a_silent_telemetry_collector_does_not_hold_the_server(pool: PgPool) {
         .await
         .unwrap();
     assert!(samples > 0, "the last metrics reach the database");
+    tokio::time::timeout(Duration::from_secs(1), collector.accept())
+        .await
+        .expect("the server asked the collector")
+        .unwrap();
+}
+
+#[sqlx::test]
+async fn the_webhook_worker_leaves_new_deliveries_for_the_next_start(pool: PgPool) {
+    const QUEUE: &str = "webhook:delivery:queue";
+    // A database of its own: no other worker takes the entry.
+    let mut redis_url = url::Url::parse(&Config::default_for_test().redis_url).unwrap();
+    redis_url.set_path("/10");
+    let redis = vc_server::db::create_redis_client(redis_url.as_str())
+        .await
+        .unwrap();
+    let _: () = redis.del(QUEUE).await.unwrap();
+
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(spawn_delivery_worker(
+        pool,
+        redis.clone(),
+        reqwest::Client::new(),
+        None,
+        stop.clone(),
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop.cancel();
+    tokio::time::timeout(DRAIN, worker)
+        .await
+        .expect("the worker ends in time")
+        .unwrap();
+
+    let _: () = redis.lpush(QUEUE, "later").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiting: i64 = redis.llen(QUEUE).await.unwrap();
+    let _: () = redis.del(QUEUE).await.unwrap();
+    assert_eq!(waiting, 1);
 }

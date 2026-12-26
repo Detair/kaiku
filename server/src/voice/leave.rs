@@ -112,7 +112,7 @@ pub async fn leave_voice_internal(
         let session_id = peer.session_id;
         let connected_at = peer.connected_at;
 
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             // Retry with exponential backoff (3 attempts: 100ms, 200ms, 400ms)
             const MAX_RETRIES: u32 = 3;
             let mut delay = std::time::Duration::from_millis(100);

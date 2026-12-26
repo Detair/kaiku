@@ -444,12 +444,14 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
         .filter(|k| k.len() == 32)
         .map(std::sync::Arc::new);
     let webhook_db = db_pool.clone();
+    let webhook_stop = stop.clone();
     let webhook_worker_handle = tokio::spawn(keep_running("webhook_delivery", async move || {
         vc_server::webhooks::delivery::spawn_delivery_worker(
             webhook_db.clone(),
             redis_webhook.clone(),
             webhook_http_client.clone(),
             webhook_encryption_key.clone(),
+            webhook_stop.clone(),
         )
         .await;
     }));
@@ -526,7 +528,6 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
         voice_cleanup_handle,
         stale_peer_reaper_handle,
         db_cleanup_handle,
-        webhook_worker_handle,
         auth_timers_handle,
         session_end_listener_handle,
         rtp_flush_handle,
@@ -540,13 +541,15 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
     for task in &tasks {
         task.abort();
     }
-    // Follow-up work gets what is left of the drain time.
+    // Follow-up work gets what is left of the drain time. The webhook worker
+    // ends by itself and may start one more delivery before.
+    let follow_ups = async {
+        let _ = webhook_worker_handle.await;
+        shutdown::follow_ups_done().await;
+    };
     if timeout_at(
         drain_end.max(Instant::now() + shutdown::CLEANUP_STEP),
-        futures::future::join(
-            futures::future::join_all(tasks),
-            shutdown::follow_ups_done(),
-        ),
+        futures::future::join(futures::future::join_all(tasks), follow_ups),
     )
     .await
     .is_err()
