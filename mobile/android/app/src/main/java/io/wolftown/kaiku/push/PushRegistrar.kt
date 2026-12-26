@@ -6,6 +6,7 @@ import io.wolftown.kaiku.data.api.PushApi
 import io.wolftown.kaiku.data.api.PushRegistration
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
+import io.wolftown.kaiku.data.keydevice.KeyStorageCheck
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.di.ChatCoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -80,6 +81,7 @@ class PushRegistrar @Inject constructor(
     private val store: PushRegistrationStore,
     private val scheduler: PushRegistrationScheduler,
     @ChatCoroutineScope private val scope: CoroutineScope,
+    private val keyStorage: KeyStorageCheck = KeyStorageCheck.READABLE,
 ) {
     companion object {
         private val logger = Logger.getLogger("PushRegistrar")
@@ -335,6 +337,40 @@ class PushRegistrar @Inject constructor(
         }
     }
 
+    /**
+     * This phone was removed as a key of [userId] while it was signed out. The server dropped the
+     * phone's push subscription with that removal, so no request is made to it; what the phone
+     * itself still keeps of that registration goes (the stored registration, and the transport
+     * endpoint in the background). It runs on the registrar's own scope and returns at once: it
+     * waits for a running registration pass to let go, is not stopped with its caller, and catches
+     * its own failures. When it runs, nothing is touched while a session is current (the
+     * registration is then that session's) or when the kept registration is another account's.
+     */
+    fun dropAfterRemoval(userId: String): Job = scope.launch {
+        try {
+            mutex.withLock { dropLocked(userId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logger.warning("kept push registration not dropped: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun dropLocked(userId: String) {
+        if (currentAccount() != null) return
+        val kept = store.load() ?: return
+        if (kept.userId != userId) return
+        epoch.incrementAndGet()
+        scheduler.cancel()
+        val previous = lastKind ?: kindOf(kept.provider)
+        store.clear()
+        lastKind = null
+        _status.value = PushStatus.Unknown
+        previous?.let(::transportFor)?.let { transport ->
+            pendingTransportUnregister = scope.launch { unregisterQuietly(transport) }
+        }
+    }
+
     private suspend fun refreshLocked(scheduleRetry: Boolean): RefreshOutcome {
         val account = currentAccount() ?: return RefreshOutcome.NOT_LOGGED_IN
         val startEpoch = epoch.get()
@@ -530,6 +566,8 @@ class PushRegistrar @Inject constructor(
     }
 
     private fun currentAccount(): Account? {
+        // While what the phone saved about its key cannot be read, the stored session is not read.
+        if (keyStorage.unreadable()) return null
         val userId = tokenStorage.getUserId()?.takeIf { it.isNotBlank() } ?: return null
         if (tokenStorage.getAccessToken() == null && tokenStorage.getRefreshToken() == null) return null
         return Account(userId, tokenStorage.getServerUrl())
