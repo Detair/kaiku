@@ -26,18 +26,22 @@ memberships, roles).
 ### Migration Commands
 
 ```bash
-# Run pending migrations
+# Run pending migrations (the server also runs them at start)
 sqlx migrate run --source server/migrations
 
-# Create new migration (reversible)
-sqlx migrate add -r <name> --source server/migrations
-
-# Revert last migration
-sqlx migrate revert --source server/migrations
+# Create a new migration (forward-only: no `-r`)
+sqlx migrate add <name> --source server/migrations
 
 # Check migration status
 sqlx migrate info --source server/migrations
 ```
+
+### No Down Migrations
+
+There are no down files. A server version refuses to start on a database that has applied
+migrations it does not know (`sqlx::migrate!(...).run` in `server/src/db/mod.rs`). Going back
+to an older version after a migration therefore means restoring the backup, see
+`docs/ops/upgrade-playbook.md`.
 
 ### Migration Naming Convention
 
@@ -47,30 +51,12 @@ Format: `YYYYMMDDHHMMSS_description.sql`
 - Description uses snake_case
 - Keep descriptions concise but clear
 
-### Writing Migrations
-
-**Reversible migrations (`-r` flag):**
-```sql
--- up.sql
-CREATE TABLE new_table (...);
-
--- down.sql
-DROP TABLE new_table;
-```
-
-**Single file (irreversible):**
-```sql
--- Only contains forward migration
-ALTER TABLE users ADD COLUMN new_field TEXT;
-```
-
 ### Best Practices
 
 **DO:**
 - Use `IF NOT EXISTS` for idempotency where appropriate
 - Add indices for foreign keys
 - Include `created_at`, `updated_at` timestamps
-- Use UUIDv7 for primary keys (time-sortable)
 - Add meaningful constraints
 
 **DON'T:**
@@ -106,6 +92,6 @@ Changes to these require careful review.
 
 ## Dependencies
 
-- PostgreSQL 15+
+- PostgreSQL 18
 - SQLx CLI (`cargo install sqlx-cli`)
-- `uuid-ossp` or `pgcrypto` extension for UUID generation
+- TimescaleDB is optional (used for connection metrics if available)

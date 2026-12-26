@@ -2,7 +2,7 @@
 
 This roadmap outlines the development path from the current prototype to a production-ready, multi-tenant SaaS platform.
 
-**Current Phase:** v1.0 Family Release (Goal 8 in `goals.md`) — target Christmas 2026
+**Current Phase:** v1.0 Family Release — target Christmas 2026
 
 **Last Updated:** 2026-10-22
 
@@ -825,7 +825,7 @@ This section is the canonical high-level roadmap view. Detailed implementation c
   - **Code Quality:** Eliminated all `#[allow(clippy::too_many_arguments)]` via parameter structs (TD-10), removed all `#[allow(dead_code)]` suppressions (TD-11), replaced all production `as any`/`@ts-ignore` with proper types (TD-12), production console.log stripping via esbuild `pure` (TD-09)
   - **Testing:** 10 new search security/edge-case integration tests (TD-08), search analytics logging (TD-30)
   - **Already done:** Channel permission filtering (TD-02) and upload limit sync (TD-13) were found to be already implemented
-  - Full inventory: `docs/project/tech-debt.md`, implementation plans: `docs/project/tech-debt-implementation.md`
+  - Full inventory: `docs/developer-guide/project/tech-debt.md`, implementation plans: `docs/developer-guide/project/tech-debt-implementation.md`
 
 ### 2026-02-17
 - **Production-Scale Polish — Code Review Fixes** (PR #204) - Addressed 10 issues from code review: restructured MembersTab scroll container (moved ref outside `<Show>` conditional, replaced hardcoded max-height with flex layout), changed per-command toast dedup IDs to prevent different command timeouts from suppressing each other, memoized `sortedDMs` with `createMemo`, documented reactive getter contract in `VirtualizerOptions` interface, fixed `screenShareViewer` test proxy handling with `unwrap()`, added TODO comment for future component rendering tests, added Load More behavior comment in SearchPanel, consolidated duplicate CHANGELOG headings, and removed test-only CHANGELOG entry.

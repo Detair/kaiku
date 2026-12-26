@@ -9,10 +9,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ROADMAP_PATH = ROOT / "docs/project/roadmap.md"
+ROADMAP_PATH = ROOT / "docs/developer-guide/project/roadmap.md"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 PLAN_LIFECYCLE_PATH = ROOT / "docs/developer-guide/plans/PLAN_LIFECYCLE.md"
-RELEASE_TEMPLATE_PATH = ROOT / "docs/project/RELEASE_NOTES_TEMPLATE.md"
+RELEASE_TEMPLATE_PATH = ROOT / "docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md"
 
 LIFECYCLE_STATUSES = {"Active", "Superseded", "Archived"}
 REQUIRED_TEMPLATE_HEADINGS = [

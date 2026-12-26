@@ -2,7 +2,7 @@
 
 **Date:** 2026-02-18
 **Branch:** `chore/tech-debt`
-**Companion:** `docs/project/tech-debt.md` (inventory)
+**Companion:** `docs/developer-guide/project/tech-debt.md` (inventory)
 
 Each plan references its TD-ID from the inventory and includes files to modify, concrete steps, and verification.
 

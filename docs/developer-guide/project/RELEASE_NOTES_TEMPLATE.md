@@ -8,7 +8,7 @@ Use this structure for all milestone release notes to keep output consistent and
 - Roadmap last updated: `<YYYY-MM-DD>`
 
 ## Release Summary
-- Notes generated from `CHANGELOG.md` `[Unreleased]` entries.
+- Notes generated from `CHANGELOG.md` `[<version>]` or `[Unreleased]` entries.
 - Sections follow Keep a Changelog categories.
 
 ### Added

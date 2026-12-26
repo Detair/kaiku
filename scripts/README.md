@@ -41,10 +41,10 @@ See [File Uploads Development Guide](../docs/development/file-uploads.md) for co
 
 Validates documentation governance guardrails:
 
-1. `docs/project/roadmap.md` metadata and plan links
+1. `docs/developer-guide/project/roadmap.md` metadata and plan links
 2. `CHANGELOG.md` roadmap-alignment block consistency
 3. `docs/developer-guide/plans/PLAN_LIFECYCLE.md` supersession integrity
-4. `docs/project/RELEASE_NOTES_TEMPLATE.md` required headings
+4. `docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md` required headings
 
 **Usage**:
 
