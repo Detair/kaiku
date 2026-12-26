@@ -16,6 +16,8 @@ use chrono::{DateTime, Utc};
 use opentelemetry::KeyValue;
 use sqlx::PgPool;
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tracing_subscriber::layer::Context;
 use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::Layer;
@@ -739,15 +741,48 @@ pub fn filter_labels(labels: &serde_json::Value) -> serde_json::Value {
 // Background ingestion workers
 // ============================================================================
 
-/// Handles returned by [`spawn_ingestion_workers`].
+/// The running workers of [`spawn_ingestion_workers`].
 pub struct IngestionHandles {
-    pub log_handle: tokio::task::JoinHandle<()>,
-    pub span_handle: tokio::task::JoinHandle<()>,
-    pub metric_handle: tokio::task::JoinHandle<()>,
+    stop: CancellationToken,
+    workers: [JoinHandle<()>; 3],
+}
+
+impl IngestionHandles {
+    /// Take nothing new, write what is waiting and end.
+    ///
+    /// The workers have to be told: the senders sit in the global tracing
+    /// subscriber and the global `OTel` providers, which live as long as the
+    /// process, so the channels never close by themselves.
+    pub async fn drain(self) {
+        self.stop.cancel();
+        for worker in self.workers {
+            if let Err(e) = worker.await {
+                tracing::warn!(error = %e, "Telemetry ingestion worker failed");
+            }
+        }
+    }
 }
 
 /// Max items to accumulate before flushing a batch INSERT.
 const BATCH_CAPACITY: usize = 64;
+
+/// Wait for the next items and move up to [`BATCH_CAPACITY`] of them to `batch`.
+///
+/// `false` when nothing will come any more: the channel is closed, by `stop`
+/// or because all senders are gone, and everything in it was handed out.
+async fn fill_batch<T>(
+    rx: &mut mpsc::Receiver<T>,
+    stop: &CancellationToken,
+    batch: &mut Vec<T>,
+) -> bool {
+    batch.clear();
+    tokio::select! {
+        biased;
+        () = stop.cancelled(), if !rx.is_closed() => rx.close(),
+        n = rx.recv_many(batch, BATCH_CAPACITY) => return n > 0,
+    }
+    rx.recv_many(batch, BATCH_CAPACITY).await > 0
+}
 
 /// Spawn the background workers that drain ingestion channels and write to DB.
 ///
@@ -755,32 +790,22 @@ const BATCH_CAPACITY: usize = 64;
 /// single multi-row INSERT, reducing per-row overhead from network round-trips
 /// and transaction commits.
 ///
-/// Call this in `main()` after the database pool is created.
+/// Call this in `main()` after the database pool is created, and
+/// [`IngestionHandles::drain`] before the pool is closed.
 pub fn spawn_ingestion_workers(
     pool: PgPool,
     mut log_rx: mpsc::Receiver<CapturedLogEvent>,
     mut span_rx: mpsc::Receiver<CapturedSpan>,
     mut metric_rx: mpsc::Receiver<CapturedMetricSample>,
 ) -> IngestionHandles {
+    let stop = CancellationToken::new();
+
     let log_pool = pool.clone();
-    let log_handle = tokio::spawn(keep_running("log_ingestion", async move || {
+    let log_stop = stop.clone();
+    let log_worker = tokio::spawn(keep_running("log_ingestion", async move || {
         let empty_attrs = serde_json::Value::Object(serde_json::Map::new());
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
-        loop {
-            batch.clear();
-            // Wait for at least one message (blocks until available or closed)
-            let Some(first) = log_rx.recv().await else {
-                break;
-            };
-            batch.push(first);
-            // Drain any immediately available messages up to batch capacity
-            while batch.len() < BATCH_CAPACITY {
-                match log_rx.try_recv() {
-                    Ok(msg) => batch.push(msg),
-                    Err(_) => break,
-                }
-            }
-            // Flush batch
+        while fill_batch(&mut log_rx, &log_stop, &mut batch).await {
             let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
                 "INSERT INTO telemetry_log_events \
                  (ts, level, service, domain, event, message, trace_id, span_id, attrs) ",
@@ -803,20 +828,10 @@ pub fn spawn_ingestion_workers(
     }));
 
     let span_pool = pool.clone();
-    let span_handle = tokio::spawn(keep_running("span_ingestion", async move || {
+    let span_stop = stop.clone();
+    let span_worker = tokio::spawn(keep_running("span_ingestion", async move || {
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
-        loop {
-            batch.clear();
-            let Some(first) = span_rx.recv().await else {
-                break;
-            };
-            batch.push(first);
-            while batch.len() < BATCH_CAPACITY {
-                match span_rx.try_recv() {
-                    Ok(msg) => batch.push(msg),
-                    Err(_) => break,
-                }
-            }
+        while fill_batch(&mut span_rx, &span_stop, &mut batch).await {
             let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
                 "INSERT INTO telemetry_trace_index \
                  (trace_id, span_name, domain, route, status_code, duration_ms, ts, service) ",
@@ -837,20 +852,10 @@ pub fn spawn_ingestion_workers(
         }
     }));
 
-    let metric_handle = tokio::spawn(keep_running("metric_ingestion", async move || {
+    let metric_stop = stop.clone();
+    let metric_worker = tokio::spawn(keep_running("metric_ingestion", async move || {
         let mut batch = Vec::with_capacity(BATCH_CAPACITY);
-        loop {
-            batch.clear();
-            let Some(first) = metric_rx.recv().await else {
-                break;
-            };
-            batch.push(first);
-            while batch.len() < BATCH_CAPACITY {
-                match metric_rx.try_recv() {
-                    Ok(msg) => batch.push(msg),
-                    Err(_) => break,
-                }
-            }
+        while fill_batch(&mut metric_rx, &metric_stop, &mut batch).await {
             let mut qb: sqlx::QueryBuilder<sqlx::Postgres> = sqlx::QueryBuilder::new(
                 "INSERT INTO telemetry_metric_samples \
                  (ts, metric_name, scope, labels, value_count, value_sum, value_p50, value_p95, value_p99) ",
@@ -873,9 +878,8 @@ pub fn spawn_ingestion_workers(
     }));
 
     IngestionHandles {
-        log_handle,
-        span_handle,
-        metric_handle,
+        stop,
+        workers: [log_worker, span_worker, metric_worker],
     }
 }
 
@@ -899,6 +903,37 @@ fn extract_domain(target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stop_hands_out_what_is_waiting_and_ends() {
+        // The sender stays alive, as in the global subscriber.
+        let (tx, mut rx) = mpsc::channel(4096);
+        for i in 0..BATCH_CAPACITY * 2 + 1 {
+            tx.try_send(i).unwrap();
+        }
+        let stop = CancellationToken::new();
+        stop.cancel();
+        let mut batch = Vec::new();
+        let mut sizes = Vec::new();
+        while fill_batch(&mut rx, &stop, &mut batch).await {
+            sizes.push(batch.len());
+        }
+        assert_eq!(sizes, [BATCH_CAPACITY, BATCH_CAPACITY, 1]);
+        assert!(tx.try_send(0).is_err(), "nothing new is taken");
+    }
+
+    #[tokio::test]
+    async fn stop_ends_a_worker_that_waits() {
+        let (_tx, mut rx) = mpsc::channel::<()>(1);
+        let stop = CancellationToken::new();
+        let worker = tokio::spawn({
+            let stop = stop.clone();
+            async move { fill_batch(&mut rx, &stop, &mut Vec::new()).await }
+        });
+        tokio::task::yield_now().await;
+        stop.cancel();
+        assert!(!worker.await.unwrap());
+    }
 
     #[test]
     fn extract_domain_from_module_path() {
