@@ -9,6 +9,9 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 
 use crate::config::Config;
 
+/// How long [`EmailService::test_connection`] waits for the mail server.
+const CONNECTION_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Email service for sending transactional emails via SMTP.
 #[derive(Clone)]
 pub struct EmailService {
@@ -64,10 +67,11 @@ impl EmailService {
 
     /// Test the SMTP connection by sending a NOOP command.
     pub async fn test_connection(&self) -> Result<()> {
-        let ok = self
-            .mailer
-            .test_connection()
+        // The server starts only after this test: a mail host that does not
+        // answer must not hold it up for the transport's own minute.
+        let ok = tokio::time::timeout(CONNECTION_TEST_TIMEOUT, self.mailer.test_connection())
             .await
+            .context("SMTP server did not answer in time")?
             .context("SMTP connection test failed")?;
         if !ok {
             anyhow::bail!("SMTP server did not respond positively to connection test");

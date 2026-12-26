@@ -492,7 +492,7 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(300) // 5 minutes
-                .max(1),
+                .clamp(1, 604_800), // a storage signs for a week at most
             s3_access_key: env_opt("AWS_ACCESS_KEY_ID"),
             s3_secret_key: env_opt("AWS_SECRET_ACCESS_KEY"),
             allowed_mime_types: env::var("ALLOWED_MIME_TYPES").ok().map(|s| {

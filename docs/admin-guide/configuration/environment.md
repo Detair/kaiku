@@ -108,7 +108,7 @@ Rate limiting also uses Valkey; see [rate-limiting.md](rate-limiting.md).
 | `S3_ENDPOINT` | unset (empty = unset) | S3-compatible endpoint (for example MinIO) |
 | `S3_BUCKET` | `voicechat` | Bucket for uploads |
 | `S3_PUBLIC_URL` | unset (empty = unset) | Address at which browsers and apps can reach the storage. When set, links to attachments are presigned URLs at this address. When unset and `S3_ENDPOINT` is set (the bundled storage), links are short-lived signed paths of the Kaiku server, which passes the file on. Without `S3_ENDPOINT` (AWS S3) links are presigned AWS URLs |
-| `S3_PRESIGN_EXPIRY` | `300` | Lifetime of a file link in seconds (minimum 1, empty = default). A link keeps working until it expires, even if the viewer has lost access meanwhile, and a link straight to the storage also after the message was deleted; keep it short |
+| `S3_PRESIGN_EXPIRY` | `300` | Lifetime of a file link in seconds (1 second to 7 days, empty = default). A link keeps working until it expires, even if the viewer has lost access meanwhile, and a link straight to the storage also after the message was deleted; keep it short |
 | `AWS_ACCESS_KEY_ID` | unset (empty = unset) | S3 access key |
 | `AWS_SECRET_ACCESS_KEY` | unset (empty = unset) | S3 secret key |
 | `ALLOWED_MIME_TYPES` | unset (server default) | Comma-separated list of accepted upload MIME types |
