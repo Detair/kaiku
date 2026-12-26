@@ -159,6 +159,45 @@ async fn leave_finishing_after_a_rejoin_tells_nobody(pool: PgPool) {
     assert!(room.get_peer(r.user).await.is_some(), "the user is gone");
 }
 
+/// The session's end is recorded together with the seat: a leave that is cut
+/// off right afterwards (its socket ends, the server stops) loses nothing.
+#[sqlx::test]
+async fn a_leave_records_the_session_before_anything_else(pool: PgPool) {
+    let mut r = room(pool.clone()).await;
+    let mut ws = joined(&r.server, &r.token, r.voice).await;
+    next_ws_event(&mut r.viewer, "voice_user_joined", WAIT).await;
+
+    let pause = pause_voice_step(r.user, "leave");
+    send(
+        &mut ws,
+        serde_json::json!({ "type": "voice_leave", "channel_id": r.voice }),
+    )
+    .await;
+    Room::reached(&pause).await;
+
+    // The leave stands still; its record does not wait for it.
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let recorded: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM connection_sessions WHERE channel_id = $1 AND user_id = $2",
+        )
+        .bind(r.voice)
+        .bind(r.user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if recorded == 1 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session not recorded ({recorded})"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    pause.release.notify_one();
+}
+
 /// Webcam start: the old seat's start, checked before the take-over, adds
 /// nothing and does not remove the new seat's webcam.
 #[sqlx::test]

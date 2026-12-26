@@ -362,7 +362,7 @@ async fn handle_join(
         }
     };
     if let Some(replaced) = replaced {
-        retire_replaced_peer(pool, &room, guild_id, tx, replaced, screen_share_limiter).await;
+        retire_replaced_peer(pool, &room, tx, replaced, screen_share_limiter).await;
     }
 
     // An access change that bumped its epoch before this point may have
@@ -461,7 +461,6 @@ const REPLACED_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_m
 async fn retire_replaced_peer(
     pool: &PgPool,
     room: &Room,
-    guild_id: Option<Uuid>,
     new_tx: &mpsc::Sender<OutboundMsg>,
     replaced: ReplacedMedia,
     screen_share_limiter: Option<&ScreenShareLimiter>,
@@ -473,6 +472,10 @@ async fn retire_replaced_peer(
     } = replaced;
     let channel_id = room.channel_id;
     let user_id = old.user_id;
+
+    // First: a join cut off below (its socket ends, the server stops) has
+    // recorded the end of the old session.
+    super::leave::end_session_records(pool, &old);
 
     // The stops and the notice to the replaced socket go out together; the
     // old seat's media is detached before the new seat's join answers (its
@@ -506,7 +509,6 @@ async fn retire_replaced_peer(
     );
     room.detach_media(&old).await;
 
-    super::leave::end_session_records(pool, &old, guild_id);
     // Each connection on its own task with its own time limit.
     old.close_in_background(REPLACED_PEER_CLOSE_TIMEOUT);
 }

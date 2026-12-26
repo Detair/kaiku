@@ -60,6 +60,12 @@ pub async fn leave_voice_internal(
         None => (None, None),
     };
 
+    // In the same step as the seat: a leave cut off below (the socket's task
+    // ends, the server stops) has recorded the session.
+    if let Some(peer) = &session_peer {
+        end_session_records(pool, peer);
+    }
+
     crate::ws::test_hooks::voice_step(user_id, "leave").await;
 
     // Remove all screen shares for this user
@@ -113,16 +119,18 @@ pub async fn leave_voice_internal(
     }
 
     // Remove peer from room
-    let removed_peer = match session_peer {
-        Some(peer) => Some(peer),
-        None => room.remove_peer(user_id).await,
+    let removed_peer = if session_peer.is_some() {
+        session_peer
+    } else {
+        let peer = room.remove_peer(user_id).await;
+        if let Some(peer) = &peer {
+            end_session_records(pool, peer);
+        }
+        peer
     };
     let removed = removed_peer.is_some();
     let removed_connected_at = removed_peer.as_ref().map(|p| p.connected_at);
     if let Some(peer) = removed_peer {
-        let guild_id = get_guild_id(pool, channel_id).await;
-        end_session_records(pool, &peer, guild_id);
-
         // Its tracks leave every other participant's connection.
         room.detach_media(&peer).await;
 
@@ -175,7 +183,7 @@ pub async fn leave_voice_internal(
 
 /// Record the end of `peer`'s voice session: the duration metric now, the
 /// session row in the background (with retries).
-pub(super) fn end_session_records(pool: &PgPool, peer: &Peer, guild_id: Option<Uuid>) {
+pub(super) fn end_session_records(pool: &PgPool, peer: &Peer) {
     let duration_s = (chrono::Utc::now() - peer.connected_at)
         .num_milliseconds()
         .max(0) as f64
@@ -190,6 +198,7 @@ pub(super) fn end_session_records(pool: &PgPool, peer: &Peer, guild_id: Option<U
     crate::shutdown::spawn_follow_up(async move {
         // Retry with exponential backoff (3 attempts: 100ms, 200ms, 400ms)
         const MAX_RETRIES: u32 = 3;
+        let guild_id = get_guild_id(&pool, channel_id).await;
         let mut delay = std::time::Duration::from_millis(100);
 
         for attempt in 1..=MAX_RETRIES {
