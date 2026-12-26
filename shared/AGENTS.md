@@ -2,10 +2,10 @@
 # Shared
 
 ## Purpose
-Shared Rust libraries used by both server and client. Contains common types, protocols, and cryptographic primitives.
+Shared Rust libraries used by the server and the desktop client: a few common types and the E2EE primitives.
 
 ## Subdirectories
-- `vc-common/` - Common types and protocols - see vc-common/AGENTS.md
+- `vc-common/` - Common types - see vc-common/AGENTS.md
 - `vc-crypto/` - Cryptographic primitives - see vc-crypto/AGENTS.md
 
 ## For AI Agents
@@ -13,8 +13,11 @@ Shared Rust libraries used by both server and client. Contains common types, pro
 ### Crate Purposes
 | Crate | Usage | Description |
 |-------|-------|-------------|
-| `vc-common` | Server + Client | Message types, user/guild/channel models, WebSocket protocol |
-| `vc-crypto` | Server + Client | E2EE key management, AEAD wrappers, key derivation |
+| `vc-common` | Server + desktop | Only `protocol::PcType` is used outside the crate |
+| `vc-crypto` | Server + desktop | Olm/Megolm sessions, key types, recovery key and encrypted backup (server: key types only) |
+
+### The WebSocket protocol is not here
+`vc_common::protocol` still defines `ClientEvent` and `ServerEvent`, and `vc_common::types` defines domain types, but neither server nor client uses them. Do not add events or wire types there; see "WebSocket protocol" in the root `AGENTS.md`.
 
 ### Adding to Shared
 When adding code here, consider:
@@ -37,8 +40,4 @@ cargo test -p vc-common -p vc-crypto
 cargo check -p vc-common -p vc-crypto
 ```
 
-## Dependencies
-- serde (serialization)
-- uuid (UUIDv7 identifiers)
-- thiserror (error types)
-- chrono (timestamps)
+Dependencies are listed in each crate's `Cargo.toml`.

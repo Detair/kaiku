@@ -1,6 +1,9 @@
 # Encryption Architecture
 
-Kaiku employs a multi-layered encryption strategy to ensure data privacy and security.
+> **Status in v1.0:** Layers 1 and 2 are active. Layer 3 (end-to-end encryption)
+> is implemented for direct messages but turned off (`client/src/lib/featureFlags.ts`,
+> `VITE_FEATURE_E2EE`), so messages are stored in plain text and whoever runs the
+> server can read them.
 
 ## Layer 1: Transport Security (TLS)
 
@@ -14,19 +17,19 @@ All connections between clients and the server are secured using **TLS 1.3**.
 
 ## Layer 2: Voice Encryption (DTLS-SRTP)
 
-Voice data is transmitted peer-to-peer (or via SFU) using standard WebRTC encryption protocols.
+Voice, video and screen share go through the server (SFU), in calls as well as in voice channels, with the standard WebRTC encryption.
 
 - **Protocol:** DTLS-SRTP (Datagram Transport Layer Security - Secure Real-time Transport Protocol).
 - **Key Exchange:** DTLS handshake establishes keys for SRTP packets.
 - **SFU Role:**
-    - **Current (MVP):** The SFU (Selective Forwarding Unit) decrypts SRTP packets to route them, then re-encrypts for the receiver. The SFU is a trusted entity.
+    - **Current:** The SFU (Selective Forwarding Unit) decrypts SRTP packets to route them, then re-encrypts for the receiver. The SFU is a trusted entity.
     - **Future (Paranoid Mode):** MLS (Messaging Layer Security) for End-to-End Encryption (E2EE) of voice frames, where the SFU only sees ciphertext.
 
-## Layer 3: Text Message E2EE (End-to-End Encryption)
+## Layer 3: Text Message E2EE (End-to-End Encryption), turned off in v1.0
 
-Text messages use the **Olm** and **Megolm** cryptographic ratchets via the `vodozemac` library (Apache 2.0), ensuring that the server cannot read message content.
+When it is turned on, direct messages use the **Olm** and **Megolm** cryptographic ratchets via the `vodozemac` library (Apache 2.0), ensuring that the server cannot read message content.
 
-> **Implementation Status:** ✅ DM messages (1:1 Olm and Group Megolm) are fully E2EE enabled. Guild channel encryption is planned.
+> **Implementation status:** 1:1 (Olm) and group direct messages (Megolm) are implemented in the desktop app, not in the browser or the Android app. Guild channels are only planned.
 
 ### 1:1 Direct Messages (Olm)
 - **Algorithm:** Double Ratchet Algorithm (Olm).
@@ -60,7 +63,7 @@ Text messages use the **Olm** and **Megolm** cryptographic ratchets via the `vod
 - **Identity Keys:** Long-term Curve25519 keys identifying a user/device.
 - **One-Time Keys:** Uploaded to server for initial session establishment (X3DH).
 - **Storage:**
-    - **Tauri Client:** Encrypted SQLite database (`LocalKeyStore`) with AES-256-GCM encryption via SQLCipher.
+    - **Tauri Client:** SQLite database (`LocalKeyStore`) whose account and session values are encrypted with AES-256-GCM.
     - **Key Derivation:** Recovery key → Argon2id → encryption key for SQLite storage.
     - **Recovery Key:** 128-bit random value displayed as Base58-encoded chunks for user backup.
 - **Session Persistence:** Olm and Megolm sessions serialized (pickled) and stored encrypted, survive app restarts.
@@ -68,9 +71,9 @@ Text messages use the **Olm** and **Megolm** cryptographic ratchets via the `vod
 ## Layer 4: Data at Rest
 
 - **Database:** Standard disk encryption (e.g., LUKS) recommended for deployment.
-- **Server:** Stores only E2EE ciphertexts for messages.
-- **File Uploads:** Encrypted with AES-256-GCM before upload to S3.
-- **Backups:** Encrypted with a server-side master key.
+- **Messages and files:** Stored as they are, without encryption of their own.
+- **Secrets:** Authenticator, identity provider and webhook secrets are encrypted with AES-256-GCM (`MFA_ENCRYPTION_KEY`).
+- **Backups:** Not encrypted by `infra/scripts/backup.sh`; protect the place you keep them.
 
 ## References
 

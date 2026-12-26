@@ -2,15 +2,44 @@
 //!
 //! Self-hosted voice and text chat platform backend.
 
+use std::future::IntoFuture;
 use std::net::SocketAddr;
+use std::pin::pin;
 
 use anyhow::Result;
+use tokio::time::{timeout, timeout_at, Instant};
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 use vc_server::util::keep_running;
-use vc_server::{api, chat, config, db, email, voice};
+use vc_server::{api, chat, config, db, email, shutdown, voice};
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let result = runtime.block_on(async {
+        let stop = shutdown::listen()?;
+        let serving = CancellationToken::new();
+        tokio::select! {
+            result = run(stop.clone(), serving.clone()) => result,
+            // Until it serves there is nothing to clean up: a slow start (a
+            // migration, an unreachable mail server) just ends.
+            () = async {
+                stop.cancelled().await;
+                if serving.is_cancelled() {
+                    std::future::pending::<()>().await;
+                }
+            } => Ok(()),
+        }
+    });
+    // Dropping the runtime would wait for blocking calls without a limit.
+    runtime.shutdown_timeout(shutdown::RUNTIME);
+    result
+}
+
+/// The server from start to clean-up. `stop` asks it to end; it cancels `serving`
+/// when it is up.
+async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> {
     // Initialize rustls crypto provider (required for WebRTC)
     // This must happen before any TLS/WebRTC operations
     let _ =
@@ -25,7 +54,7 @@ async fn main() -> Result<()> {
     vc_server::admin::observability::init_start_time();
 
     // Initialize observability (tracing-subscriber + OTel providers).
-    // The guard MUST remain bound until the end of main — dropping it early
+    // The guard MUST remain bound until the shutdown — dropping it early
     // shuts down the providers before the server finishes handling requests.
     let (otel_guard, meter_provider, ingestion_channels) =
         vc_server::observability::init(&config.observability);
@@ -314,9 +343,10 @@ async fn main() -> Result<()> {
 
     // Start the scheduled-event reminder/status task (every 60 seconds) — only
     // while the scheduled-events feature is on.
-    if config.optional_features.events {
-        vc_server::guild::events::scheduler::spawn(db_pool.clone(), redis.clone());
-    }
+    let event_scheduler_handle = config
+        .optional_features
+        .events
+        .then(|| vc_server::guild::events::scheduler::spawn(db_pool.clone(), redis.clone()));
 
     info!("Voice SFU server initialized");
 
@@ -414,12 +444,14 @@ async fn main() -> Result<()> {
         .filter(|k| k.len() == 32)
         .map(std::sync::Arc::new);
     let webhook_db = db_pool.clone();
+    let webhook_stop = stop.clone();
     let webhook_worker_handle = tokio::spawn(keep_running("webhook_delivery", async move || {
         vc_server::webhooks::delivery::spawn_delivery_worker(
             webhook_db.clone(),
             redis_webhook.clone(),
             webhook_http_client.clone(),
             webhook_encryption_key.clone(),
+            webhook_stop.clone(),
         )
         .await;
     }));
@@ -460,75 +492,96 @@ async fn main() -> Result<()> {
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
+    serving.cancel();
     info!(address = %config.bind_address, "Server listening");
 
-    // Graceful shutdown handler with proper cleanup
-    let shutdown_signal = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("Failed to install CTRL+C signal handler");
-        info!("Received shutdown signal, initiating graceful shutdown...");
-    };
-
-    axum::serve(
+    // After the signal no new connections; running requests may finish.
+    let mut serve = pin!(axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal)
-    .await?;
+    .with_graceful_shutdown(stop.clone().cancelled_owned())
+    .into_future());
+    let drain_end = tokio::select! {
+        result = &mut serve => {
+            result?;
+            Instant::now() + shutdown::DRAIN
+        }
+        () = stop.cancelled() => {
+            let end = Instant::now() + shutdown::DRAIN;
+            if let Ok(result) = timeout_at(end, serve).await {
+                result?;
+            } else {
+                tracing::warn!("Requests are still running, not waiting any longer");
+            }
+            end
+        }
+    };
 
     // =========================================================================
-    // Graceful shutdown: clean up background tasks
+    // Clean-up, in this order: the tasks that produce telemetry, the providers
+    // (they flush into the ingestion channels), the workers that write the
+    // channels to the database, the database.
     // =========================================================================
 
-    info!("HTTP server stopped, cleaning up background tasks...");
+    let mut tasks = vec![
+        voice_cleanup_handle,
+        stale_peer_reaper_handle,
+        db_cleanup_handle,
+        auth_timers_handle,
+        session_end_listener_handle,
+        rtp_flush_handle,
+        retention_handle,
+        voice_health_handle,
+        cpu_sampler_handle,
+        custom_status_sweep_handle,
+        presence_sweep_handle,
+    ];
+    tasks.extend(event_scheduler_handle);
+    for task in &tasks {
+        task.abort();
+    }
+    // Follow-up work gets what is left of the drain time. The webhook worker
+    // ends by itself and may start one more delivery before.
+    let follow_ups = async {
+        let _ = webhook_worker_handle.await;
+        shutdown::follow_ups_done().await;
+    };
+    if timeout_at(
+        drain_end.max(Instant::now() + shutdown::CLEANUP_STEP),
+        futures::future::join(futures::future::join_all(tasks), follow_ups),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("Some background work did not end in time");
+    }
 
-    // 1. Abort non-draining background tasks
-    voice_cleanup_handle.abort();
-    stale_peer_reaper_handle.abort();
-    db_cleanup_handle.abort();
-    webhook_worker_handle.abort();
-    auth_timers_handle.abort();
-    session_end_listener_handle.abort();
-    rtp_flush_handle.abort();
-    retention_handle.abort();
-    voice_health_handle.abort();
-    cpu_sampler_handle.abort();
-    custom_status_sweep_handle.abort();
-    presence_sweep_handle.abort();
-    let _ = voice_cleanup_handle.await;
-    let _ = stale_peer_reaper_handle.await;
-    let _ = db_cleanup_handle.await;
-    let _ = webhook_worker_handle.await;
-    let _ = rtp_flush_handle.await;
-    let _ = retention_handle.await;
-    let _ = voice_health_handle.await;
-    let _ = cpu_sampler_handle.await;
-    let _ = custom_status_sweep_handle.await;
-    let _ = presence_sweep_handle.await;
-    info!("Background cleanup tasks stopped");
+    // Both block while they send the last batch to the collector. On threads of
+    // their own: the metrics for the database do not wait for traces and logs.
+    let flush_traces_and_logs = tokio::task::spawn_blocking(move || drop(otel_guard));
+    let flush_metrics = tokio::task::spawn_blocking(move || {
+        if let Some(Err(e)) = meter_provider.map(|p| p.shutdown()) {
+            tracing::warn!(error = %e, "OTel meter provider shutdown error");
+        }
+    });
+    if timeout(
+        shutdown::CLEANUP_STEP,
+        futures::future::join(flush_traces_and_logs, flush_metrics),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("The telemetry collector does not answer, not waiting any longer");
+    }
 
-    // 2. Flush and shut down OTel providers. Dropping these closes the channel senders
-    //    (NativeLogLayer, NativeSpanProcessor, NativeMetricExporter), which lets the ingestion
-    //    workers drain remaining items and terminate naturally.
-    drop(otel_guard);
-    drop(meter_provider);
-    info!("OTel providers shut down, draining ingestion channels...");
-
-    // 3. Wait for ingestion workers to drain (no abort — they exit when their channel senders are
-    //    dropped above).
-    let _ = ingestion_handles.log_handle.await;
-    let _ = ingestion_handles.span_handle.await;
-    let _ = ingestion_handles.metric_handle.await;
-    info!("Ingestion workers drained");
-
-    // 4. Close database pool gracefully
-    db_pool.close().await;
-    info!("Database pool closed");
-
-    // 5. Close Redis connection
-    drop(redis);
-    info!("Redis connection closed");
+    let write_rest = async {
+        ingestion_handles.drain().await;
+        db_pool.close().await;
+    };
+    if timeout(shutdown::CLEANUP_STEP, write_rest).await.is_err() {
+        tracing::warn!("The database did not take the last telemetry in time");
+    }
 
     info!("Server shutdown complete");
 

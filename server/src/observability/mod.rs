@@ -13,7 +13,7 @@
 //! # };
 //! // In main(), before any logging:
 //! let (_otel_guard, _meter_provider, _ingestion) = observability::init(&config);
-//! // `_otel_guard` must stay alive until the end of `main`.
+//! // `_otel_guard` must stay alive until the shutdown.
 //! ```
 
 pub mod ingestion;
@@ -48,9 +48,10 @@ pub struct IngestionChannels {
 /// from metric initialisation is captured).
 ///
 /// # Returns
-/// * `OtelGuard` — drop-on-exit guard; keep it alive for the lifetime of `main` so providers flush
-///   and shut down gracefully.
-/// * `Option<SdkMeterProvider>` — always `Some` (native exporter always active).
+/// * `OtelGuard` — drop-on-exit guard; keep it alive until the shutdown so providers flush and shut
+///   down gracefully.
+/// * `Option<SdkMeterProvider>` — always `Some` (native exporter always active). Call `shutdown()`
+///   on it: dropping it does nothing, the global provider is a clone.
 /// * `IngestionChannels` — receivers for the native telemetry pipeline. Pass to
 ///   [`ingestion::spawn_ingestion_workers`] after pool creation.
 pub fn init(

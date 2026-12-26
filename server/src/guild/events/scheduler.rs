@@ -18,7 +18,7 @@ const REMINDER_WINDOW_MINUTES: i64 = 15;
 const DEFAULT_DURATION_HOURS: i64 = 2;
 
 /// Spawn the periodic event scheduler. Call once at startup.
-pub fn spawn(db: PgPool, redis: Client) {
+pub fn spawn(db: PgPool, redis: Client) -> tokio::task::JoinHandle<()> {
     tokio::spawn(keep_running("event_scheduler", async move || {
         let mut ticker = tokio::time::interval(Duration::from_mins(1));
         loop {
@@ -27,7 +27,7 @@ pub fn spawn(db: PgPool, redis: Client) {
                 tracing::warn!(error = %e, "guild-event scheduler tick failed");
             }
         }
-    }));
+    }))
 }
 
 /// One scheduler pass. Exposed for integration tests.

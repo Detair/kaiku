@@ -250,7 +250,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--roadmap",
-        default="docs/project/roadmap.md",
+        default="docs/developer-guide/project/roadmap.md",
         help="Path to roadmap file",
     )
     parser.add_argument("--output", required=True, help="Output markdown file path")

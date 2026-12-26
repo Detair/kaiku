@@ -10,17 +10,15 @@
 #   DATABASE_URL="postgresql://voicechat:voicechat_dev@localhost:5433/voicechat" sqlx migrate run --source server/migrations
 #
 # Environment variables for the server:
-#   export DATABASE_URL="postgresql://voicechat:voicechat_dev@localhost:5433/voicechat"
-#   export VALKEY_URL="redis://localhost:6379"  # Valkey uses Redis protocol
-#   export JWT_SECRET="dev-secret-change-in-production"
-#   export S3_ENDPOINT="http://localhost:9000"  # If using RustFS
+#   `make setup` writes all of them to .env, including the JWT key pair
 
 services:
   # ==========================================================================
   # PostgreSQL Database (Bitnami hardened image)
   # ==========================================================================
   postgres:
-    image: bitnami/postgresql:latest
+    # Same images as infra/compose/docker-compose.yml (PostgreSQL 18.7)
+    image: bitnami/postgresql@sha256:ba3a722cc92ac9117df59b3253734667e805fab90b01f4df50368f7964d44567
     container_name: canis-dev-postgres
     restart: unless-stopped
     environment:
@@ -44,7 +42,8 @@ services:
   # Valkey (Redis-compatible, BSD-3-Clause licensed)
   # ==========================================================================
   valkey:
-    image: bitnami/valkey:latest
+    # Valkey 9.2.2
+    image: bitnami/valkey@sha256:67111b663b484d6bc540890084215bc970ac0e7a9aa8f1c80cc6c26dd63df859
     container_name: canis-dev-valkey
     restart: unless-stopped
     environment:
@@ -63,7 +62,7 @@ services:
   # RustFS (S3-compatible storage, Apache-2.0) - Optional
   # ==========================================================================
   rustfs:
-    image: rustfs/rustfs:latest
+    image: rustfs/rustfs:1.1.0
     container_name: canis-dev-rustfs
     profiles: ["storage", "all"]
     restart: unless-stopped
@@ -86,7 +85,7 @@ services:
   # MailHog (Email testing) - Optional
   # ==========================================================================
   mailhog:
-    image: mailhog/mailhog:latest
+    image: mailhog/mailhog:v1.0.1
     container_name: canis-dev-mailhog
     profiles: ["mail", "all"]
     restart: unless-stopped

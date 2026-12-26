@@ -17,8 +17,21 @@
 #   RUSTFS_VOLUME=compose_rustfs_data   # docker volume holding object data
 #                                       # (verify: docker volume ls | grep rustfs)
 #   RUSTFS_RETENTION_DAYS=7
+#   BACKUP_ON_FAILURE=            # shell command to run when the backup fails,
+#                                 # e.g. 'curl -fsS -m 10 -d "Kaiku backup failed" https://ntfy.example.com/ops'
 
 set -euo pipefail
+
+# Tell somebody: a line in a log file is only seen by who looks there.
+on_exit() {
+    local rc=$?
+    if [ "$rc" -ne 0 ] && [ -n "${BACKUP_ON_FAILURE:-}" ]; then
+        sh -c "$BACKUP_ON_FAILURE" \
+            || echo "[$(date)] ERROR: BACKUP_ON_FAILURE failed as well" >&2
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 
 BACKUP_DIR="${BACKUP_DIR:-/var/lib/kaiku/backups}"
 CONTAINER="${POSTGRES_CONTAINER:-canis-postgres}"
@@ -65,22 +78,25 @@ fi
 # for the beta's traffic level a live snapshot is acceptable (worst case: a
 # file uploaded mid-backup lands in the next day's archive).
 
+FAILED=0
 if [ "$BACKUP_RUSTFS" = "true" ]; then
     if docker volume inspect "$RUSTFS_VOLUME" >/dev/null 2>&1; then
-        docker run --rm \
+        if docker run --rm \
             -v "${RUSTFS_VOLUME}:/data:ro" \
             -v "${BACKUP_DIR}:/backup" \
-            alpine tar czf "/backup/$(basename "$RUSTFS_FILE")" -C /data .
-        if [ -s "$RUSTFS_FILE" ] && gzip -t "$RUSTFS_FILE" 2>/dev/null; then
+            alpine tar czf "/backup/$(basename "$RUSTFS_FILE")" -C /data . \
+            && [ -s "$RUSTFS_FILE" ] && gzip -t "$RUSTFS_FILE" 2>/dev/null; then
             SIZE=$(du -h "$RUSTFS_FILE" | cut -f1)
             echo "[$(date)] RustFS backup complete: $RUSTFS_FILE ($SIZE)"
         else
             echo "[$(date)] ERROR: RustFS backup missing or corrupt!" >&2
             rm -f "$RUSTFS_FILE"
-            exit 1
+            FAILED=1
         fi
     else
-        echo "[$(date)] WARN: RustFS volume '$RUSTFS_VOLUME' not found, skipping object backup" >&2
+        echo "[$(date)] ERROR: RustFS volume '$RUSTFS_VOLUME' not found, uploads are not backed up." \
+            "Set RUSTFS_VOLUME, or BACKUP_RUSTFS=false if they are stored elsewhere" >&2
+        FAILED=1
     fi
 fi
 
@@ -90,3 +106,4 @@ find "$BACKUP_DIR" -name "kaiku-2*.sql.gz" -mtime +"$RETENTION_DAYS" -delete
 find "$BACKUP_DIR" -name "kaiku-rustfs-*.tar.gz" -mtime +"$RUSTFS_RETENTION_DAYS" -delete
 REMAINING=$(find "$BACKUP_DIR" -name "kaiku-*.gz" | wc -l)
 echo "[$(date)] Retained $REMAINING backup file(s)"
+exit "$FAILED"

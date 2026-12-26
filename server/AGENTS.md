@@ -13,7 +13,6 @@ Backend server for the Kaiku platform. Built with Rust and Axum, providing REST 
 ## Subdirectories
 - `src/` - Server source code - see src/AGENTS.md
 - `migrations/` - SQLx database migrations
-- `seeds/` - Test data for development
 - `tests/` - Integration tests
 
 ## For AI Agents
@@ -53,11 +52,8 @@ cargo test -p vc-server
 # Run migrations
 sqlx migrate run --source server/migrations
 
-# Create new migration
-sqlx migrate add -r <name> --source server/migrations
-
-# Revert last migration
-sqlx migrate revert --source server/migrations
+# Create new migration (forward-only: no `-r`, see migrations/AGENTS.md)
+sqlx migrate add <name> --source server/migrations
 ```
 
 ## Dependencies
@@ -66,4 +62,4 @@ sqlx migrate revert --source server/migrations
 - fred (Redis client)
 - jsonwebtoken (JWT handling)
 - vodozemac (E2EE text chat)
-- webrtc-rs (via vc-common types)
+- webrtc-rs (`webrtc` crate, SFU)

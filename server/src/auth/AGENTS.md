@@ -36,39 +36,26 @@
 
 **SECURITY CRITICAL MODULE**: Every change must be reviewed with Faramir mindset. Never skip validation, never weaken crypto parameters, never leak tokens in logs.
 
-### JWT Security
+### Tokens and sessions
 
-**Token Lifetimes** (REQUIRED):
-- Access token: 15 minutes (`JWT_EXPIRY = 900` in jwt.rs)
-- Refresh token: 7 days (stored in database `sessions` table)
-
-**Algorithm**: EdDSA (Ed25519) or RS256. NEVER use HS256 for production (symmetric secret is weaker). Current implementation uses HMAC for simplicity but should migrate to EdDSA.
-
-**Claims Structure**:
-```rust
-{
-    "sub": "user_id",        // UUID as string
-    "exp": timestamp,        // 15min from issue
-    "iat": timestamp,        // issued at
-    "username": "..."        // for convenience
-}
-```
-
-**Token Storage**:
-- Access tokens: Client-side only (memory or sessionStorage, NEVER localStorage)
-- Refresh tokens: Database `sessions` table with expiry, invalidated on logout
-
-**Validation**: Always use `jwt::validate_access_token()` which checks signature, expiry, and claims format. Middleware `require_auth` does this automatically.
+- **Signing:** EdDSA (Ed25519) only, keys `JWT_PRIVATE_KEY` / `JWT_PUBLIC_KEY` (base64-encoded PEM).
+- **Lifetimes:** access 900 s (`JWT_ACCESS_EXPIRY`); refresh 604800 s (`JWT_REFRESH_EXPIRY`), sliding on every rotation and capped by the session's absolute limit (web 30 d, desktop and Android 90 d).
+- **Claims** (`jwt::Claims`): `sub`, `exp`, `iat`, `typ` (`access` | `refresh`), `sid`; access tokens add `assurance` (display only); refresh tokens add `jti` and `gen`.
+- **An access token is not enough:** `require_auth` validates it (`jwt::validate_access_token`) and then the `sessions` row (`session_check::check_claims`, see "Session check" below).
+- **Refresh** (`refresh.rs`): rotates the row in place (`sid` stays, `gen` + 1). Presenting an older token ends the session (`SESSION_REUSED`); one retry of the previous token within 10 s (at most once per 24 h) gets the identical successor.
+- **Storage, server:** only the SHA-256 of the refresh token (`helpers::hash_token`).
+- **Storage, web:** access token in memory; refresh token in the cookie `__Secure-kaiku_refresh` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/auth`; no prefix without `COOKIE_SECURE`).
+- **Native clients** (no `Origin` header, or a Tauri origin) get the refresh token in the response body; the desktop app keeps it in the OS keyring.
 
 ### Password Security
 
-**Hashing**: Argon2id with parameters from OWASP recommendations:
+**Hashing**: Argon2id:
 ```rust
 // In password.rs
-Config::default()  // Uses OWASP-recommended defaults
+Argon2::default()  // Argon2id with the crate's default parameters
 ```
 
-**Timing Attacks**: `hash_password()` and `verify_password()` are constant-time. Never implement custom comparison.
+**Timing Attacks**: compare only through `verify_password()`; never implement custom comparison. Logins for unknown names verify against `DUMMY_PASSWORD_HASH`.
 
 **Password Requirements** (`password_policy.rs`): 8–128 characters, not in the bundled top-100k blocklist, no context words (`kaiku`, username, display name, server name) → 400 `PASSWORD_REJECTED {reason}`. A password is only a first factor (F3); its state and generation live in `factors.rs` (B.1: `active`/`throttled`/`compromised`, a new generation on every replacement, `cascade::on_generation_ended`).
 
@@ -78,7 +65,7 @@ Config::default()  // Uses OWASP-recommended defaults
 1. `POST /auth/mfa/setup` generates secret, returns QR code data URL
 2. User scans QR code in authenticator app
 3. `POST /auth/mfa/verify` with first TOTP code enables MFA
-4. `mfa_secret` stored in users table (encrypted if `encryption_key` in config)
+4. `mfa_secret` stored encrypted in the users table (`MFA_ENCRYPTION_KEY`, 32 bytes as hex; setup fails without it)
 
 **Sign-in** (v1.0): `/auth/login` never takes the code. A correct password with a second step creates a login attempt (`login_attempts/`, SM1) answered 202 `LoginStep`; the phone confirms it (`login` approval) or the PC sends the code to `/auth/login-attempts/{id}/totp`. `reauth::accept_totp_ctx()` accepts each 30 s step once per account (Valkey replay store); a replay-store failure answers 503.
 
@@ -114,20 +101,20 @@ Config::default()  // Uses OWASP-recommended defaults
 
 **Legacy flow states**: flow states stored before `client_redirect_uri` existed deserialize with `None` (browser). In-flight *desktop* flows from before the upgrade cannot complete and must be restarted (states expire after 10 min).
 
-**State Parameter**: Prevents CSRF. Generated as random UUID, stored in Redis with 10min TTL (`oidc:state:{uuid}` key).
+**State Parameter**: Prevents CSRF. The flow state is stored encrypted in Valkey with a 10 min TTL under `oidc:state:{sha256(state)}`.
 
 **Identity Resolution & Linking**: An OIDC login resolves the account via the `user_identities` table keyed by `(provider_slug, subject)` (the authoritative lookup; `users.external_id` is retained as the primary-identity marker only). A first-time login provisions a new account + identity row; a known identity logs in. Authenticated users can attach additional identities (`/auth/me/identities/authorize/{provider}` stamps `OidcFlowPurpose::Link {user_id, session_id}` into the encrypted flow state; the callback's `handle_identity_link` binds the identity instead of logging in) and unlink them (`DELETE /auth/me/identities/{id}`, refused if it's the only login method of a passwordless account → `CANNOT_UNLINK_LAST_IDENTITY`). A conflict (identity already bound elsewhere) is reported as a generic `IDENTITY_ALREADY_LINKED` code.
 
 ### Rate Limiting Strategy
 
 **Categories** (strictest to most permissive):
-- `AuthLogin`: 5 req/60s per IP + IP blocking after 10 failures
-- `AuthRegister`: 3 req/3600s per IP (prevent mass registration)
+- `AuthLogin`: 3 req/60s per IP by default + IP blocking after failures
+- `AuthRegister`: 5 req/60s per IP by default
 - `AuthOther`: 40 req/60s per IP by default (refresh, OIDC authorize/callback, desktop hand-off exchange)
 - `AuthFlow`: 60 req/60s per IP (phone setup `/auth/enrollments/*`, device-key sign-in `/auth/device-login*`); never behind `check_ip_not_blocked`, 429 `TOO_MANY_ATTEMPTS`
 - `ApprovalLogin`: 30 req/60s per user (`/api/approvals/*`), 429 `TOO_MANY_ATTEMPTS`
 
-**IP Blocking**: `check_ip_not_blocked` middleware reads `ratelimit:block:{ip}` key from Redis. If exists, return 403. Login failures increment `ratelimit:login_failures:{ip}`, block at 10 failures for 1 hour. Only the password route is behind it; QR, passkey, device-login, enrolment and attempt routes never are.
+**IP Blocking**: `check_ip_not_blocked` middleware reads the `canis:rl:blocked:{ip}` key from Valkey and answers 429 if it exists. Login failures increment `canis:rl:failed_auth:{ip}`; by default 10 failures within 300 s block for 900 s. Only the password route is behind it; QR, passkey, device-login, enrolment and attempt routes never are.
 
 **Per account (B.5)**: `ratelimit/account.rs` counts consecutive wrong passwords per account name (unknown names alike) and wrong sign-in codes per account; from the 5th a delay (30 s doubling to 1 h, 429 `TOO_MANY_ATTEMPTS` + `Retry-After`), a `guessing` notice every 20, `throttled` at 100 (100 wrong codes also compromise the attempt's password generation). Strong sign-ins never consult it.
 
@@ -136,14 +123,14 @@ Config::default()  // Uses OWASP-recommended defaults
 **DO NOT**:
 - Log tokens or secrets (use `[REDACTED]` in debug output)
 - Return detailed error messages (e.g., "invalid password" vs "invalid credentials")
-- Skip HTTPS in production (JWT transmitted in Authorization header)
+- Skip HTTPS in production (JWT transmitted in Authorization header, refresh cookie is `Secure`)
 - Use `unwrap()` on crypto operations (always handle errors gracefully)
-- Implement custom crypto (use vetted crates: `jsonwebtoken`, `argon2`, `totp-lite`)
+- Implement custom crypto (use vetted crates: `jsonwebtoken`, `argon2`, `totp-rs`)
 
 **DO**:
 - Validate all input (username length, email format, password strength)
 - Use prepared statements (sqlx already does this)
-- Rotate JWT secret on compromise (invalidates all sessions)
+- Replace the JWT key pair on compromise (invalidates all tokens)
 - Audit token expiry changes (longer = more risk)
 - Test auth flows with expired/malformed tokens
 
@@ -195,10 +182,10 @@ A ban (single or bulk), a single-session revoke, "revoke all other sessions", a 
 ### Error Handling
 
 **AuthError** variants map to HTTP status codes in handlers:
-- `Unauthorized` → 401 (invalid credentials, token expired)
+- `InvalidCredentials`, `InvalidToken`, `TokenExpired` → 401
 - `Forbidden` → 403 (valid token, insufficient permissions)
-- `MfaRequired` → 428 Precondition Required
-- `Database`, `Other` → 500 Internal Server Error
+- `MfaRequired` → 403 `MFA_REQUIRED`
+- `Database`, `Internal` → 500 Internal Server Error
 
 **Never leak internal errors to client**. Log details server-side, return generic message.
 

@@ -14,6 +14,13 @@ environment variables only.
   `latest` only moves for final (non-pre-release) versions. Builds of `main` are tagged
   `main` and `sha-<short>` and never `latest`.
 - Platform: `linux/amd64`. Runs as UID 1001. HTTP on `8080`.
+- **Docker Compose.** The shipped `infra/compose/docker-compose.yml` passes only the
+  variables listed under the `server` service's `environment:` to the container
+  (`KAIKU_VERSION` in `.env` chooses the image tag). Any other variable on this page,
+  for example `SMTP_*`, `JWT_ACCESS_EXPIRY`, `MAX_UPLOAD_SIZE`, `KAIKU_OPTIONAL_FEATURES`
+  or the individual `RATE_LIMIT_*` limits, has no effect from `.env` until you add a line such as
+  `- MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-}` to that list. Compose also takes the
+  database name (`voicechat`) from its own file, and derives `PUBLIC_URL` from `DOMAIN`.
 
 "Required" means the server refuses to start without the variable. Boolean variables accept
 `true` or `1` (case-insensitive); anything else is false. An empty value counts as unset for
@@ -69,7 +76,7 @@ Rate limiting also uses Valkey; see [rate-limiting.md](rate-limiting.md).
 | `JWT_ACCESS_EXPIRY` | `900` | Access token lifetime in seconds |
 | `JWT_REFRESH_EXPIRY` | `604800` | Refresh token lifetime in seconds (7 days) |
 | `MFA_ENCRYPTION_KEY` | unset (empty = unset) | 32-byte hex key that encrypts MFA secrets at rest |
-| `REQUIRE_E2EE_SETUP` | `false` | Require users to set up end-to-end encryption |
+| `REQUIRE_E2EE_SETUP` | `false` | Require users to set up end-to-end encryption. No effect in v1.0: the feature is turned off in the clients |
 | `BLOCK_CHECK_FAIL_OPEN` | `false` | Allow DMs/calls when the Valkey block check fails (default fail-closed) |
 | `COOKIE_SECURE` | `true` in release builds | `Secure` flag on the refresh cookie; with it the cookie is named `__Secure-kaiku_refresh` (without it, for local development only, `kaiku_refresh`) |
 | `COOKIE_DOMAIN` | unset | Domain of the refresh cookie |

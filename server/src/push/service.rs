@@ -163,7 +163,7 @@ pub(crate) async fn deliver_call(
 }
 
 fn spawn_deliver(state: AppState, user_id: Uuid, signal: WakeSignal) {
-    tokio::spawn(async move { deliver_logged(&state, user_id, &signal).await });
+    crate::shutdown::spawn_follow_up(async move { deliver_logged(&state, user_id, &signal).await });
 }
 
 async fn deliver_logged(state: &AppState, user_id: Uuid, signal: &WakeSignal) {

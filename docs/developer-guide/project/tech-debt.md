@@ -21,7 +21,7 @@ This document catalogs all known tech debt across the Kaiku codebase, sourced fr
 
 ### TD-02: Search — channel-level permission filtering missing ✅ RESOLVED
 
-**File:** `docs/project/roadmap.md:519`
+**File:** `docs/developer-guide/project/roadmap.md`
 **Resolved:** 2026-02-19 — Investigation revealed channel-level VIEW_CHANNEL permission filtering was already implemented in guild search, DM search, and global search. Added 10 integration tests (TD-08) to verify the permission enforcement.
 
 ---
@@ -59,7 +59,7 @@ This document catalogs all known tech debt across the Kaiku codebase, sourced fr
 
 ### TD-07: Test infrastructure improvements (Issues #137-#140)
 
-**Source:** `docs/project/roadmap.md:308-309`
+**Source:** `docs/developer-guide/project/roadmap.md`
 
 - Issue #137: Test cleanup guards (prevent leaked state between tests)
 - Issue #138: Shared DB pool (reduce test setup overhead)
@@ -70,7 +70,7 @@ This document catalogs all known tech debt across the Kaiku codebase, sourced fr
 
 ### TD-08: Search edge case and security tests missing ✅ RESOLVED
 
-**Source:** `docs/project/roadmap.md:521-529`
+**Source:** `docs/developer-guide/project/roadmap.md`
 **Resolved:** 2026-02-19 — Added 10 integration tests in `search_http_test.rs`: special characters, SQL injection prevention, XSS content handling, query length validation (>1000 chars), pagination verification, and 4 channel permission filtering scenarios. Also added query length validation (max 1000 chars) to guild, DM, and global search endpoints.
 
 ---
@@ -151,7 +151,7 @@ Three `#[ignore]` tests waiting on:
 
 ### TD-15: Tauri native webcam capture not implemented ✅ RESOLVED
 
-**Source:** `docs/project/roadmap.md:418`
+**Source:** `docs/developer-guide/project/roadmap.md`
 
 **Resolved:** before 2026-06-11 (entry was stale) — `client/src-tauri/src/commands/webcam.rs` implements `start_webcam`/`stop_webcam` with a native nokhwa capture pipeline (`WebcamPipeline`); both commands are registered in `lib.rs`.
 
@@ -269,7 +269,7 @@ Password reset emails are plain text. HTML alternative with `lettre::message::Mu
 
 ### TD-25: Windows Tauri build broken ✅ RESOLVED
 
-**Source:** `docs/project/roadmap.md:397`
+**Source:** `docs/developer-guide/project/roadmap.md`
 
 **Resolved:** before 2026-06-10 (entry was stale) — Windows builds use `vcpkg install libvpx:x64-windows-static-md` (not choco) and pass in CI; PR #571 additionally fixed a CMake 4.x runner-image regression (`CMAKE_POLICY_VERSION_MINIMUM=3.5` now set on Windows). All Windows CI jobs (Build, Tauri) green as of PRs #571–#578.
 
@@ -297,7 +297,7 @@ Password reset emails are plain text. HTML alternative with `lettre::message::Mu
 
 ### TD-28: Guild-level thread toggle missing
 
-**Source:** `docs/project/roadmap.md:562`
+**Source:** `docs/developer-guide/project/roadmap.md`
 
 Threads feature is complete but there's no guild-level setting to enable/disable it.
 
@@ -305,7 +305,7 @@ Threads feature is complete but there's no guild-level setting to enable/disable
 
 ### TD-29: Simulcast not implemented (rescoped — server side is done)
 
-**Source:** `docs/project/roadmap.md:419`
+**Source:** `docs/developer-guide/project/roadmap.md`
 
 **Rescoped 2026-06-11 after code verification:** server-side layer negotiation is implemented — `server/src/voice/track_types.rs` defines `Layer`/`LayerPreference` with bitrate tiers (High 4 Mbps / Medium 800 kbps / Low 200 kbps) and `ws_handler.rs::handle_set_layer_preference` applies receiver preferences via the track router. What remains is the **publishing** side: webrtc-rs only annotates simulcast RIDs in SDP without producing actual multi-layer streams (see comment in `client/src-tauri/src/webrtc/mod.rs`), so desktop clients can't send multiple quality tiers. Blocked upstream on webrtc-rs; browser clients could implement true simulcast independently.
 
@@ -313,7 +313,7 @@ Threads feature is complete but there's no guild-level setting to enable/disable
 
 ### TD-30: Search query analytics logging ✅ RESOLVED
 
-**Source:** `docs/project/roadmap.md:528`
+**Source:** `docs/developer-guide/project/roadmap.md`
 **Resolved:** 2026-02-19 — Added structured `tracing::info!` logging with `search_query` event name to guild search, DM search, and global search handlers. Logs include user_id, query_length, result_count, and duration_ms fields for performance monitoring and UX analytics.
 
 ---

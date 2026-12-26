@@ -58,7 +58,10 @@ test.describe('Chat', () => {
 E2E tests require:
 1. Running backend server
 2. Running frontend dev server
-3. Test database with seed data
+3. Test users, which `global.setup.ts` creates
+
+The suite cannot sign in at the moment: see "Known gaps" in
+`docs/developer-guide/testing/desktop-manual-checklist.md`.
 
 ```bash
 # Start all services
@@ -83,7 +86,7 @@ cd client && bun run test:e2e
 ### Test Data
 
 Tests should:
-- Use seed data from `server/seeds/`
+- Use the users and the server `global.setup.ts` creates
 - Clean up created data (or use test isolation)
 - Not depend on specific database state
 

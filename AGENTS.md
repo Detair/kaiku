@@ -1,25 +1,26 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-02-27 · **Commit:** a5cfe9f · **Branch:** main
+Map of the repository and facts that are not obvious from one file. Rules that apply everywhere (licenses, security, git workflow, changelog, commands) are in `CLAUDE.md`.
 
 ## OVERVIEW
 
-Self-hosted voice/text-chat platform for gaming communities. Rust monorepo: Axum server, Tauri 2.0 desktop client, Solid.js frontend. PostgreSQL + Valkey. MIT OR Apache-2.0.
+Self-hosted voice/text-chat platform for gaming communities: Axum server, Tauri 2 desktop client with a Solid.js frontend (also served as web client), Android client. PostgreSQL 18 + Valkey, optional S3-compatible storage. MIT OR Apache-2.0.
 
 ## STRUCTURE
 
 ```
 ./
 ├── server/             # Rust backend (axum, sqlx, webrtc-rs) → see server/AGENTS.md
-├── client/             # Desktop app → see client/AGENTS.md
+├── client/             # Web and desktop client → see client/AGENTS.md
 │   ├── src/            # Solid.js frontend (UnoCSS, Solid Router)
-│   └── src-tauri/      # Rust backend (audio, crypto, WebRTC)
+│   └── src-tauri/      # Rust backend (audio, crypto, WebRTC); vp8-decoder/ is its own crate
+├── mobile/android/     # Android client → see mobile/android/AGENTS.md
 ├── shared/             # Shared Rust crates → see shared/AGENTS.md
-│   ├── vc-common/      # Types, WebSocket protocol (ClientEvent/ServerEvent)
-│   └── vc-crypto/      # E2EE (vodozemac Olm/Megolm)
-├── infra/              # Docker, Compose, Traefik → see infra/AGENTS.md
-├── docs/               # Architecture, security, plans, roadmap
-├── scripts/            # Dev setup, test runners → see scripts/AGENTS.md
+│   ├── vc-common/      # A few shared types
+│   └── vc-crypto/      # E2EE (vodozemac Olm/Megolm, recovery)
+├── infra/              # Docker, Compose, Caddy → see infra/AGENTS.md
+├── docs/               # Guides, operations, plans, roadmap
+├── scripts/            # Dev setup, release and CI checks → see scripts/AGENTS.md
 └── .sqlx/              # Offline query cache — COMMIT when queries change
 ```
 
@@ -27,118 +28,78 @@ Self-hosted voice/text-chat platform for gaming communities. Rust monorepo: Axum
 
 | Task | Location | Notes |
 |------|----------|-------|
-| Add REST endpoint | `server/src/api/` | Router in `mod.rs`, feature in own file |
-| Add WebSocket event | `shared/vc-common/src/protocol/` + `server/src/ws/` | Protocol change = BREAKING |
+| Add REST endpoint | `server/src/<feature>/` | Handlers in the feature module, wired in `server/src/api/mod.rs` |
+| Add or change a WebSocket event | see "WebSocket protocol" below | Protocol change = BREAKING |
 | Add Tauri command | `client/src-tauri/src/commands/` + register in `lib.rs` | Thin adapter pattern |
 | Add UI component | `client/src/components/{domain}/` | Domain-organized |
 | Add reactive store | `client/src/stores/` | `createStore` pattern, see existing |
-| Add shared type | `shared/vc-common/src/types/` + re-export in `lib.rs` | Both server + client consume |
-| Add migration | `server/migrations/` | `sqlx migrate add -r <name> --source server/migrations` |
-| Change permissions | `server/src/permissions/` | Bitflags u64, deny wins over allow |
+| Add migration | `server/migrations/` | Forward-only, see `server/migrations/AGENTS.md` |
+| Change permissions | `server/src/permissions/` | u64 bitflags; resolution order in `resolver.rs` |
 | Voice/WebRTC | `server/src/voice/` + `client/src-tauri/src/webrtc/` | <50ms latency target |
 | Auth changes | `server/src/auth/` | Security review required |
 | E2EE crypto | `shared/vc-crypto/` + `client/src-tauri/src/crypto/` | vodozemac only, NEVER custom crypto |
-| Admin features | `server/src/admin/` + `client/src/components/admin/` | Elevated session required |
+| Admin features | `server/src/admin/` + `client/src/components/admin/` | Full session required; many routes also need elevation |
 | Styling/themes | `client/src/styles/` + `client/uno.config.ts` | CSS variables, `data-theme` attribute |
+
+## WebSocket protocol
+
+The protocol is **not** defined in `shared/vc-common`. Each side has its own definitions, which must be changed together:
+
+| Side | Files |
+|------|-------|
+| Server (authoritative) | `server/src/ws/events.rs` (`ClientEvent`, `ServerEvent`), handling in `server/src/ws/` |
+| Web frontend (web and desktop) | `client/src/lib/types/events.ts`, handlers in `client/src/stores/websocket/`, browser transport in `client/src/lib/tauri/websocket.ts` |
+| Desktop Rust | `client/src-tauri/src/network/websocket.rs`: typed `ClientEvent`; server events are forwarded to the webview as JSON |
+| Android | `mobile/android/app/src/main/java/io/wolftown/kaiku/data/ws/` (`ClientEvent.kt`, `ServerEvent.kt`) |
 
 ## WORKSPACE
 
-4-crate Rust workspace + Solid.js frontend:
-
-| Crate | Type | Binary | Purpose |
-|-------|------|--------|---------|
-| `server/` | lib+bin | `vc-server` | REST API, WebSocket, SFU |
-| `client/src-tauri/` | lib+bin | `vc-client` | Audio, crypto, WebRTC |
-| `shared/vc-common/` | lib | — | Types, protocol |
-| `shared/vc-crypto/` | lib | — | E2EE primitives |
-
-Dependency graph (acyclic): server/client → vc-common, vc-crypto. Shared crates have NO internal deps.
+Rust workspace with 5 members (`Cargo.toml`): `server` (`vc-server`), `client/src-tauri` (`vc-client`), `client/src-tauri/vp8-decoder`, `shared/vc-common`, `shared/vc-crypto`. MSRV: Rust 1.95, edition 2021.
 
 ## CONVENTIONS
 
 **Rust:**
-- `unsafe_code = "forbid"` — no unsafe anywhere
-- Clippy: pedantic + nursery warnings (`[workspace.lints]` in Cargo.toml)
+- `unsafe_code = "forbid"` in the workspace lints
+- Clippy: `all`, `pedantic` and `nursery` warnings (`[workspace.lints]` in Cargo.toml)
 - rustfmt: 100-char lines, module-granularity imports, `StdExternalCrate` grouping
-- Errors: `thiserror` for library, `anyhow` for application
-- Observability: `#[tracing::instrument(skip(pool))]` on all public fns
+- Observability: `#[tracing::instrument]` on handlers and database functions; skip pools and secrets
 - Modules: `mod.rs` + feature files per service
 
 **TypeScript/Solid.js:**
 - Strict mode, no unused locals/params
+- No `as any` / `@ts-ignore` / `@ts-expect-error`
 - Path alias: `@/*` → `./src/*`
 - UnoCSS utility classes + CSS variable themes
 - Props: NEVER destructure (breaks Solid.js reactivity)
 - Lists: `<For>` not `.map()`
 
-**Git:**
-- NEVER commit to main — always feature branch + squash merge PR
-- Branch: `feature/`, `fix/`, `refactor/`, `docs/`
-- Commit: `type(scope): subject` (max 72 chars, imperative)
-- Changelog: user-facing changes in `CHANGELOG.md` under `[Unreleased]`
-
-**Builds:**
-- SQLx offline: `SQLX_OFFLINE=true` in CI, commit `.sqlx/` on query changes
-- Frontend package manager: **Bun** (not npm/yarn)
-- License compliance: `cargo deny check licenses` — no GPL/AGPL/LGPL
-
 ## ANTI-PATTERNS (THIS PROJECT)
 
-- **No `as any` / `@ts-ignore` / `@ts-expect-error`** — strict TS enforced
-- **No unsafe Rust** — `forbid(unsafe_code)` workspace-wide
-- **No GPL/AGPL dependencies** — `cargo deny` enforces
-- **No tokens in localStorage** — Tauri secure storage (browser dev mode excepted)
-- **No logging private keys / decrypted content** — vc-crypto constraint
+- **No tokens in localStorage** — see `server/src/auth/AGENTS.md` for where they live
+- **No logging private keys / decrypted content**
 - **No mocking crypto ops** — use real vodozemac in tests
-- **No direct main commits** — feature branches only
-- **No console.log in prod** — stripped by Vite build config
-- **Protocol changes are BREAKING** — ClientEvent/ServerEvent in vc-common
-
-## HEADLESS AGENT RULES (CRITICAL)
-
-- **Always wrap complex shell commands in `bash -c "..."`** — The system default shell is `fish`. Complex or multi-line commands using standard `sh`/`bash` syntax will fail or hang in `fish`. Always wrap them to bypass fish's syntax quirks.
-- **Never run multi-line scripts via `python -c` or `bash -c`** — Instead, write the script to a temporary file (e.g. `/tmp/script.py` or `/tmp/script.sh`) using the `write_to_file` tool, and then execute the file.
-- **No interactive commands** — You are running in a headless environment. Commands that pause for user input (e.g., `bun run` asking to install a package) or attempt to launch GUI windows (e.g., `PIL.Image.show()`) will hang indefinitely. Always use non-interactive flags (like `--yes` or `--bun`) and save visual outputs to disk instead of trying to preview them.
-- **Always enforce timeouts** — To prevent defunct processes from hanging in the background, wrap potentially blocking scripts or build commands with the `timeout` utility (e.g., `timeout 30s bun run lint` or `timeout 60s python3 script.py`).
+- **No console.log in prod** — stripped by the Vite build config
 
 ## COMMANDS
 
+Test, lint and format commands are in `CLAUDE.md`; `make help` lists the development targets. Also:
+
 ```bash
-# Development
-make setup                # Full dev environment setup
-make dev                  # Server with auto-reload (cargo watch)
-make client               # Tauri dev (Solid.js + Rust)
-
-# Testing
-cargo test -p vc-server   # Server tests (uses cargo-nextest in CI)
-bun run test:run          # Frontend tests (vitest, single run)
-npx playwright test       # E2E tests
-
-# Quality Gates (run before PR)
-SQLX_OFFLINE=true cargo clippy -- -D warnings
-cargo fmt --check
+npx playwright test       # E2E tests (in client/)
 cargo deny check licenses
-bun run lint && bun run format
 
-# Database
 sqlx migrate run --source server/migrations
-sqlx migrate add -r <name> --source server/migrations
+sqlx migrate add <name> --source server/migrations   # no -r: forward-only
 
-# Docker
-make docker-up            # Start PostgreSQL 16, Valkey, RustFS
-make docker-down          # Stop services
+make docker-up            # Development services (docker-compose.dev.yml)
+make docker-down
 ```
 
 ## NOTES
 
-- **Dual-mode client**: `window.__TAURI__` detection in `lib/tauri.ts` branches native vs browser
-- **SQLx offline cache**: CI uses `SQLX_OFFLINE=true` — regenerate `.sqlx/` when changing queries
-- **Optional services**: S3 and rate limiting degrade gracefully if unavailable
-- **WebRTC ports**: Server exposes 10000-10100/udp for voice RTP
-- **Stack**: PostgreSQL 16 + Valkey (Redis-compatible) + optional RustFS (S3)
-- **MSRV**: Rust 1.82, Edition 2021
-- **Voice**: SFU architecture (not MCU) — server forwards RTP, clients mix audio
-- **E2EE**: Text via Olm/Megolm (vodozemac), voice via DTLS-SRTP (server-trusted, MLS planned)
-- **Permissions**: Bitflags u64, role stacking with channel overrides, deny > allow
-- **Tauri 2.0**: 100+ commands in `client/src-tauri/src/lib.rs`
-- **Tech debt**: Tracked in `docs/project/tech-debt.md` (14 open items)
+- **Dual-mode client**: `isTauri()` in `client/src/lib/tauri/common.ts` branches native vs browser
+- **Valkey** must be reachable at server start. During a later outage, general API and WebSocket rate limits fail open; authentication limits answer 503 unless `RATE_LIMIT_FAIL_OPEN=true` (`server/src/ratelimit/`)
+- **S3** is optional: without credentials, or if the check at start fails, file uploads are disabled
+- **Voice**: SFU (not MCU), the server forwards RTP and clients mix audio. UDP ports are ephemeral unless `VOICE_UDP_PORT_MIN`/`MAX` are set
+- **E2EE**: turned off in v1.0 (`client/src/lib/featureFlags.ts`), messages are stored in plain text; the implementation for DMs uses vodozemac (Olm/Megolm); voice media uses DTLS-SRTP terminated at the server
+- **Tech debt**: `docs/developer-guide/project/tech-debt.md`; roadmap next to it

@@ -9,57 +9,30 @@ see [CachyOS Multi-Project Development Environment Manual](cachyos-dev-environme
 
 ## Prerequisites
 
-- Docker and Docker Compose (or Podman with `podman compose`)
-- Rust (latest stable)
+- Docker with Compose, or Podman with `podman-compose`
+- Rust (the version in `Cargo.toml`, `rust-version`, or newer)
 - Bun (install: `curl -fsSL https://bun.sh/install | bash`)
-- Node.js 18+ (required for Playwright tests)
-- sqlx-cli: `cargo install sqlx-cli --no-default-features --features postgres`
+- OpenSSL (creates the key pair in `.env`)
+- Optional: Node.js 18+ (Playwright), `sqlx-cli` (`make install-tools`)
 
 ## Quick Start
 
-### 1. Start Development Services
-
-Start PostgreSQL and Valkey:
-
 ```bash
-docker compose -f docker-compose.dev.yml up -d
+make setup    # .env with a fresh key pair, PostgreSQL and Valkey, migrations, client packages
+make server   # http://localhost:8080
 ```
 
-This starts:
+`make setup` starts:
 - **PostgreSQL** on port 5433 (user: `voicechat`, password: `voicechat_dev`)
 - **Valkey** on port 6379
 
-### 2. Configure Environment
+It keeps an existing `.env`; `make setup-clean` creates a new one and **deletes the
+development database**. The server applies migrations itself when it starts.
 
-Copy the example environment file and verify the configuration:
+`.env.example` is the template for a deployment with `infra/compose/`, not for
+development.
 
-```bash
-# If .env doesn't exist, copy from example
-cp .env.example .env
-
-# Verify the database password matches docker-compose.dev.yml
-cat .env | grep DATABASE_URL
-# Should show: postgres://voicechat:voicechat_dev@localhost:5433/voicechat
-```
-
-**Important**: The development database password is `voicechat_dev` (as configured in `docker-compose.dev.yml`).
-
-### 3. Run Database Migrations
-
-```bash
-cd server
-sqlx migrate run
-```
-
-### 4. Start the Server
-
-```bash
-cargo run -p vc-server
-```
-
-The server will start on http://localhost:8080
-
-### 5. Start the Client (Tauri Desktop)
+### Start the Client (Tauri Desktop)
 
 In a new terminal:
 
@@ -71,7 +44,7 @@ bun run tauri dev
 
 This starts both the Vite dev server and the Tauri desktop app.
 
-### 5a. Start the Web Frontend Only
+### Start the Web Frontend Only
 
 For web-only development (no Tauri):
 
@@ -80,7 +53,16 @@ cd client
 bun run dev
 ```
 
-The web frontend will be available at http://localhost:5173
+The web frontend will be available at https://localhost:5173 (with a self-signed
+certificate; `PUBLIC_URL` in `.env` must be this address).
+
+### Create accounts
+
+Create them in the web client (**Create account**). An account needs a passkey, a
+key phone or an authenticator app within 30 minutes, otherwise the server deletes
+it again; the first account becomes the admin and needs a passkey or a key phone.
+Without a passkey device: Chrome DevTools, **More tools**, **WebAuthn**, enable the
+virtual authenticator.
 
 ## Troubleshooting
 
@@ -96,8 +78,8 @@ If you see "password authentication failed for user 'voicechat'":
 2. Verify the password in `.env` matches the Docker container:
    ```bash
    # Check container environment
-   docker exec voicechat-postgres-dev env | grep POSTGRES_PASSWORD
-   # Should show: POSTGRES_PASSWORD=voicechat_dev
+   docker exec canis-dev-postgres env | grep POSTGRESQL_PASSWORD
+   # Should show: POSTGRESQL_PASSWORD=voicechat_dev
 
    # Check .env file
    grep DATABASE_URL .env
@@ -142,53 +124,17 @@ cargo run -p vc-server
 ### Access Database
 
 ```bash
-# Using docker exec
-docker exec -it voicechat-postgres-dev psql -U voicechat -d voicechat
+# In the container
+make db-shell
 
 # Or using psql from host
 PGPASSWORD=voicechat_dev psql -h localhost -p 5433 -U voicechat -d voicechat
 ```
 
-## API Endpoints
+## API
 
-### Guild Management
-- `POST /api/guilds` - Create guild
-- `GET /api/guilds` - List user's guilds
-- `GET /api/guilds/:id` - Get guild details
-- `PATCH /api/guilds/:id` - Update guild (owner only)
-- `DELETE /api/guilds/:id` - Delete guild (owner only)
-- `POST /api/guilds/:id/join` - Join guild with invite
-- `POST /api/guilds/:id/leave` - Leave guild
-- `GET /api/guilds/:id/members` - List guild members
-- `GET /api/guilds/:id/channels` - List guild channels
-
-All guild endpoints require authentication via JWT Bearer token.
-
-## Testing
-
-### Manual API Testing
-
-```bash
-# Register a user
-curl -X POST http://localhost:8080/auth/register \
-  -H "Content-Type: application/json" \
-  -d '{"username":"testuser","password":"testpass123","email":"test@example.com"}'
-
-# Login and get token
-TOKEN=$(curl -X POST http://localhost:8080/auth/login \
-  -H "Content-Type: application/json" \
-  -d '{"username":"testuser","password":"testpass123"}' | jq -r '.access_token')
-
-# Create a guild
-curl -X POST http://localhost:8080/api/guilds \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"My Server","description":"Test server"}'
-
-# List guilds
-curl http://localhost:8080/api/guilds \
-  -H "Authorization: Bearer $TOKEN"
-```
+With `ENABLE_API_DOCS=true` in `.env` the server shows all endpoints at
+http://localhost:8080/api/docs. Automated API tests: `server/tests/integration/`.
 
 ## Development Workflow
 

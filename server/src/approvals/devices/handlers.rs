@@ -121,7 +121,9 @@ pub async fn remove(
     revoked.is_current = was_current;
     let st = state.clone();
     let device_id = device.device_id;
-    tokio::spawn(async move { after_revoke(&st, auth.id, device_id, events).await });
+    crate::shutdown::spawn_follow_up(
+        async move { after_revoke(&st, auth.id, device_id, events).await },
+    );
     Ok(Json(revoked))
 }
 
@@ -167,6 +169,8 @@ pub async fn invalidated(
     revoked.is_current = true;
     let st = state.clone();
     let device_id = dev.device.device_id;
-    tokio::spawn(async move { after_revoke(&st, auth.id, device_id, events).await });
+    crate::shutdown::spawn_follow_up(
+        async move { after_revoke(&st, auth.id, device_id, events).await },
+    );
     Ok(Json(revoked))
 }

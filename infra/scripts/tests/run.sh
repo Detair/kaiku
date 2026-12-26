@@ -48,6 +48,24 @@ check "backup fail: exit non-zero" test "$rc" -ne 0
 left=("$FAIL_DIR"/*.sql.gz)
 check "backup fail: no .sql.gz left behind" test "${#left[@]}" -eq 0
 
+# --- backup: failure hook -------------------------------------------------------
+FAKE_DOCKER_MODE=fail BACKUP_ON_FAILURE="touch '$WORK/hook'; false" \
+    BACKUP_DIR="$FAIL_DIR" BACKUP_RUSTFS=false "$SCRIPTS/backup.sh" >"$WORK/hook.out" 2>&1
+rc=$?
+check "backup hook: runs when the backup fails" test -e "$WORK/hook"
+check "backup hook: keeps the exit code of the backup" test "$rc" -eq 1
+check "backup hook: a failing hook is reported" grep -q "BACKUP_ON_FAILURE failed" "$WORK/hook.out"
+rm -f "$WORK/hook"
+BACKUP_ON_FAILURE="touch '$WORK/hook'" BACKUP_DIR="$OK_DIR" BACKUP_RUSTFS=false "$SCRIPTS/backup.sh" >/dev/null 2>&1
+check "backup hook: silent when the backup works" test ! -e "$WORK/hook"
+
+# --- backup: object storage -----------------------------------------------------
+VOL_DIR="$WORK/vol"
+BACKUP_DIR="$VOL_DIR" "$SCRIPTS/backup.sh" >"$WORK/vol.out" 2>&1
+rc=$?
+check "backup rustfs: a missing volume is a failure" test "$rc" -eq 1
+check "backup rustfs: the database dump is kept" bash -c "ls '$VOL_DIR'/kaiku-2*.sql.gz >/dev/null"
+
 check "backup: exec used in-container POSTGRESQL_PASSWORD" grep -q 'POSTGRESQL_PASSWORD' "$FAKE_DOCKER_LOG"
 
 # --- backup: truncated dump (docker exits 0, no trailer) -----------------------
@@ -75,6 +93,15 @@ out=$(FAKE_DOCKER_MIGRATIONS="20240101000001" pf)
 check "preflight: 1 pending migration reported" grep -q "1 pending migration" <<<"$out"
 out=$(FAKE_DOCKER_MIGRATIONS="20240101000001 20240101000002 20240101000009" pf)
 check "preflight: DB version unknown to repo fails" grep -q "missing from the repo" <<<"$out"
+
+# --- preflight: PostgreSQL major version (check 7) ------------------------------
+pf7() { COMPOSE_DIR="$WORK" pf; }
+out=$(pf7)
+check "preflight: same PostgreSQL major passes" grep -q "both PostgreSQL 18" <<<"$out"
+out=$(FAKE_PG_DATA=17 pf7)
+check "preflight: other PostgreSQL major fails" grep -q "data is PostgreSQL 17, the compose file starts PostgreSQL 18" <<<"$out"
+out=$(FAKE_PG_IMAGE="" FAKE_PG_DATA=" " pf7)
+check "preflight: unreadable PostgreSQL version fails" grep -q "could not compare" <<<"$out"
 
 # --- dump-complete check under pipefail ---------------------------------------
 # A `tail` shim that writes its lines slowly: `... | tail -n 5 | grep -q` lets

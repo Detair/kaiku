@@ -96,7 +96,7 @@ bitflags! {
         const MANAGE_POSTS       = 1 << 26;
 
         // === Announcements (bit 27) ===
-        /// Permission to publish in an announcement channel (distinct from SEND_MESSAGES)
+        /// Permission to publish in an announcement channel (distinct from `SEND_MESSAGES`)
         const SEND_ANNOUNCEMENTS = 1 << 27;
 
         // === Events (bit 28) ===

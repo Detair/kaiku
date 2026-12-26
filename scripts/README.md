@@ -33,7 +33,7 @@ docker run --rm --network container:canis-dev-rustfs --entrypoint sh minio/mc -c
 - After running `docker compose down -v` (removes volumes)
 - If file uploads return "Bucket not found" errors
 
-See [File Uploads Development Guide](../docs/development/file-uploads.md) for complete setup instructions.
+See [File Uploads Development Guide](../docs/developer-guide/development/file-uploads.md) for complete setup instructions.
 
 ## Documentation Governance
 
@@ -41,10 +41,10 @@ See [File Uploads Development Guide](../docs/development/file-uploads.md) for co
 
 Validates documentation governance guardrails:
 
-1. `docs/project/roadmap.md` metadata and plan links
+1. `docs/developer-guide/project/roadmap.md` metadata and plan links
 2. `CHANGELOG.md` roadmap-alignment block consistency
 3. `docs/developer-guide/plans/PLAN_LIFECYCLE.md` supersession integrity
-4. `docs/project/RELEASE_NOTES_TEMPLATE.md` required headings
+4. `docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md` required headings
 
 **Usage**:
 
