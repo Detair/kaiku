@@ -335,6 +335,7 @@ mod tests {
             EndReason::Upgrade,
             EndReason::Cli,
             EndReason::AbsoluteCap,
+            EndReason::FactorEnded,
         ];
         for r in all {
             assert_eq!(
