@@ -76,7 +76,7 @@ Rate limiting also uses Valkey; see [rate-limiting.md](rate-limiting.md).
 | `JWT_ACCESS_EXPIRY` | `900` | Access token lifetime in seconds |
 | `JWT_REFRESH_EXPIRY` | `604800` | Refresh token lifetime in seconds (7 days) |
 | `MFA_ENCRYPTION_KEY` | unset (empty = unset) | 32-byte hex key that encrypts MFA secrets at rest |
-| `REQUIRE_E2EE_SETUP` | `false` | Require users to set up end-to-end encryption |
+| `REQUIRE_E2EE_SETUP` | `false` | Require users to set up end-to-end encryption. No effect in v1.0: the feature is turned off in the clients |
 | `BLOCK_CHECK_FAIL_OPEN` | `false` | Allow DMs/calls when the Valkey block check fails (default fail-closed) |
 | `COOKIE_SECURE` | `true` in release builds | `Secure` flag on the refresh cookie; with it the cookie is named `__Secure-kaiku_refresh` (without it, for local development only, `kaiku_refresh`) |
 | `COOKIE_DOMAIN` | unset | Domain of the refresh cookie |

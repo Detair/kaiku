@@ -14,7 +14,7 @@ If you bring the hardware, you own the data.
 
 Unlike platforms like Discord or TeamSpeak, a self-hosted Kaiku node grants you absolute sovereignty over:
 - Voice metadata and analytics
-- Direct message encryption keys
+- All messages and files (stored on your server, readable for whoever runs it)
 - Server roles and community metrics
 - Uptime SLA and routing
 
