@@ -74,7 +74,7 @@ pub fn spawn_wake_for_new_message(
     encrypted: bool,
 ) {
     let state = state.clone();
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         for (user_id, signal) in
             wake_targets(&state, &channel, author_id, &content, encrypted).await
         {

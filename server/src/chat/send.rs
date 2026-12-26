@@ -300,7 +300,7 @@ pub fn dispatch_bot_events(
             let ch_id = channel.id;
             let uid = author_id;
             let content = content.to_string();
-            tokio::spawn(async move {
+            crate::shutdown::spawn_follow_up(async move {
                 crate::ws::bot_events::publish_message_created(
                     &db, &redis, guild_id, ch_id, msg_id, uid, &content,
                 )

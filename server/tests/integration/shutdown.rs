@@ -9,6 +9,7 @@ use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use vc_server::config::Config;
+use vc_server::shutdown::DRAIN;
 
 /// What `docker stop` grants before it kills.
 const DOCKER_STOP_GRACE: Duration = Duration::from_secs(10);
@@ -29,6 +30,22 @@ impl Drop for Server {
 impl Server {
     /// Start the binary and wait until it answers.
     async fn start(pool: &PgPool) -> Self {
+        Self::start_with(pool, &[]).await
+    }
+
+    async fn start_with(pool: &PgPool, env: &[(&str, &str)]) -> Self {
+        // Another test may take the free port before the server does.
+        for _ in 0..3 {
+            let mut server = Self::spawn(pool, env).await;
+            if server.is_up().await {
+                return server;
+            }
+        }
+        panic!("the server ended at the start, three times");
+    }
+
+    /// Start the binary, without waiting for it.
+    async fn spawn(pool: &PgPool, env: &[(&str, &str)]) -> Self {
         let config = Config::default_for_test();
         let database: String = sqlx::query_scalar("SELECT current_database()::text")
             .fetch_one(pool)
@@ -36,6 +53,10 @@ impl Server {
             .unwrap();
         let mut database_url = url::Url::parse(&config.database_url).unwrap();
         database_url.set_path(&database);
+        // A database of its own: the server sweeps presence data that other
+        // tests share.
+        let mut redis_url = url::Url::parse(&config.redis_url).unwrap();
+        redis_url.set_path("/9");
         // A port that was free a moment ago.
         let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -48,28 +69,39 @@ impl Server {
             .current_dir(std::env::temp_dir())
             .env("BIND_ADDRESS", &addr)
             .env("DATABASE_URL", database_url.as_str())
-            .env("REDIS_URL", &config.redis_url)
+            .env("REDIS_URL", redis_url.as_str())
+            .env("RATE_LIMIT_ENABLED", "false")
             .env("JWT_PRIVATE_KEY", &config.jwt_private_key)
             .env("JWT_PUBLIC_KEY", &config.jwt_public_key)
             .env("PUBLIC_URL", "http://localhost:5173")
+            .envs(env.iter().copied())
             .stdout(Stdio::null())
             .spawn()
             .expect("start vc-server");
-        let mut server = Self { child, addr };
+        Self { child, addr }
+    }
 
-        let health = format!("http://{}/health", server.addr);
+    /// Wait until the server answers; `false` when it ended instead.
+    async fn is_up(&mut self) -> bool {
+        let health = format!("http://{}/health", self.addr);
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(2))
+            .build()
+            .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !reqwest::get(&health)
+        while !http
+            .get(&health)
+            .send()
             .await
             .is_ok_and(|r| r.status().is_success())
         {
             assert!(Instant::now() < deadline, "the server did not come up");
-            if let Some(status) = server.child.try_wait().unwrap() {
-                panic!("the server ended at the start: {status}");
+            if self.child.try_wait().unwrap().is_some() {
+                return false;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        server
+        true
     }
 
     /// Send `signal` and wait for the end, at most as long as `docker stop`.
@@ -116,5 +148,52 @@ async fn a_request_that_never_ends_does_not_hold_the_server(pool: PgPool) {
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
+    let asked = Instant::now();
     assert!(server.stop("-TERM").await.success());
+    assert!(asked.elapsed() >= DRAIN, "the request was not running");
+}
+
+#[sqlx::test]
+async fn sigterm_during_the_start_ends_the_server(pool: PgPool) {
+    // The start waits for this mail server, which never answers.
+    let mail = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = mail.local_addr().unwrap().port().to_string();
+    let mut server = Server::spawn(
+        &pool,
+        &[
+            ("SMTP_HOST", "127.0.0.1"),
+            ("SMTP_PORT", &port),
+            ("SMTP_USERNAME", "test"),
+            ("SMTP_PASSWORD", "test"),
+            ("SMTP_FROM", "kaiku@example.com"),
+            ("SMTP_TLS", "none"),
+        ],
+    )
+    .await;
+    let _connection = tokio::time::timeout(Duration::from_secs(30), mail.accept())
+        .await
+        .expect("the server asks the mail server")
+        .unwrap();
+    assert!(server.stop("-TERM").await.success());
+}
+
+#[sqlx::test]
+async fn a_silent_telemetry_collector_does_not_hold_the_server(pool: PgPool) {
+    // Takes connections and never answers.
+    let collector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let mut server = Server::start_with(
+        &pool,
+        &[
+            ("OBSERVABILITY_ENABLED", "true"),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", &endpoint),
+        ],
+    )
+    .await;
+    assert!(server.stop("-TERM").await.success());
+    let samples: i64 = sqlx::query_scalar("SELECT count(*) FROM telemetry_metric_samples")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(samples > 0, "the last metrics reach the database");
 }

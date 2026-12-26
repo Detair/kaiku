@@ -195,7 +195,7 @@ pub async fn spawn_delivery_worker(
         let enc_key = encryption_key.clone();
 
         // C2: Spawn delivery with panic-catching wrapper
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             let webhook_id = item.webhook_id;
             let event_id = item.event_id;
             let handle = tokio::spawn(async move {

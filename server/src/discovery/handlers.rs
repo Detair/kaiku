@@ -203,7 +203,7 @@ pub async fn join_discoverable(
         let gid = guild_id;
         let uid = auth.id;
         let span = tracing::info_span!("discovery_member_joined_broadcast", guild_id = %gid, user_id = %uid);
-        let handle = tokio::spawn(tracing::Instrument::instrument(
+        let handle = crate::shutdown::spawn_follow_up(tracing::Instrument::instrument(
             async move {
                 let user_info = match queries::find_user_name_pair(&db, uid).await {
                     Ok(info) => info,

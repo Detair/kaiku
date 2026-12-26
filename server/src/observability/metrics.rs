@@ -131,8 +131,10 @@ pub fn init(
     // Override by setting `OTEL_METRIC_EXPORT_INTERVAL` (milliseconds).
     let provider = SdkMeterProvider::builder()
         .with_resource(resource)
-        .with_periodic_exporter(exporter)
+        // First: at shutdown the readers flush in this order, and an unreachable
+        // collector must not hold back what goes to the database.
         .with_periodic_exporter(native_exporter)
+        .with_periodic_exporter(exporter)
         .build();
 
     global::set_meter_provider(provider.clone());

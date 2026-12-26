@@ -78,7 +78,7 @@ pub async fn request_export(
     let job_id = job.id;
     let user_id = auth.id;
 
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         if let Err(e) =
             super::export::process_export_job(&pool, &s3, &email_service, job_id, user_id).await
         {

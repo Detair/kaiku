@@ -141,7 +141,7 @@ woothee = "0.13"
 
 # Config
 dotenvy = "0.15"
-tokio-util = { version = "0.7.18", features = ["io", "compat"] }
+tokio-util = { version = "0.7.18", features = ["io", "compat", "rt"] }
 
 [dev-dependencies]
 # Test attestation chains (key attestation fixtures)

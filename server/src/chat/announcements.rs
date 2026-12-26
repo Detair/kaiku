@@ -244,7 +244,7 @@ pub fn spawn_crosspost(state: AppState, source_channel_id: Uuid, content: String
     if !state.config.optional_features.announcements {
         return;
     }
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         let follows: Vec<(Uuid,)> = match sqlx::query_as(
             "SELECT f.target_channel_id
              FROM announcement_follows f

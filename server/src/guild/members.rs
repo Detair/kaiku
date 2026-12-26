@@ -69,7 +69,7 @@ pub async fn leave_guild(
         let redis = state.redis.clone();
         let gid = guild_id;
         let uid = auth.id;
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             crate::ws::bot_events::publish_member_left(&db, &redis, gid, uid).await;
             crate::webhooks::dispatch::dispatch_guild_event(
                 &db,
@@ -197,7 +197,7 @@ pub async fn kick_member(
         let redis = state.redis.clone();
         let gid = guild_id;
         let uid = user_id;
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             crate::ws::bot_events::publish_member_left(&db, &redis, gid, uid).await;
             crate::webhooks::dispatch::dispatch_guild_event(
                 &db,

@@ -1000,7 +1000,7 @@ async fn process_and_upload_variants(
 
 /// Clean up S3 objects in the background (used when DB insert fails).
 fn cleanup_s3_objects(s3: S3Client, keys: Vec<String>) {
-    tokio::spawn(async move {
+    crate::shutdown::spawn_follow_up(async move {
         for key in keys {
             if let Err(e) = s3.delete(&key).await {
                 tracing::error!("Failed to cleanup orphaned S3 object {}: {}", key, e);

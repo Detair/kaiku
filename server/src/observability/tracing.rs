@@ -160,10 +160,12 @@ struct OtelGuardInner {
 impl Drop for OtelGuard {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.take() {
-            if let Err(e) = inner.tracer_provider.shutdown() {
+            // Both together stay within one step, also when a failed start drops this.
+            let limit = crate::shutdown::CLEANUP_STEP / 2;
+            if let Err(e) = inner.tracer_provider.shutdown_with_timeout(limit) {
                 tracing::warn!(error = %e, "OTel tracer provider shutdown error");
             }
-            if let Err(e) = inner.logger_provider.shutdown() {
+            if let Err(e) = inner.logger_provider.shutdown_with_timeout(limit) {
                 tracing::warn!(error = %e, "OTel logger provider shutdown error");
             }
         }

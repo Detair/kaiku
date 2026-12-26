@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::pin::pin;
 
 use anyhow::Result;
-use tokio::time::timeout;
+use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 use vc_server::util::keep_running;
@@ -17,13 +17,29 @@ fn main() -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(run());
+    let result = runtime.block_on(async {
+        let stop = shutdown::listen()?;
+        let serving = CancellationToken::new();
+        tokio::select! {
+            result = run(stop.clone(), serving.clone()) => result,
+            // Until it serves there is nothing to clean up: a slow start (a
+            // migration, an unreachable mail server) just ends.
+            () = async {
+                stop.cancelled().await;
+                if serving.is_cancelled() {
+                    std::future::pending::<()>().await;
+                }
+            } => Ok(()),
+        }
+    });
     // Dropping the runtime would wait for blocking calls without a limit.
     runtime.shutdown_timeout(shutdown::RUNTIME);
     result
 }
 
-async fn run() -> Result<()> {
+/// The server from start to clean-up. `stop` asks it to end; it cancels `serving`
+/// when it is up.
+async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> {
     // Initialize rustls crypto provider (required for WebRTC)
     // This must happen before any TLS/WebRTC operations
     let _ =
@@ -474,28 +490,31 @@ async fn run() -> Result<()> {
 
     // Start server
     let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
+    serving.cancel();
     info!(address = %config.bind_address, "Server listening");
 
     // After the signal no new connections; running requests may finish.
-    let stop = CancellationToken::new();
     let mut serve = pin!(axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(stop.clone().cancelled_owned())
     .into_future());
-    tokio::select! {
-        result = &mut serve => result?,
-        () = shutdown::requested() => {
-            info!("Shutdown requested, finishing the running requests...");
-            stop.cancel();
-            if let Ok(result) = timeout(shutdown::HTTP_DRAIN, serve).await {
+    let drain_end = tokio::select! {
+        result = &mut serve => {
+            result?;
+            Instant::now() + shutdown::DRAIN
+        }
+        () = stop.cancelled() => {
+            let end = Instant::now() + shutdown::DRAIN;
+            if let Ok(result) = timeout_at(end, serve).await {
                 result?;
             } else {
                 tracing::warn!("Requests are still running, not waiting any longer");
             }
+            end
         }
-    }
+    };
 
     // =========================================================================
     // Clean-up, in this order: the tasks that produce telemetry, the providers
@@ -503,44 +522,62 @@ async fn run() -> Result<()> {
     // channels to the database, the database.
     // =========================================================================
 
-    let cleanup = async {
-        let mut tasks = vec![
-            voice_cleanup_handle,
-            stale_peer_reaper_handle,
-            db_cleanup_handle,
-            webhook_worker_handle,
-            auth_timers_handle,
-            session_end_listener_handle,
-            rtp_flush_handle,
-            retention_handle,
-            voice_health_handle,
-            cpu_sampler_handle,
-            custom_status_sweep_handle,
-            presence_sweep_handle,
-        ];
-        tasks.extend(event_scheduler_handle);
-        for task in &tasks {
-            task.abort();
-        }
-        for task in tasks {
-            let _ = task.await;
-        }
+    let mut tasks = vec![
+        voice_cleanup_handle,
+        stale_peer_reaper_handle,
+        db_cleanup_handle,
+        webhook_worker_handle,
+        auth_timers_handle,
+        session_end_listener_handle,
+        rtp_flush_handle,
+        retention_handle,
+        voice_health_handle,
+        cpu_sampler_handle,
+        custom_status_sweep_handle,
+        presence_sweep_handle,
+    ];
+    tasks.extend(event_scheduler_handle);
+    for task in &tasks {
+        task.abort();
+    }
+    // Follow-up work gets what is left of the drain time.
+    if timeout_at(
+        drain_end.max(Instant::now() + shutdown::CLEANUP_STEP),
+        futures::future::join(
+            futures::future::join_all(tasks),
+            shutdown::follow_ups_done(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("Some background work did not end in time");
+    }
 
-        // Blocks while it sends the last batch to the collector.
-        let telemetry = tokio::task::spawn_blocking(move || {
-            drop(otel_guard);
-            if let Some(Err(e)) = meter_provider.map(|p| p.shutdown()) {
-                tracing::warn!(error = %e, "OTel meter provider shutdown error");
-            }
-        });
-        if timeout(shutdown::COLLECTOR, telemetry).await.is_err() {
-            tracing::warn!("The telemetry collector does not answer, not waiting any longer");
+    // Both block while they send the last batch to the collector. On threads of
+    // their own: the metrics for the database do not wait for traces and logs.
+    let flush_traces_and_logs = tokio::task::spawn_blocking(move || drop(otel_guard));
+    let flush_metrics = tokio::task::spawn_blocking(move || {
+        if let Some(Err(e)) = meter_provider.map(|p| p.shutdown()) {
+            tracing::warn!(error = %e, "OTel meter provider shutdown error");
         }
+    });
+    if timeout(
+        shutdown::CLEANUP_STEP,
+        futures::future::join(flush_traces_and_logs, flush_metrics),
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!("The telemetry collector does not answer, not waiting any longer");
+    }
+
+    let write_rest = async {
         ingestion_handles.drain().await;
         db_pool.close().await;
     };
-    if timeout(shutdown::CLEANUP, cleanup).await.is_err() {
-        tracing::warn!("The clean-up took too long, ending without the rest");
+    if timeout(shutdown::CLEANUP_STEP, write_rest).await.is_err() {
+        tracing::warn!("The database did not take the last telemetry in time");
     }
 
     info!("Server shutdown complete");

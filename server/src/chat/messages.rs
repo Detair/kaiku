@@ -411,7 +411,7 @@ pub async fn create(
                                 "channel_id": channel_id,
                                 "user_id": auth_user.id,
                             });
-                            tokio::spawn(async move {
+                            crate::shutdown::spawn_follow_up(async move {
                                 crate::webhooks::dispatch::dispatch_command_event(
                                     &wh_db, &wh_redis, wh_app_id, wh_payload,
                                 )

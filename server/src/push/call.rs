@@ -142,7 +142,7 @@ impl CallPusher {
     /// task. Returns at once.
     pub fn spawn_ringing(&self, channel_id: Uuid, call_id: Uuid, caller: Uuid, targets: Vec<Uuid>) {
         let this = self.clone();
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             if let Err(e) = this.ringing(channel_id, call_id, caller, targets).await {
                 tracing::warn!(error = %e, %channel_id, "push: call ringing wake failed");
             }
@@ -153,7 +153,7 @@ impl CallPusher {
     /// spawned task. Returns at once.
     pub fn spawn_ended(&self, channel_id: Uuid, call_id: Uuid, caller: Uuid, reason: EndReason) {
         let this = self.clone();
-        tokio::spawn(async move {
+        crate::shutdown::spawn_follow_up(async move {
             if let Err(e) = this.ended(channel_id, call_id, caller, reason).await {
                 tracing::warn!(error = %e, %channel_id, "push: call ended wake failed");
             }
