@@ -95,7 +95,7 @@ VoiceUserLeft { channel_id, user_id }
 VoiceUserMuted { channel_id, user_id }
 VoiceUserUnmuted { channel_id, user_id }
 VoiceRoomState { channel_id, participants: Vec<VoiceParticipant> }
-VoiceError { code, message }
+VoiceError { channel_id?, code, message }  // channel_id: only when it answers a VoiceJoin
 ```
 
 ### SFU Implementation

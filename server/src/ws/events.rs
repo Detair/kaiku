@@ -635,6 +635,10 @@ pub enum ServerEvent {
     },
     /// Voice error
     VoiceError {
+        /// Set only when this answers a `voice_join`: the channel that was to
+        /// be joined. Tells a refused join from every other failed request.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel_id: Option<Uuid>,
         /// Error code.
         code: String,
         /// Error message.

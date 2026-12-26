@@ -263,6 +263,7 @@ async fn user_limit_refuses_extra_member_but_not_a_rejoin(pool: PgPool) {
     join_voice(&mut owner_ws, voice).await;
     let err = next_ws_event(&mut owner_ws, "voice_error", EVENT_TIMEOUT).await;
     assert_eq!(err["code"], "CHANNEL_FULL", "{err}");
+    assert_eq!(err["channel_id"], voice.to_string(), "{err}");
 
     // A member already in the room joins again from another socket.
     let mut a2_ws = ws_connect(&server, &generate_access_token(&app.config, a)).await;
@@ -271,6 +272,38 @@ async fn user_limit_refuses_extra_member_but_not_a_rejoin(pool: PgPool) {
     next_ws_event(&mut a2_ws, "voice_room_state", EVENT_TIMEOUT).await;
     let room = app.state.sfu.get_room(voice).await.expect("room");
     assert_eq!(room.participant_count().await, 2);
+}
+
+/// A refused join names its channel, so that a client can tell it from every
+/// other failed request; a channel that is gone says so.
+#[sqlx::test]
+async fn a_refused_join_names_its_channel(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let server = spawn_test_server(app.router.clone()).await;
+    let (owner, _) = create_test_user(&pool).await;
+    let (stranger, _) = create_test_user(&pool).await;
+    let guild =
+        create_guild_with_default_role(&pool, owner, GuildPermissions::EVERYONE_DEFAULT).await;
+    let voice = create_voice_channel(&pool, guild, "voice").await;
+    let gone = Uuid::now_v7();
+
+    let mut ws = ws_connect(&server, &generate_access_token(&app.config, stranger)).await;
+    next_ws_event(&mut ws, "ready", EVENT_TIMEOUT).await;
+    for (channel, code) in [(voice, "UNAUTHORIZED"), (gone, "CHANNEL_NOT_FOUND")] {
+        join_voice(&mut ws, channel).await;
+        let err = next_ws_event(&mut ws, "voice_error", EVENT_TIMEOUT).await;
+        assert_eq!(err["code"], code, "{err}");
+        assert_eq!(err["channel_id"], channel.to_string(), "{err}");
+    }
+
+    // Not an answer to a join.
+    send(
+        &mut ws,
+        serde_json::json!({ "type": "voice_publisher_offer", "channel_id": voice, "sdp": "v=0\r\n" }),
+    )
+    .await;
+    let err = next_ws_event(&mut ws, "voice_error", EVENT_TIMEOUT).await;
+    assert!(err.get("channel_id").is_none(), "{err}");
 }
 
 /// In a group DM, a participant who blocked (or was blocked by) another
@@ -318,6 +351,7 @@ async fn blocked_user_cannot_join_group_dm_call(pool: PgPool) {
         if refused {
             let err = next_ws_event(&mut ws, "voice_error", EVENT_TIMEOUT).await;
             assert_eq!(err["code"], "JOIN_REFUSED", "{err}");
+            assert_eq!(err["channel_id"], dm.to_string(), "{err}");
             let text = err["message"].as_str().unwrap_or_default();
             assert!(!text.to_lowercase().contains("block"), "{text}");
         } else {

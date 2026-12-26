@@ -178,7 +178,7 @@ async fn reject_unannounced_track(
     } else {
         VoiceError::AudioSourceUnannounced
     };
-    let event = OutboundMsg::Event(crate::ws::handlers::voice_error_event(&error));
+    let event = OutboundMsg::Event(crate::ws::handlers::voice_error_event(&error, None));
     if let Err(e) = send_outbound_within(&peer.signal_tx, event, PEER_SIGNAL_SEND_TIMEOUT).await {
         debug!(user_id = %peer.user_id, error = %e, "Could not report dropped track");
     }

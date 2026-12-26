@@ -112,7 +112,7 @@ VoiceUserLeft { channel_id, user_id }
 VoiceUserMuted { channel_id, user_id }
 VoiceUserUnmuted { channel_id, user_id }
 VoiceRoomState { channel_id, participants }
-VoiceError { code, message }
+VoiceError { channel_id?, code, message }  // channel_id: only when it answers a VoiceJoin
 // DM call events
 IncomingCall { channel_id, initiator, initiator_name }
 CallStarted { channel_id }

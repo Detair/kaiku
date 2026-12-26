@@ -1077,16 +1077,23 @@ Media of a participant reaches others only under a source the server accepted.
 every code was `VOICE_ERROR`; clients that only log it keep working. The message text "Already in voice channel"
 is unchanged (C32 retry).
 
+Since 2026-12-27 an error that answers a `voice_join` also carries `"channel_id"`, the channel that was to be
+joined; every other `voice_error` has none. A join can stay without any answer (the seat was left or taken over
+before the room state went out), so a client must not count answers. `CHANNEL_FULL`, `JOIN_REFUSED`,
+`UNAUTHORIZED` and `CHANNEL_NOT_FOUND` with a `channel_id` are final for that channel: end the session, send
+`voice_leave` (a newer join of the same channel may have got a seat; a leave without one is ignored), do not retry.
+
 | code | when |
 |---|---|
 | `SCREEN_SHARE_FORBIDDEN`, `SCREEN_SHARE_LIMIT`, `VIDEO_SOURCE_UNANNOUNCED`, `AUDIO_SOURCE_UNANNOUNCED` | screen share, video and audio (above) |
 | `CHANNEL_FULL` | `voice_join` into a channel whose `user_limit` (or the server cap of 25) is reached. A user who is already in the room (another device, a stale session) may always join again: the new session replaces the old one (C31 `session_replaced`). No role bypasses the limit |
 | `JOIN_REFUSED` | `voice_join` into a DM call when the user and another participant of the DM blocked each other (either direction). The message does not say who. A failed lookup answers `INTERNAL_ERROR` (the join is refused too) |
 | `UNAUTHORIZED` | no `VIEW_CHANNEL` / `VOICE_CONNECT` |
+| `CHANNEL_NOT_FOUND` | `voice_join` into a channel that does not exist (any more) |
 | `RATE_LIMITED` | join, share start or webcam start over its limit (other voice events over their limit are dropped silently) |
 | `PARTICIPANT_NOT_FOUND` | the request needs a seat in that room and this socket holds none (also after the seat moved to another device, C31) |
 | `ROOM_NOT_FOUND`, `SIGNALING_ERROR`, `WEBRTC_ERROR`, `DUPLICATE_STREAM_ID`, `INTERNAL_ERROR`, `DATABASE_ERROR` | as named; no internal detail in `message` |
-| `ALREADY_JOINED`, `NOT_IN_CHANNEL`, `CHANNEL_NOT_FOUND`, `ICE_FAILED` | defined for completeness; the current server does not send them on the WebSocket |
+| `ALREADY_JOINED`, `NOT_IN_CHANNEL`, `ICE_FAILED` | defined for completeness; the current server does not send them on the WebSocket |
 
 ### Subscriber renegotiation (server behaviour clients can rely on)
 

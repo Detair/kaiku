@@ -1598,11 +1598,15 @@ async fn revalidate_socket(
     Ok(())
 }
 
-/// The `voice_error` event for a failed voice request: a machine-readable
-/// `code` (contract C30) and a text without internal details.
+/// The `voice_error` event for a failed voice request.
+///
+/// It has a machine-readable `code` (contract C30) and a text without
+/// internal details. `joining`: the channel of the `voice_join` it answers,
+/// if it answers one.
 #[must_use]
-pub fn voice_error_event(e: &crate::voice::VoiceError) -> ServerEvent {
+pub fn voice_error_event(e: &crate::voice::VoiceError, joining: Option<Uuid>) -> ServerEvent {
     ServerEvent::VoiceError {
+        channel_id: joining,
         code: e.code().to_string(),
         message: e.client_message(),
     }
@@ -1833,6 +1837,10 @@ pub async fn handle_client_message(
         | ClientEvent::VoiceWebcamStart { .. }
         | ClientEvent::VoiceWebcamStop { .. }
         | ClientEvent::VoiceSetLayerPreference { .. } => {
+            let joining = match &event {
+                ClientEvent::VoiceJoin { channel_id } => Some(*channel_id),
+                _ => None,
+            };
             if let Err(e) = crate::voice::ws_handler::handle_voice_event_for_session(
                 &state.sfu,
                 &state.db,
@@ -1850,7 +1858,7 @@ pub async fn handle_client_message(
                     return Err(Box::new(e));
                 }
                 warn!("Voice event error: {}", e);
-                send_outbound(tx, OutboundMsg::Event(voice_error_event(&e))).await?;
+                send_outbound(tx, OutboundMsg::Event(voice_error_event(&e, joining))).await?;
             }
         }
 

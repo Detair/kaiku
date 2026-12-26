@@ -302,7 +302,12 @@ async fn handle_join(
     // Check if user has VIEW_CHANNEL and VOICE_CONNECT permissions
     let ctx = crate::permissions::require_channel_access(pool, user_id, channel_id)
         .await
-        .map_err(|e| map_permission_error(e, "voice join"))?;
+        .map_err(|e| match e {
+            crate::permissions::PermissionError::NotFound => {
+                VoiceError::ChannelNotFound(channel_id)
+            }
+            e => map_permission_error(e, "voice join"),
+        })?;
 
     if !ctx.has_permission(crate::permissions::GuildPermissions::VOICE_CONNECT) {
         return Err(VoiceError::Unauthorized);
