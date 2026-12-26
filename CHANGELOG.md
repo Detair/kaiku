@@ -8,14 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Roadmap Alignment
-- Current roadmap phase: v1.0 Family Release — target Christmas 2026 (see `../developer-guide/project/goals.md` Goal 8 and `../reviews/2026-10-22-v1-family-release-readiness.md`)
+- Current roadmap phase: v1.0 Family Release — target Christmas 2026
 - Roadmap last updated: 2026-10-22
 
 ### Milestone Metadata
 - Milestone: v1.0 Family Release (Goal 8)
-- Release note structure source: `docs/project/RELEASE_NOTES_TEMPLATE.md`
+- Release note structure source: `docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md`
 
 ### Added
+- `infra/scripts/upgrade-preflight.sh` compares the PostgreSQL version of your data with the one the new compose file starts, and says what to do when they do not match. PostgreSQL does not open the data of another major version.
+- `infra/scripts/backup.sh` can tell you when a backup fails: `BACKUP_ON_FAILURE` holds a command it then runs, for example a push message.
 - "I lost my phone / forgot my password" on the sign-in page: a recovery code plus your password, authenticator code or a fresh single sign-on starts a recovery that completes after the waiting period unless someone cancels it; it can name all your key phones as lost. At most three starts per waiting period.
 - "That wasn't me" on a security notice ends the sign-in or removes the device it names and blocks the password or code that was used. Without a key phone or passkey, it needs a session from before the event and an authenticator or recovery code.
 - Delayed account changes: securing an account ("Secure my account") or a recovery waits 24 hours (configurable up to 72), tells the account's phones, its recovery contact and the admins, and can be cancelled by any of them. The device that started it can only withdraw it.
@@ -97,6 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server and channel settings: rename and delete a channel, rename or delete your server (owner), leave a server (everyone else). Each asks first and names what it removes.
 
 ### Changed
+- The compose stack uses fixed versions of PostgreSQL (18.7), Valkey, RustFS and coturn instead of the latest ones, so an update of Kaiku no longer changes your database along the way. **Run `infra/scripts/upgrade-preflight.sh` before the next `docker compose up -d`;** if your data is from an older PostgreSQL, `POSTGRES_IMAGE` keeps it running (see the [upgrade playbook](docs/ops/upgrade-playbook.md)).
+- The upgrade and backup guides say what they left out: after new database migrations only the backup leads back to the previous version, and `infra/compose/.env` is in no backup, so keep a copy of it.
+- README, landing page and security guide no longer promise end-to-end encryption for v1.0. Connections are encrypted; whoever runs the server can read the messages stored on it.
 - The sign-in page puts passkey and phone first; the password field opens with "Sign in with a password".
 - **Breaking:** new accounts start by adding a passkey or a key phone (or an authenticator app) within 30 minutes; a password is optional, and registering no longer signs you in. Accounts that add nothing within 30 minutes are removed. The first admin of a new server adds a passkey or a key phone.
 - **Breaking for older apps:** after your password (or single sign-on), Kaiku asks you to confirm on your phone by scanning a code, or for your authenticator code if you have no key phone. Sessions created this way are limited to chat and calls. A wrong password, an unknown user name and an account without a second step all get the same answer. The desktop app receives single sign-on results through a page that hands a one-time code to the app.
@@ -224,6 +229,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- The server stops cleanly and within ten seconds when its container is stopped or restarted: running requests finish and the last logs and metrics are saved. Before, it was cut off.
 - Client: a chat-only sign-in without a passkey now says exactly how to add a passkey for the computer, in the banner and in the security settings.
 - Client: in the desktop app and in browsers other than Firefox, avatars are now round, icons have their intended size, selected options and primary buttons show their accent background, QR codes have a white background, and clickable items show a hand cursor. These styles were dropped from the app's CSS; Firefox already showed them.
 - The message for actions that need a full session now says that a computer needs a passkey sign-in and that a phone can do it in the Kaiku app.

@@ -1,6 +1,6 @@
 # Prometheus configuration for the Kaiku monitoring stack.
-# Scrapes metrics from the OTel Collector (spanmetrics + application metrics)
-# and the vc-server native Prometheus endpoint (future).
+# Scrapes the OTel Collector (spanmetrics + application metrics). The server
+# itself has no Prometheus endpoint.
 
 global:
   scrape_interval: 15s
@@ -15,10 +15,3 @@ scrape_configs:
     static_configs:
       - targets:
           - "otel-collector:8889"
-
-  # vc-server native Prometheus endpoint (instrumented in Phase 7)
-  # Kept here so the scrape config is ready when the endpoint is wired.
-  - job_name: vc-server
-    static_configs:
-      - targets:
-          - "vc-server:9090"

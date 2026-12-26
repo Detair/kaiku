@@ -125,7 +125,7 @@ manual_services_up() {
     -e PGPORT=5433 \
     -v postgres_dev_data:/bitnami/postgresql \
     -v "$PROJECT_ROOT/infra/docker/init-scripts:/docker-entrypoint-initdb.d:ro" \
-    docker.io/bitnami/postgresql:latest >/dev/null
+    docker.io/bitnami/postgresql@sha256:ba3a722cc92ac9117df59b3253734667e805fab90b01f4df50368f7964d44567 >/dev/null
 
   podman_cmd run -d \
     --name canis-dev-valkey \
@@ -133,7 +133,7 @@ manual_services_up() {
     --restart unless-stopped \
     -e ALLOW_EMPTY_PASSWORD=yes \
     -v valkey_dev_data:/bitnami/valkey/data \
-    docker.io/bitnami/valkey:latest >/dev/null
+    docker.io/bitnami/valkey@sha256:67111b663b484d6bc540890084215bc970ac0e7a9aa8f1c80cc6c26dd63df859 >/dev/null
 
   local i
   for i in $(seq 1 60); do

@@ -291,9 +291,14 @@ cd kaiku
 git fetch --tags && git checkout v<version>   # compose file and migrations of that release
 cd infra/compose
 # set KAIKU_VERSION=1.0.0-rc.5 in .env
-docker compose pull
+docker compose pull server web
 docker compose up -d
 ```
+
+The versions of the other services (PostgreSQL, Valkey, RustFS, coturn) are fixed
+in the compose file and change only with a release. Run
+`infra/scripts/upgrade-preflight.sh` before `up -d`: among other things it compares
+the PostgreSQL version of your data with the one the compose file starts.
 
 The server applies database migrations itself when it starts. Check
 `docker compose logs server` and `https://<your domain>/health` afterwards.

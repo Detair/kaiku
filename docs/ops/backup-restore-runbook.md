@@ -20,7 +20,22 @@ Backups land in `/var/lib/kaiku/backups` on the VPS. Both archives are
 integrity-checked (`gzip -t`) at creation time — an empty or truncated
 archive fails the run loudly instead of rotting silently.
 
-**Not covered:** Valkey (ephemeral: sessions/presence/rate-limit state —
+**Not covered, and you need it: `infra/compose/.env`.** It holds keys that
+exist nowhere else. Keep a copy in a password manager or another safe place off
+the host, and renew the copy whenever you change the file. Do not put it next to
+the backups: whoever finds both can read everything.
+
+| Without the old value of | a restored server loses |
+|---|---|
+| `MFA_ENCRYPTION_KEY` | all authenticator apps, SSO provider secrets, webhook signing secrets and webhook tokens |
+| `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | all sessions: everybody signs in again |
+| `AUTH_HMAC_KEY` (if set) | open sign-ins and phone setups |
+| `PUBLIC_URL` / `DOMAIN` (if changed) | all passkeys and key phones |
+
+The passwords for PostgreSQL, Valkey and the object storage are in it too; they
+can be set anew.
+
+**Not covered, acceptable:** Valkey (ephemeral: sessions/presence/rate-limit state —
 acceptable loss), Caddy certs (re-issued via ACME), monitoring data
 (Prometheus/Tempo/Loki — operational, not user data).
 
@@ -34,6 +49,11 @@ The repo cannot see the VPS; verify these once and tick them off:
 
 - [ ] Backup cron installed: `crontab -l` shows
       `0 3 * * * /opt/kaiku/infra/scripts/backup.sh >> /var/log/kaiku-backup.log 2>&1`
+- [ ] A copy of `infra/compose/.env` lies off the host and is up to date
+- [ ] You hear about a failed backup: `BACKUP_ON_FAILURE` in the cron line is a
+      shell command that runs when the backup fails, for example
+      `BACKUP_ON_FAILURE='curl -fsS -m 10 -d "Kaiku backup failed" https://ntfy.example.com/ops'`.
+      Try it once with `BACKUP_DIR=/proc`, which cannot work
 - [ ] Recent backups exist and are non-trivial:
       `ls -lah /var/lib/kaiku/backups | tail` (a fresh `.sql.gz` from last
       night, plausible size)
@@ -48,6 +68,9 @@ The repo cannot see the VPS; verify these once and tick them off:
 ## Restore: PostgreSQL
 
 ```bash
+# 0. On a new host: put your copy of .env back to infra/compose/.env first and
+#    start the stack once, with the same KAIKU_VERSION as before
+
 # 1. Stop the app server so nothing writes mid-restore
 docker stop canis-server
 

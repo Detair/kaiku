@@ -110,7 +110,8 @@ jobs:
       REDIS_URL: redis://localhost:6379
     services:
       postgres:
-        image: postgres:16
+        # Major versions of infra/compose/docker-compose.yml
+        image: postgres:18
         env:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: canis_test
@@ -122,7 +123,7 @@ jobs:
         ports:
           - 5432:5432
       valkey:
-        image: valkey/valkey:8
+        image: valkey/valkey:9
         options: >-
           --health-cmd "valkey-cli ping"
           --health-interval 10s

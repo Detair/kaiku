@@ -17,8 +17,21 @@
 #   RUSTFS_VOLUME=compose_rustfs_data   # docker volume holding object data
 #                                       # (verify: docker volume ls | grep rustfs)
 #   RUSTFS_RETENTION_DAYS=7
+#   BACKUP_ON_FAILURE=            # shell command to run when the backup fails,
+#                                 # e.g. 'curl -fsS -m 10 -d "Kaiku backup failed" https://ntfy.example.com/ops'
 
 set -euo pipefail
+
+# Tell somebody: a line in a log file is only seen by who looks there.
+on_exit() {
+    local rc=$?
+    if [ "$rc" -ne 0 ] && [ -n "${BACKUP_ON_FAILURE:-}" ]; then
+        sh -c "$BACKUP_ON_FAILURE" \
+            || echo "[$(date)] ERROR: BACKUP_ON_FAILURE failed as well" >&2
+    fi
+    exit "$rc"
+}
+trap on_exit EXIT
 
 BACKUP_DIR="${BACKUP_DIR:-/var/lib/kaiku/backups}"
 CONTAINER="${POSTGRES_CONTAINER:-canis-postgres}"

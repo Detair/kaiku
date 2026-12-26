@@ -28,7 +28,7 @@
 
 | Script | Purpose |
 |---|---|
-| `infra/scripts/backup.sh` | Daily postgres + RustFS backup (cron) |
+| `infra/scripts/backup.sh` | Daily postgres + RustFS backup (cron); runs `BACKUP_ON_FAILURE` when it fails |
 | `infra/scripts/upgrade-preflight.sh` | Pre-deploy safety gate |
 | `infra/scripts/deploy.sh` | Pulls and restarts the images over ssh, but for one fixed host: not for general use; see the [upgrade playbook](upgrade-playbook.md) for the generic steps |
 | `infra/scripts/setup-beta.sh` | Host provisioning for one fixed domain (set inside the script); builds the server image from the checkout. Not a general installer: see the [deployment guide](../admin-guide/ops/deployment.md) |

@@ -3,6 +3,8 @@
 # container's `exec ... sh -c '<cmd>'` just enough for the ops-script tests.
 #   FAKE_DOCKER_LOG   file that receives one line per invocation
 #   FAKE_DOCKER_MODE  "fail" => print nothing, exit 1 for `exec`
+#   FAKE_PG_DATA      major version of the data directory (default 18)
+#   FAKE_PG_IMAGE     major version of the compose file's image (default 18)
 set -u
 [ -n "${FAKE_DOCKER_LOG:-}" ] && echo "$*" >> "$FAKE_DOCKER_LOG"
 
@@ -20,6 +22,10 @@ case "${1:-}" in
             shift
         done
         case "$cmd" in
+            *PG_VERSION*)
+                echo "${FAKE_PG_DATA:-18}"
+                exit 0
+                ;;
             *PGPASSWORD=*'$POSTGRESQL_PASSWORD'*) ;;
             *)
                 echo "fake-docker: exec without PGPASSWORD=\$POSTGRESQL_PASSWORD (cmd: '$cmd')" >&2
@@ -44,6 +50,12 @@ case "${1:-}" in
         esac
         ;;
     volume) exit 1 ;;
+    compose) [ "$*" = "compose config --images postgres" ] && echo "fake/postgresql" ;;
+    run)
+        case "$*" in
+            *"--entrypoint postgres fake/postgresql --version") echo "postgres (PostgreSQL) ${FAKE_PG_IMAGE:-18}.7" ;;
+        esac
+        ;;
     inspect) echo "fake-container" ;;
     image) echo "fake-image" ;;
     *) ;;

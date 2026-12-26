@@ -46,21 +46,25 @@ HEALTH_URL=https://<your-domain>/health /opt/kaiku/infra/scripts/upgrade-preflig
 # Note the printed "Current server image" digest, and the running version:
 docker inspect canis-server --format '{{.Config.Image}}'   # your rollback target
 
-# 1. Fresh backup if the latest is more than a few hours old
-/opt/kaiku/infra/scripts/backup.sh
-
-# 2. Update the checkout (compose file and migrations of the new release)
+# 1. Update the checkout (compose file and migrations of the new release)
 cd /opt/kaiku && git fetch --tags && git checkout v<new-version>
 
-#    Run the preflight again now: its migration check (5) compares the
-#    checkout with the database, so it only says something about the new
-#    release after this step.
+#    Run the preflight again now: its migration check (5) and its PostgreSQL
+#    check (7) compare the checkout with the database, so they only say
+#    something about the new release after this step.
 HEALTH_URL=https://<your-domain>/health /opt/kaiku/infra/scripts/upgrade-preflight.sh
 
-# 3. Deploy the new release's images
+#    Fetch the new images while the old server is still running
 cd infra/compose
 #    set KAIKU_VERSION=<new-version> in .env (no leading "v")
 docker compose pull server web
+
+# 2. Stop the server and take a backup. After new migrations this backup is the
+#    only way back (Rollback B), so nothing may be written after it.
+docker stop canis-server
+/opt/kaiku/infra/scripts/backup.sh
+
+# 3. Start the new release
 docker compose up -d                     # add --profile monitoring if you run it
 
 # 4. Verify
@@ -104,20 +108,56 @@ after the next successful upgrade.
 
 ### B. New migrations ran (schema changed)
 
-There are **no down-migrations** in this project (zero `.down.sql` files —
-verified 2026-06-12). An applied migration cannot be reverted in place;
-rolling back the binary alone may crash against the newer schema.
+There is no way back within the database. The project has no down-migrations,
+and a server **refuses to start** on a database that contains migrations it does
+not know (`migration … was previously applied but is missing in the resolved
+migrations`). Going back to the previous image alone therefore never works.
 
-1. Go back to the previous version as in (A) — if the old server starts and works
-   against the new schema (additive migration), you're done.
-2. If it does not: restore the database from the pre-upgrade backup using
-   the **Restore: PostgreSQL** procedure in
-   `docs/ops/backup-restore-runbook.md`, then start the previous version.
-   Messages sent between backup and rollback are lost — this is why the
-   preflight refuses to run without a fresh backup.
+1. Stop the server: `docker stop canis-server`.
+2. Restore the database from the backup of step 2 with the **Restore:
+   PostgreSQL** procedure in [backup-restore-runbook.md](backup-restore-runbook.md).
+3. Start the previous version as in (A).
+
+Messages sent since that backup are lost, which is why it is taken with the
+server stopped. If the new version works apart from a bug you can live with,
+waiting for a fixed release loses nothing.
 
 ## After any rollback
 
 - Note what broke in the release's GitHub issue/PR before memories fade.
 - Keep the failed image digest for debugging; don't retry the upgrade
   until the cause is understood.
+
+## PostgreSQL major versions
+
+PostgreSQL opens only a data directory of its own major version. The compose
+file fixes the image (PostgreSQL 18), and `docker compose up -d` replaces a
+container as soon as the file names another image. If your data is older, the
+preflight fails at check 7 and prints two lines like
+
+```
+docker tag sha256:… kaiku-postgres:17
+and POSTGRES_IMAGE=kaiku-postgres:17 in /opt/kaiku/infra/compose/.env
+```
+
+Do both. The PostgreSQL you have then stays, and the Kaiku upgrade can go ahead.
+It gets no security fixes any more, so move the data soon.
+
+To move the data to the new major version:
+
+```bash
+cd /opt/kaiku/infra/compose
+docker stop canis-server
+/opt/kaiku/infra/scripts/backup.sh                       # note the .sql.gz it prints
+docker compose stop postgres && docker compose rm -f postgres
+docker volume ls | grep postgres                         # usually compose_postgres_data
+# Keep the old data: copy the volume, then empty the original
+docker run --rm -v compose_postgres_data:/from:ro -v kaiku_postgres_old:/to alpine cp -a /from/. /to/
+docker volume rm compose_postgres_data
+# Remove POSTGRES_IMAGE from .env, then start the new, empty PostgreSQL
+docker compose up -d postgres
+```
+
+Then load the dump with steps 2 to 5 of **Restore: PostgreSQL** in
+[backup-restore-runbook.md](backup-restore-runbook.md). Delete the volume
+`kaiku_postgres_old` only after some days without trouble.

@@ -8,6 +8,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "infra/compose/docker-compose.yml"
+COMPOSE_DEV = ROOT / "docker-compose.dev.yml"
+COMPOSE_DEV_SCRIPT = ROOT / "scripts/compose-dev.sh"
 ENV_BETA = ROOT / "infra/compose/.env.beta"
 SETUP_BETA = ROOT / "infra/scripts/setup-beta.sh"
 
@@ -92,6 +94,20 @@ def check_compose(content: str, errors: list[str]) -> None:
             errors.append("docker-compose.yml coturn block: networks must list only 'turn'")
 
 
+def check_pinned_images(content: str, label: str, errors: list[str]) -> None:
+    """Every image has a version or a digest, so `up -d` never changes it.
+
+    An override such as `${POSTGRES_IMAGE:-image}` counts with its default.
+    """
+    for ref in re.findall(r"^\s+image:\s*(\S+)", strip_comments(content), flags=re.MULTILINE):
+        image = re.sub(r"^\$\{\w+:-(.+)\}$", r"\1", ref)
+        if "@sha256:" in image:
+            continue
+        tag = image.rpartition("/")[2].partition(":")[2]
+        if tag in ("", "latest"):
+            errors.append(f"{label}: image without a version: {ref}")
+
+
 def check_env_beta(content: str, errors: list[str]) -> None:
     code = strip_comments(content)
     forbid_pattern(code, r"RATE_LIMIT_TRUST_PROXY(?!IES)", ".env.beta", errors)
@@ -113,6 +129,13 @@ def main() -> int:
 
     if compose_text:
         check_compose(compose_text, errors)
+        check_pinned_images(compose_text, "docker-compose.yml", errors)
+    dev_text = read_text(COMPOSE_DEV, errors)
+    check_pinned_images(dev_text, "docker-compose.dev.yml", errors)
+    # `make services-up` without compose starts the same images
+    for image in re.findall(r"bitnami/\w+@sha256:\w+", dev_text):
+        require_token(read_text(COMPOSE_DEV_SCRIPT, errors), image, "compose-dev.sh", errors)
+        require_token(compose_text, image, "docker-compose.yml", errors)
     if env_text:
         check_env_beta(env_text, errors)
     if setup_text:

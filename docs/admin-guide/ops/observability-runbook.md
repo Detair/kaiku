@@ -33,7 +33,7 @@ otel-collector:4317 (gRPC) / :4318 (HTTP)
 |--------|--------|-----------|
 | Traces | vc-server (`tracing` + `opentelemetry` crates) | 30 days (Tempo) |
 | RED metrics | spanmetrics connector (derived from traces) | 90 days (Prometheus TSDB) |
-| Application metrics | none yet: the server has no native Prometheus endpoint (the `vc-server` scrape job in `infra/monitoring/prometheus.yaml` is a placeholder and stays down) | — |
+| Application metrics | none yet: the server has no native Prometheus endpoint | — |
 | Structured logs | vc-server (`tracing-subscriber` OTLP layer) | 14 days (Loki) |
 | Crash / exception | Sentry SDK in the desktop/web client only; the server has no Sentry integration (its errors are in its logs and traces) | 90 days |
 
