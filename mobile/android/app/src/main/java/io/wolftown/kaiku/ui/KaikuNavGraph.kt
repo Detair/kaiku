@@ -2,7 +2,11 @@ package io.wolftown.kaiku.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -197,8 +201,12 @@ fun KaikuNavGraph(
     val context = androidx.compose.ui.platform.LocalContext.current
     val showOverlay = shouldShowVoiceOverlay(voiceChannelId, currentRoute)
 
+    // The bars below the screen keep clear of the navigation bar, so the screen above must not do it again.
+    val barsBelow = voiceEndNotice != null || showOverlay
+    val screenInsets = if (barsBelow) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).then(screenInsets)) {
             NavHost(navController = navController, startDestination = startDestination) {
                 composable("server_url") {
                     ServerUrlScreen(
@@ -452,33 +460,36 @@ fun KaikuNavGraph(
             }
         }
 
-        // Why a call ended on its own (rejoin failed, removed): every screen, with Rejoin where it applies.
-        voiceEndNotice?.let { notice ->
-            VoiceEndNoticeBar(
-                notice = notice,
-                onRejoin = { voiceOverlayViewModel.onRejoin() },
-                onDismiss = { voiceOverlayViewModel.onDismissNotice() }
-            )
-        }
+        // Below the screen, above the system's navigation bar (the app draws edge to edge).
+        if (barsBelow) Column(modifier = Modifier.navigationBarsPadding()) {
+            // Why a call ended on its own (rejoin failed, removed): every screen, with Rejoin where it applies.
+            voiceEndNotice?.let { notice ->
+                VoiceEndNoticeBar(
+                    notice = notice,
+                    onRejoin = { voiceOverlayViewModel.onRejoin() },
+                    onDismiss = { voiceOverlayViewModel.onDismissNotice() }
+                )
+            }
 
-        // Voice overlay bar — visible on non-voice screens when in a voice channel
-        if (showOverlay) {
-            VoiceOverlay(
-                channelName = voiceChannelName,
-                isMuted = voiceIsMuted,
-                status = voiceLinkState.statusText(),
-                onMuteToggle = { voiceOverlayViewModel.onToggleMute() },
-                onTap = {
-                    if (voiceIsCall) {
-                        context.startActivity(io.wolftown.kaiku.ui.call.CallIntents.screen(context))
-                    } else {
-                        voiceChannelId?.let { channelId ->
-                            navController.navigate("voice/$channelId") { launchSingleTop = true }
+            // Voice overlay bar — visible on non-voice screens when in a voice channel
+            if (showOverlay) {
+                VoiceOverlay(
+                    channelName = voiceChannelName,
+                    isMuted = voiceIsMuted,
+                    status = voiceLinkState.statusText(),
+                    onMuteToggle = { voiceOverlayViewModel.onToggleMute() },
+                    onTap = {
+                        if (voiceIsCall) {
+                            context.startActivity(io.wolftown.kaiku.ui.call.CallIntents.screen(context))
+                        } else {
+                            voiceChannelId?.let { channelId ->
+                                navController.navigate("voice/$channelId") { launchSingleTop = true }
+                            }
                         }
-                    }
-                },
-                onDisconnect = { voiceOverlayViewModel.onDisconnect() }
-            )
+                    },
+                    onDisconnect = { voiceOverlayViewModel.onDisconnect() }
+                )
+            }
         }
     }
 }
