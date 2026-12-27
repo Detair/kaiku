@@ -20,7 +20,8 @@
 #   - VALKEY_PASSWORD: URL-safe (hex) password, e.g. `openssl rand -hex 24`
 #   - CORS_ALLOWED_ORIGINS: https://<your domain>
 #   - S3_ACCESS_KEY/S3_SECRET_KEY: object storage credentials
-#   - PUBLIC_IP: public address of this host (voice media)
+#   - PUBLIC_IP or VOICE_ADVERTISE_ADDRESSES: address of this host (voice media)
+# infra/scripts/setup.sh writes a complete .env.
 
 # Images are pinned, so that `docker compose pull` or `up -d` never changes the
 # version of a service on its own. Raising a pin is part of a release
@@ -81,6 +82,8 @@ services:
       - TURN_CREDENTIAL=${TURN_CREDENTIAL:-}
       # Public address advertised for voice media (TURN cannot relay to private addresses)
       - PUBLIC_IP=${PUBLIC_IP:-}
+      # More addresses for voice media: IPs or host names, comma-separated
+      - VOICE_ADVERTISE_ADDRESSES=${VOICE_ADVERTISE_ADDRESSES:-}
       # Voice media binds inside the published UDP range below (same variables)
       - VOICE_UDP_PORT_MIN=${RTP_PORT_MIN:-10000}
       - VOICE_UDP_PORT_MAX=${RTP_PORT_MAX:-10100}
@@ -242,6 +245,9 @@ services:
     image: coturn/coturn:4.19.2
     container_name: canis-coturn
     restart: unless-stopped
+    # COTURN_REPLICAS=0 leaves it out (it needs a fixed public IP)
+    deploy:
+      replicas: ${COTURN_REPLICAS:-1}
     command:
       - "-n"
       - "--realm=${DOMAIN}"
