@@ -7,6 +7,7 @@
 import { noteMediaAnswer } from "@/stores/mediaAckHook";
 import { noteVoiceInbound, noteVoiceRefused } from "../voiceShutdownHook";
 import { loadServerFeatures, isHiddenChannel } from "@/stores/serverFeatures";
+import { loadOnce } from "@/lib/loadOnce";
 import { isTextLikeChannelType } from "@/lib/channelTypes";
 import { createStore } from "solid-js/store";
 import { codeIs } from "@/lib/errorCode";
@@ -1138,7 +1139,7 @@ async function handleReconnect(): Promise<void> {
 
   // C32: the server dropped our voice peer with the old socket; rejoin the
   // voice channel the user is still in (after the text re-subscription).
-  void import("@/stores/voice")
+  void loadVoice()
     .then(({ rejoinVoiceAfterReconnect }) => rejoinVoiceAfterReconnect())
     .catch((err) => console.error("[WS] Voice rejoin after reconnect failed:", err));
   // C33: a DM call may have ended (or been answered elsewhere) in the gap.
@@ -1265,6 +1266,13 @@ async function handleBrowserAuthRejected(): Promise<void> {
   tauri.endBrowserSession("expired");
 }
 
+/**
+ * The voice store, loaded once: "lost" and "up" must reach it in the order
+ * they happened. The other way round, voice believes the socket is down and
+ * a joined channel shows "reconnecting" until it gives up.
+ */
+const loadVoice = loadOnce(() => import("@/stores/voice"));
+
 function getSupervisor(): ConnectionSupervisor {
   supervisor ??= createConnectionSupervisor({
     driver: isTauri() ? nativeDriver : browserDriver,
@@ -1276,11 +1284,11 @@ function getSupervisor(): ConnectionSupervisor {
         // The voice peer goes with the socket: the voice owner shows
         // "reconnecting" and holds the recovery until the next
         // authenticated socket (C32), for channel and DM-call voice alike.
-        void import("@/stores/voice")
+        void loadVoice()
           .then(({ noteSignallingLost }) => noteSignallingLost())
           .catch((err) => console.warn("[WS] Voice signalling-lost hook failed:", err));
       } else {
-        void import("@/stores/voice")
+        void loadVoice()
           .then(({ noteSignallingUp }) => noteSignallingUp())
           .catch((err) => console.warn("[WS] Voice signalling-up hook failed:", err));
       }

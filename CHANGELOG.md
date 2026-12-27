@@ -322,6 +322,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Web: joining a voice channel after loading the page no longer sometimes stays on "Reconnecting..." with screen sharing and camera switched off, although the connection works.
 - Android: when your sign-in has expired, the app opens the sign-in page again. On slower phones and tablets it could stay on a start page that only said "Couldn't load your servers."
 - Android: signing in with Enter on a hardware keyboard no longer also opens the recovery page in the browser.
 - Android voice: the app no longer crashes when someone in the voice channel shares their screen; the shared screen shows.
