@@ -263,23 +263,25 @@ fun LoginScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        TextButton(onClick = { viewModel.serverPageUrl("/recover")?.let { openPage(context, it) } }) {
+        // Off while signing in: the focus of the disabled password field would move to the first of these
+        // still on, and releasing Enter on a hardware keyboard would press it (the browser opened).
+        TextButton(enabled = !busy, onClick = { viewModel.serverPageUrl("/recover")?.let { openPage(context, it) } }) {
             Text(stringResource(R.string.auth_login_lost_phone))
         }
-        TextButton(onClick = { viewModel.serverPageUrl("/secure-account")?.let { openPage(context, it) } }) {
+        TextButton(enabled = !busy, onClick = { viewModel.serverPageUrl("/secure-account")?.let { openPage(context, it) } }) {
             Text(stringResource(R.string.auth_login_secure_account))
         }
 
         Spacer(modifier = Modifier.height(12.dp))
 
         if (uiState.registrationOpen) {
-            TextButton(onClick = onNavigateToRegister) {
+            TextButton(onClick = onNavigateToRegister, enabled = !busy) {
                 Text(stringResource(R.string.auth_go_to_register))
             }
         }
 
         if (uiState.registrationCheckFailed) {
-            TextButton(onClick = viewModel::onRetryRegistrationCheck) {
+            TextButton(onClick = viewModel::onRetryRegistrationCheck, enabled = !busy) {
                 Text(stringResource(R.string.auth_register_check_retry))
             }
         }
