@@ -77,6 +77,7 @@ beforeEach(() => {
 afterEach(async () => {
   cleanup();
   forgetSignInServer();
+  localStorage.removeItem("kaiku:last-server");
   await leaveFlow();
   setAuthState({ error: null, isLoading: false, user: null });
 });
@@ -85,6 +86,7 @@ async function renderAt(path: string) {
   // The desktop reaches the register page from the sign-in page, which has
   // named its server by then (the page's own origin is never a server).
   if (path === "/register") setSignInServer("https://chat.example.com");
+  else if (tauriMode.on) localStorage.setItem("kaiku:last-server", "https://chat.example.com");
   window.history.pushState({}, "", path);
   render(() => (
     <Router>

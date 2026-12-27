@@ -363,11 +363,19 @@ let nativeAuthInfo: NativeAuthInfo | null = null;
 let nativeSessionExpiryReported = false;
 let nativeExpiryReason: "expired" | "reused" | null = null;
 
+/** localStorage: the server the desktop app used last (it survives a sign-out). */
+export const LAST_SERVER_KEY = "kaiku:last-server";
+
 /** Cache (or clear) the auth info handed out by the Rust session. */
 export function setNativeAuthInfo(info: NativeAuthInfo | null): void {
   nativeAuthInfo = info;
   if (info) {
     browserState.serverUrl = info.server_url;
+    try {
+      localStorage.setItem(LAST_SERVER_KEY, info.server_url);
+    } catch {
+      // Storage blocked: the sign-in page asks for the address next time.
+    }
     nativeSessionExpiryReported = false;
     nativeExpiryReason = null;
   }

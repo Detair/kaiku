@@ -10,6 +10,7 @@ import { notifications } from "./en/notifications";
 import { onboarding } from "./en/onboarding";
 import { security } from "./en/security";
 import { settings } from "./en/settings";
+import { signInServer } from "./en/signInServer";
 import { voice } from "./en/voice";
 import { pages } from "./en/pages";
 
@@ -22,4 +23,5 @@ export const enLazy = {
   ...notifications,
   ...security,
   ...pages,
+  ...signInServer,
 } as const;
