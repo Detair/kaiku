@@ -606,7 +606,9 @@ export async function fetchServerSettings(
   serverUrl: string,
 ): Promise<ServerSettings> {
   const baseUrl = serverUrl.replace(/\/+$/, "");
-  const resp = await fetch(`${baseUrl}/api/settings`);
+  // A server that answers from another address is not the one asked for: what
+  // is typed next would go there.
+  const resp = await fetch(`${baseUrl}/api/settings`, { redirect: "error" });
   if (!resp.ok) {
     throw new Error(`Failed to fetch server settings: ${resp.status}`);
   }

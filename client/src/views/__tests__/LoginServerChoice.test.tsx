@@ -136,6 +136,37 @@ describe("the desktop app's server", () => {
     expect(signInServer()).toBe("https://two.example.com");
   });
 
+  it("does not carry a typed password over to another server", async () => {
+    localStorage.setItem(LAST, "https://one.example.com");
+    renderLogin();
+    fireEvent.input(await screen.findByPlaceholderText("Enter your username"), { target: { value: "alice" } });
+    fireEvent.click(screen.getByTestId("login-show-password"));
+    fireEvent.input(screen.getByPlaceholderText("Enter your password"), { target: { value: "for-one" } });
+
+    // Looking and going back keeps what was typed.
+    fireEvent.click(screen.getByTestId("login-change-server"));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect((screen.getByPlaceholderText("Enter your password") as HTMLInputElement).value).toBe("for-one");
+
+    fireEvent.click(screen.getByTestId("login-change-server"));
+    await enter("two.example.com");
+    await screen.findByText("Server: two.example.com");
+    expect((screen.getByPlaceholderText("Enter your username") as HTMLInputElement).value).toBe("");
+    fireEvent.click(screen.getByTestId("login-show-password"));
+    expect((screen.getByPlaceholderText("Enter your password") as HTMLInputElement).value).toBe("");
+  });
+
+  it("shows no form before the app has said which server it uses", async () => {
+    localStorage.setItem(LAST, "https://one.example.com");
+    let answer: (url: string | null) => void = () => {};
+    api.getDefaultServerUrl.mockReturnValue(new Promise((r) => { answer = r; }));
+    renderLogin();
+    expect(screen.queryByPlaceholderText("Enter your username")).toBeNull();
+    answer("https://two.example.com");
+    await screen.findByText("Server: two.example.com");
+    expect(screen.getByPlaceholderText("Enter your username")).toBeTruthy();
+  });
+
   it("the browser keeps its own server and never asks", async () => {
     tauriMode.on = false;
     localStorage.setItem(LAST, "https://elsewhere.example.com");

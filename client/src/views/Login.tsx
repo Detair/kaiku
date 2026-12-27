@@ -153,6 +153,12 @@ const Login: Component = () => {
   const useServer = (url: string) => {
     setLocalError("");
     clearError();
+    if (url !== serverUrl()) {
+      // What was typed belongs to the other server: it must not be sent here.
+      setUsername("");
+      setPassword("");
+      setPasswordShown(false);
+    }
     chooseServer(url);
     setServerUrl(url);
     setChangingServer(false);
@@ -617,7 +623,7 @@ const Login: Component = () => {
               />
             </LazyErrorBoundary>
           </Match>
-          <Match when={loginFlow().step === "form"}>
+          <Match when={overrideSettled() && loginFlow().step === "form"}>
           <Show when={desktop && serverUrl()}>
             <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary">
               <span class="min-w-0 truncate" title={serverUrl()}>
