@@ -59,10 +59,13 @@
                 <h3 style="margin-top: 2rem; color: var(--accent-primary);">1. Data Collection and Usage</h3>
                 <p>When you use the Kaiku application:</p>
                 <ul style="padding-left: 20px;">
-                    <li><strong>End-to-End Encryption:</strong> All relevant communication information (voice, video,
-                        messages)
-                        is fully encrypted. We cannot and do not intercept, store, or analyze the content of your
-                        communications.</li>
+                    <li><strong>Encrypted Connections:</strong> Everything between the apps and the server is encrypted
+                        on the way: TLS 1.3 for messages and files, DTLS-SRTP for voice and video.</li>
+                    <li><strong>What the Server Can Read:</strong> Messages and files are stored in plain text, so
+                        whoever runs the server can read them. Voice and video are decrypted there to be forwarded. If
+                        you host Kaiku yourself, we have no access to your server.</li>
+                    <li><strong>No End-to-End Encryption Yet:</strong> It would hide your content from the server as
+                        well. It is planned, but not active.</li>
                     <li><strong>Metadata Logging:</strong> We do collect and log certain operational metadata. This data
                         is
                         logged strictly to ensure the service is running properly, to identify potential bottlenecks,
