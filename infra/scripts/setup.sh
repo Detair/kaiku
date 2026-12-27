@@ -59,8 +59,13 @@ is_ipv4() {
     for part in "${parts[@]}"; do [ "$((10#$part))" -le 255 ] || return 1; done
 }
 
-start() {
+# In a subshell: it changes the folder and clears variables.
+start() (
     cd "$COMPOSE_DIR"
+    # Exported variables would win over .env, and the next start without them
+    # would no longer fit the data.
+    local name
+    while IFS= read -r name; do unset "$name"; done < <(sed -n 's/^\([A-Z_][A-Z0-9_]*\)=.*/\1/p' "$ENV_FILE")
     docker compose pull
     # The server looks for the bucket once, at its start: make it first.
     docker compose up -d rustfs
@@ -69,7 +74,7 @@ start() {
     for _ in $(seq 1 "${WAIT_TRIES:-60}"); do
         # A bucket that exists already answers 200 too.
         # shellcheck disable=SC2016 # expanded inside the container
-        code="$(docker compose exec -T rustfs sh -c 'curl -sS -o /dev/null -w "%{http_code}" -X PUT \
+        code="$(docker compose exec -T rustfs sh -c 'curl -sS --max-time 10 -o /dev/null -w "%{http_code}" -X PUT \
             --aws-sigv4 aws:amz:us-east-1:s3 --user "$RUSTFS_ACCESS_KEY:$RUSTFS_SECRET_KEY" \
             "http://localhost:9000/$1"' _ "$BUCKET" 2>/dev/null || true)"
         if [ "$code" = 200 ]; then made=1; break; fi
@@ -79,11 +84,11 @@ start() {
     docker compose up -d
     echo "Waiting for the server ..."
     for _ in $(seq 1 "${WAIT_TRIES:-60}"); do
-        if docker compose exec -T server curl -sf -o /dev/null http://localhost:8080/health 2>/dev/null; then return; fi
+        if docker compose exec -T server curl -sf --max-time 10 -o /dev/null http://localhost:8080/health 2>/dev/null; then exit 0; fi
         sleep 2
     done
     die "the server did not come up. See: cd $COMPOSE_DIR && docker compose logs server"
-}
+)
 
 instructions() {
     local turn_ports=""
@@ -104,6 +109,7 @@ DONE
 }
 
 # --- Check everything before anything is written -------------------------------
+[ "$RESUME$START" != 10 ] || die "--resume starts the server: leave out --no-start"
 if [ "$START" = 1 ]; then
     docker compose version >/dev/null 2>&1 || die "Docker with Compose v2 is missing: https://docs.docker.com/engine/install/"
     case "$(uname -m)" in
@@ -125,7 +131,8 @@ fi
 command -v openssl >/dev/null || die "openssl is missing"
 if command -v docker >/dev/null; then
     # New secrets do not open the data of an installation from another folder.
-    old="$(docker volume ls -q 2>/dev/null | grep -E "^${COMPOSE_PROJECT_NAME:-$(basename "$COMPOSE_DIR")}_(postgres|rustfs|valkey)_data\$" || true)"
+    volumes="$(docker volume ls -q)" || die "Docker does not answer. Is it running, and may you use it (try with sudo)?"
+    old="$(grep -E "^${COMPOSE_PROJECT_NAME:-$(basename "$COMPOSE_DIR")}_(postgres|rustfs|valkey)_data\$" <<<"$volumes" || true)"
     [ -z "$old" ] || die "this machine already has the data of a Kaiku server ($(echo $old)). Use the .env that belongs to it"
 fi
 

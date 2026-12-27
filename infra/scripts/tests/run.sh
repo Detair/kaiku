@@ -311,6 +311,13 @@ check "setup start: a server that does not start is a failure" test $? -eq 1
 check "setup start: no account hints then" bash -c '! grep -q setup-code <<<"$1"' _ "$out"
 setup "$SETUP/none" --resume >/dev/null
 check "setup resume: needs a .env" test $? -eq 1
+setup "$SETUP/nobucket" --resume --no-start >/dev/null
+check "setup resume: not together with --no-start" test $? -eq 1
+out=$(FAKE_DOCKER_DOWN=1 setup "$SETUP/down" "${HOME_ARGS[@]}")
+check "setup: Docker does not answer: failure" test $? -eq 1
+check "setup: Docker does not answer: writes nothing" test ! -e "$SETUP/down/.env"
+POSTGRES_PASSWORD=exported FAKE_DOCKER_ENV_LOG="$SETUP/env.log" setup "$SETUP/nobucket" --resume >/dev/null
+check "setup: .env wins over exported variables" test "$(sort -u "$SETUP/env.log")" = "pg="
 out=$(FAKE_DOCKER_VOLUMES=second_postgres_data setup "$SETUP/second" "${HOME_ARGS[@]}")
 check "setup: data of another installation is a failure" test $? -eq 1
 check "setup: data of another installation: writes nothing" test ! -e "$SETUP/second/.env"

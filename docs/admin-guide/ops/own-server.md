@@ -33,7 +33,7 @@ should be comfortable with a Linux command line and your router's settings.
   address too and no longer find the public one by the name. In that case give it a second
   name that your home DNS does not answer, or your fixed public address: set
   `VOICE_ADVERTISE_ADDRESSES=<second name or public address>,<address in your network>` in
-  `infra/compose/.env` and run `docker compose up -d`.
+  `infra/compose/.env` and run `(cd infra/compose && docker compose up -d)`.
 
 ## Set it up
 
