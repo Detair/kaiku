@@ -61,8 +61,9 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    loop), the last line need not be the newest code: run `kaiku-admin setup-code`.
 2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
    shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
-   user name and a password. Use the browser for this account: the desktop and Android
-   apps cannot create the first account.
+   user name and a password. Use the browser for this account: there you can add a
+   passkey directly (the desktop app registers too, but then needs a phone as the key; the
+   Android app cannot create the first account).
 3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
    If you do not, the account is removed again (like every new account that binds nothing in
    30 minutes); the server then has no account, and within a minute it writes a new

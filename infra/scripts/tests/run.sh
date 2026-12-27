@@ -244,7 +244,7 @@ setup() { # setup <directory> <options...>
     local dir="$1"
     shift
     mkdir -p "$dir"
-    COMPOSE_DIR="$dir" BUCKET_TRIES=1 "$SCRIPTS/setup.sh" "$@" </dev/null 2>&1
+    COMPOSE_DIR="$dir" WAIT_TRIES=1 "$SCRIPTS/setup.sh" "$@" </dev/null 2>&1
 }
 value() { sed -n "s/^$2=//p" "$1/.env"; } # value <directory> <variable>
 HOME_ARGS=(--domain chat.example.com --email me@example.com --version v1.2.3-rc.1 --lan-ip 192.168.1.20)
@@ -296,10 +296,24 @@ refused "a wrong IP" "${HOME_ARGS[@]}" --public-ip 203.0.113.500
 FAKE_DOCKER_BUCKET=200 setup "$SETUP/start" "${HOME_ARGS[@]}" >/dev/null
 check "setup start: exit 0" test $? -eq 0
 check "setup start: storage, bucket, then the rest" test "$(grep -o 'up -d.*\|exec -T rustfs' "$FAKE_DOCKER_LOG" | tr '\n' ',')" = "up -d rustfs,exec -T rustfs,up -d,"
+check "setup start: waits for the server" grep -q "exec -T server curl" "$FAKE_DOCKER_LOG"
 : >"$FAKE_DOCKER_LOG"
 out=$(FAKE_DOCKER_BUCKET=503 setup "$SETUP/nobucket" "${HOME_ARGS[@]}")
 check "setup start: no storage is a failure" test $? -eq 1
 check "setup start: says where to look" grep -q "logs rustfs" <<<"$out"
+before=$(cat "$SETUP/nobucket/.env")
+out=$(setup "$SETUP/nobucket" --resume)
+check "setup resume: exit 0" test $? -eq 0
+check "setup resume: .env untouched" test "$(cat "$SETUP/nobucket/.env")" = "$before"
+check "setup resume: names the address" grep -q "Open https://chat.example.com" <<<"$out"
+out=$(FAKE_DOCKER_SERVER_DOWN=1 setup "$SETUP/nobucket" --resume)
+check "setup start: a server that does not start is a failure" test $? -eq 1
+check "setup start: no account hints then" bash -c '! grep -q setup-code <<<"$1"' _ "$out"
+setup "$SETUP/none" --resume >/dev/null
+check "setup resume: needs a .env" test $? -eq 1
+out=$(FAKE_DOCKER_VOLUMES=second_postgres_data setup "$SETUP/second" "${HOME_ARGS[@]}")
+check "setup: data of another installation is a failure" test $? -eq 1
+check "setup: data of another installation: writes nothing" test ! -e "$SETUP/second/.env"
 
 if [ "$FAILED" -gt 0 ]; then
     echo "$FAILED check(s) failed"

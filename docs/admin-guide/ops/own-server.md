@@ -5,7 +5,7 @@ should be comfortable with a Linux command line and your router's settings.
 
 ## What you need
 
-- A Linux machine that stays on, with [Docker](https://docs.docker.com/engine/install/)
+- A Linux machine with an x86-64 processor (no ARM such as a Raspberry Pi yet) that stays on, with [Docker](https://docs.docker.com/engine/install/)
   (Compose v2 included), `git`, `openssl` and `curl`. 2 CPU cores and 2 GB of memory are plenty.
 - A domain name that leads to it. For a connection whose address changes, a
   dynamic DNS name works (many routers keep one up to date).
@@ -29,7 +29,11 @@ should be comfortable with a Linux command line and your router's settings.
   (such as Cloudflare's orange cloud) or an HTTP tunnel does not carry voice.
 - Some routers do not let you open your own public name from inside your network. If
   `https://<your name>` only fails at home, let your router or home DNS answer the
-  name with the machine's address in your network.
+  name with the machine's address in your network. The voice server may then see that
+  address too and no longer find the public one by the name. In that case give it a second
+  name that your home DNS does not answer, or your fixed public address: set
+  `VOICE_ADVERTISE_ADDRESSES=<second name or public address>,<address in your network>` in
+  `infra/compose/.env` and run `docker compose up -d`.
 
 ## Set it up
 
@@ -46,7 +50,8 @@ runs the TURN server. `infra/scripts/setup.sh --help` lists all options.
 The script writes `infra/compose/.env` with fresh secrets and starts everything. Keep a
 copy of that file somewhere else: without it a backup cannot be used in full. The
 script does not install Docker, does not touch your firewall and never changes an
-existing `.env`.
+existing `.env`. If it stopped half-way (for example during the download), run
+`infra/scripts/setup.sh --resume`: it keeps the `.env` and does the rest.
 
 ## Your account and your friends
 
@@ -63,7 +68,8 @@ existing `.env`.
 3. Your friends get accounts from you ([creating accounts](creating-accounts.md)), or you
    open registration in the set-up wizard.
 4. Install the apps from the [releases page](https://github.com/Detair/kaiku/releases) and
-   enter your name, for example `chat.example.com`, as the server address.
+   enter exactly the name you set up, for example `chat.example.com`, as the server address.
+   Passkeys do not work under another name of the same server.
 
 ## Check voice
 
