@@ -1,6 +1,7 @@
 package io.wolftown.kaiku.ui
 
 import io.wolftown.kaiku.data.keydevice.AppEntry
+import io.wolftown.kaiku.data.local.AuthSession
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -34,6 +35,28 @@ class SignedOutRedirectTest {
         assertNull(signedOutRedirect(AppEntry.WAITING_SETUP, null))
     }
 
+    @Test fun `a signed-out phone leaves every screen that needs a session`() {
+        for (route in routes) {
+            val allowed = route in setOf(
+                "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
+                SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE,
+            )
+            assertEquals(route, !allowed, needsSignIn(AuthSession.LoggedOut, route))
+            assertEquals(route, false, needsSignIn(AuthSession.LoggedIn("u1", 1), route))
+        }
+    }
+
+    /**
+     * The session can end before the first route is known (a slow start with an expired session):
+     * nothing to leave yet, so the guard has to look again when the route arrives.
+     */
+    @Test fun `the sign-in guard looks again when the route becomes known`() {
+        assertEquals(false, needsSignIn(AuthSession.LoggedOut, null))
+        assertEquals(true, needsSignIn(AuthSession.LoggedOut, "home"))
+        val guard = navGraphSource().substringBefore("if (needsSignIn(").substringAfterLast("LaunchedEffect(")
+        assertEquals("isLoggedIn, currentRoute", guard.substringBefore(")"))
+    }
+
     @Test fun `the start opens the route of the entry`() {
         assertEquals("home", entryRoute(AppEntry.HOME))
         assertEquals(CONFIRM_ROUTE, entryRoute(AppEntry.CONFIRM_ITS_YOU))
@@ -45,16 +68,19 @@ class SignedOutRedirectTest {
 
     /** The start and the navigation both go by the one function; neither looks at the phase itself. */
     @Test fun `the start and the navigation ask the one entry`() {
-        val root = generateSequence(java.io.File("").absoluteFile) { it.parentFile }
-            .map { java.io.File(it, "src/main/java/io/wolftown/kaiku") }
-            .first { it.isDirectory }
-        val activity = java.io.File(root, "ui/MainActivity.kt").readText()
+        val activity = java.io.File(sourceRoot(), "ui/MainActivity.kt").readText()
         val start = activity.substringAfter("private fun resolveStartDestination()").substringBefore("\n    }")
         assertEquals(true, start.contains("keyDevices.entry(") && start.contains("entryRoute(entry)"))
-        val nav = java.io.File(root, "ui/KaikuNavGraph.kt").readText()
+        val nav = navGraphSource()
         for (src in listOf(start, nav)) {
             assertEquals(false, src.contains("KeyDevicePhase.") || src.contains("KeyDeviceState."))
         }
         assertEquals(true, nav.contains("signedOutRedirect(entry, currentRoute)"))
     }
+
+    private fun sourceRoot() = generateSequence(java.io.File("").absoluteFile) { it.parentFile }
+        .map { java.io.File(it, "src/main/java/io/wolftown/kaiku") }
+        .first { it.isDirectory }
+
+    private fun navGraphSource() = java.io.File(sourceRoot(), "ui/KaikuNavGraph.kt").readText()
 }

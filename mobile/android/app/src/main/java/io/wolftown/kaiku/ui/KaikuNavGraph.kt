@@ -23,6 +23,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import io.wolftown.kaiku.data.keydevice.AppEntry
+import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.ui.auth.ConfirmItsYouScreen
 import io.wolftown.kaiku.domain.ScanMode
@@ -85,13 +86,14 @@ fun KaikuNavGraph(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Auth guard: redirect to login when logged out from an authenticated screen
-    val authRoutes = setOf(
-        "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE,
-        CONFIRM_ROUTE, SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE,
-    )
-    LaunchedEffect(isLoggedIn) {
-        if (!isLoggedIn && currentRoute != null && currentRoute !in authRoutes) {
+    // Auth guard: redirect to login when logged out from an authenticated screen. Also keyed on the
+    // route: at a slow start the server can refuse the stored session before the first route is
+    // known, and only the route's arrival can then lead away from "home".
+    val authRoutes = SIGNED_OUT_ROUTES
+    LaunchedEffect(isLoggedIn, currentRoute) {
+        // The session itself, not isLoggedIn: that one follows a sign-in a moment later, while
+        // the sign-in screen may already have opened "home".
+        if (needsSignIn(authState.session.value, currentRoute)) {
             navController.navigate("login") {
                 popUpTo(0) { inclusive = true }
             }
@@ -499,6 +501,13 @@ internal val SETUP_ROUTES = setOf(SCAN_SETUP_ROUTE, SETUP_FLOW_ROUTE, SETUP_PEND
 
 /** The routes of a sign-in without this phone's key, and of choosing its server. */
 internal val SIGN_IN_ROUTES = setOf("login", "register", "change_password", "server_url")
+
+/** Every route a signed-out phone may be on. */
+internal val SIGNED_OUT_ROUTES = SIGN_IN_ROUTES + SETUP_ROUTES + CONFIRM_ROUTE
+
+/** Whether [route] needs a signed-in [session] that is not there; false while the route is not known yet. */
+internal fun needsSignIn(session: AuthSession, route: String?): Boolean =
+    session !is AuthSession.LoggedIn && route != null && route !in SIGNED_OUT_ROUTES
 
 /**
  * Where a signed-out phone on [route] has to go instead, by its [entry] ([io.wolftown.kaiku.data.keydevice.appEntry]);
