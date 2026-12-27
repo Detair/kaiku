@@ -9,6 +9,7 @@
 #   FAKE_DOCKER_LOGS_FAIL   "1" => `docker logs` fails
 #   FAKE_DOCKER_SCRIPT_LOAD  what `valkey-cli SCRIPT LOAD` prints (default: a hash)
 #   FAKE_DOCKER_VALKEY_EXEC_FAIL  "1" => `exec` into the Valkey container fails
+#   FAKE_DOCKER_BUCKET  HTTP status of the bucket request in rustfs (default 200)
 set -u
 [ -n "${FAKE_DOCKER_LOG:-}" ] && echo "$*" >> "$FAKE_DOCKER_LOG"
 
@@ -75,6 +76,9 @@ case "${1:-}" in
     volume) exit 1 ;;
     compose)
         if [ "$*" = "compose config --images postgres" ]; then echo "fake/postgresql"; fi
+        case "$*" in
+            "compose exec -T rustfs"*) printf '%s' "${FAKE_DOCKER_BUCKET:-200}" ;;
+        esac
         ;;
     run)
         case "$*" in
