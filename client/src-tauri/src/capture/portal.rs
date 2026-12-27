@@ -272,8 +272,7 @@ mod dbus {
 
     use futures::StreamExt;
     use tracing::info;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-    use zbus::{Connection, Proxy};
+    use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Proxy, Variant};
 
     use super::{BusError, PortalAnswer, PortalBus, PortalCall, PortalError, PortalValue};
 
@@ -347,7 +346,7 @@ mod dbus {
         }
     }
 
-    fn results_of(raw: &HashMap<String, OwnedValue>) -> HashMap<String, PortalValue> {
+    fn results_of(raw: &HashMap<String, OwnedVariant>) -> HashMap<String, PortalValue> {
         let mut out = HashMap::new();
         if let Some(v) = raw.get("session_handle") {
             if let Ok(s) = <&str>::try_from(&**v) {
@@ -355,7 +354,7 @@ mod dbus {
             }
         }
         if let Some(v) = raw.get("streams") {
-            if let Ok(list) = Vec::<(u32, HashMap<String, OwnedValue>)>::try_from(v.clone()) {
+            if let Ok(list) = Vec::<(u32, HashMap<String, OwnedVariant>)>::try_from(v.clone()) {
                 let streams = list
                     .into_iter()
                     .map(|(node, props)| {
@@ -392,26 +391,29 @@ mod dbus {
 
             let proxy = self.proxy().await?;
             let session_token = self.next_token();
-            let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-            options.insert("handle_token", Value::from(token.as_str()));
+            let mut options: HashMap<&str, Variant<'_>> = HashMap::new();
+            options.insert("handle_token", Variant::from(token.as_str()));
             let _: OwnedObjectPath = match &call {
                 PortalCall::CreateSession => {
-                    options.insert("session_handle_token", Value::from(session_token.as_str()));
+                    options.insert(
+                        "session_handle_token",
+                        Variant::from(session_token.as_str()),
+                    );
                     proxy.call("CreateSession", &(options,)).await
                 }
                 PortalCall::SelectSources {
                     session,
                     cursor_mode,
                 } => {
-                    let path = zbus::zvariant::ObjectPath::try_from(session.as_str())
+                    let path = ObjectPath::try_from(session.as_str())
                         .map_err(|e| BusError::Other(e.to_string()))?;
-                    options.insert("types", Value::from(1u32 | 2u32));
-                    options.insert("multiple", Value::from(false));
-                    options.insert("cursor_mode", Value::from(*cursor_mode));
+                    options.insert("types", Variant::from(1u32 | 2u32));
+                    options.insert("multiple", Variant::from(false));
+                    options.insert("cursor_mode", Variant::from(*cursor_mode));
                     proxy.call("SelectSources", &(path, options)).await
                 }
                 PortalCall::Start { session } => {
-                    let path = zbus::zvariant::ObjectPath::try_from(session.as_str())
+                    let path = ObjectPath::try_from(session.as_str())
                         .map_err(|e| BusError::Other(e.to_string()))?;
                     proxy.call("Start", &(path, "", options)).await
                 }
@@ -422,7 +424,7 @@ mod dbus {
                 .next()
                 .await
                 .ok_or_else(|| BusError::Other("no answer from the portal".into()))?;
-            let (code, raw): (u32, HashMap<String, OwnedValue>) = message
+            let (code, raw): (u32, HashMap<String, OwnedVariant>) = message
                 .body()
                 .deserialize()
                 .map_err(|e| BusError::Other(e.to_string()))?;
@@ -438,16 +440,70 @@ mod dbus {
         }
 
         async fn open_pipewire_remote(&mut self, session: &str) -> Result<OwnedFd, BusError> {
-            let path = zbus::zvariant::ObjectPath::try_from(session)
-                .map_err(|e| BusError::Other(e.to_string()))?;
-            let options: HashMap<&str, Value<'_>> = HashMap::new();
-            let fd: zbus::zvariant::OwnedFd = self
+            let path = ObjectPath::try_from(session).map_err(|e| BusError::Other(e.to_string()))?;
+            let options: HashMap<&str, Variant<'_>> = HashMap::new();
+            let fd: zbus::OwnedFd = self
                 .proxy()
                 .await?
                 .call("OpenPipeWireRemote", &(path, options))
                 .await
                 .map_err(|e| bus_err(&e))?;
             Ok(fd.into())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn owned(value: Variant<'_>) -> OwnedVariant {
+            OwnedVariant::try_from(value).unwrap()
+        }
+
+        #[test]
+        fn reads_the_session_and_the_streams_of_an_answer() {
+            let props = HashMap::from([("source_type".to_string(), owned(Variant::from(2u32)))]);
+            let raw = HashMap::from([
+                (
+                    "session_handle".to_string(),
+                    owned(Variant::from("/session/1")),
+                ),
+                (
+                    "streams".to_string(),
+                    owned(Variant::from(vec![(57u32, props)])),
+                ),
+            ]);
+
+            let results = results_of(&raw);
+
+            assert_eq!(
+                results.get("session_handle"),
+                Some(&PortalValue::Str("/session/1".into()))
+            );
+            assert_eq!(
+                results.get("streams"),
+                Some(&PortalValue::Streams(vec![(57, 2)]))
+            );
+        }
+
+        /// Live check against this desktop's portal, up to the point where it
+        /// would ask the user: `cargo test -- --ignored live_portal`.
+        #[tokio::test]
+        #[ignore = "needs a desktop portal"]
+        async fn live_portal_opens_a_session() {
+            let mut bus = ZbusPortal::connect().await.unwrap();
+            let (code, results) = bus.request(PortalCall::CreateSession).await.unwrap();
+            assert_eq!(code, 0);
+            let Some(PortalValue::Str(session)) = results.get("session_handle").cloned() else {
+                panic!("no session handle: {results:?}");
+            };
+            let cursor_modes = bus.cursor_modes().await.unwrap();
+            eprintln!("session {session}, cursor modes {cursor_modes}");
+            let select = PortalCall::SelectSources {
+                session,
+                cursor_mode: 1,
+            };
+            assert_eq!(bus.request(select).await.unwrap().0, 0);
         }
     }
 }

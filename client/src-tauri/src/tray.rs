@@ -514,9 +514,9 @@ mod linux {
     use std::sync::{Mutex, PoisonError};
     use std::time::Duration;
 
-    use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
-    use zbus::blocking::{connection, Connection};
+    use zbus::fdo::{DBusProxy, PropertiesProxy};
     use zbus::names::{BusName, InterfaceName};
+    use zbus::{block_on, connection, Connection};
 
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
     const WATCHER_PATH: &str = "/StatusNotifierWatcher";
@@ -529,10 +529,10 @@ mod linux {
     pub(super) fn probe() -> (bool, bool) {
         let mut slot = CONNECTION.lock().unwrap_or_else(PoisonError::into_inner);
         if slot.is_none() {
-            match connection::Builder::session()
-                .map(|b| b.method_timeout(Duration::from_millis(500)))
-                .and_then(|b| b.build())
-            {
+            let connecting = connection::Builder::session()
+                .method_timeout(Duration::from_millis(500))
+                .build();
+            match block_on(connecting) {
                 Ok(conn) => *slot = Some(conn),
                 Err(err) => {
                     tracing::debug!(error = %err, "No session bus for tray probe");
@@ -552,30 +552,30 @@ mod linux {
     }
 
     fn query(conn: &Connection) -> (bool, bool, bool) {
-        let Ok(dbus) = DBusProxy::new(conn) else {
+        let Ok(dbus) = block_on(DBusProxy::new(conn)) else {
             return (false, false, false);
         };
         let has_owner = |name: &'static str| -> Result<bool, String> {
             let name = BusName::try_from(name).map_err(|e| e.to_string())?;
-            dbus.name_has_owner(name).map_err(|e| e.to_string())
+            block_on(dbus.name_has_owner(name)).map_err(|e| e.to_string())
         };
         let owner = has_owner(WATCHER);
         let healthy = owner.is_ok();
         let host = super::host_usable(owner, || {
-            let props = PropertiesProxy::builder(conn)
-                .destination(WATCHER)
-                .and_then(|b| b.path(WATCHER_PATH))
-                .and_then(|b| b.build())
-                .map_err(|e| e.to_string())?;
+            let props = block_on(
+                PropertiesProxy::builder(conn)
+                    .destination(WATCHER)
+                    .path(WATCHER_PATH)
+                    .build(),
+            )
+            .map_err(|e| e.to_string())?;
             let iface = InterfaceName::try_from(WATCHER).map_err(|e| e.to_string())?;
-            let value = props
-                .get(iface, "IsStatusNotifierHostRegistered")
+            let value = block_on(props.get(iface, "IsStatusNotifierHostRegistered"))
                 .map_err(|e| e.to_string())?;
             bool::try_from(value).map_err(|e| e.to_string())
         });
         let notifier = matches!(has_owner(NOTIFICATIONS), Ok(true))
-            || dbus
-                .list_activatable_names()
+            || block_on(dbus.list_activatable_names())
                 .is_ok_and(|names| names.iter().any(|n| n.as_str() == NOTIFICATIONS));
         (host, notifier, healthy)
     }
