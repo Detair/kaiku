@@ -1,11 +1,11 @@
 # <span style="color: #88C0D0;">Deploying Your Pack (Self-Hosting Kaiku)</span>
 
 > [!WARNING]  
-> **Early Development Note:** Kaiku is heavily in development. The architecture and deployment strategies described here represent our current structural roadmap and are actively being built. They are not yet ready for production deployment.
+> **Early version:** the Docker Compose setup below works and is meant for people who are at home on a command line. Expect changes between release candidates, read the changelog before you update, and keep backups.
 
 Kaiku was built from day one to reject corporate data harvesting. Self-hosting is not a second-class feature; it is the **primary** way Kaiku is meant to be experienced. 
 
-This guide will (eventually) cover everything you need to know to deploy Kaiku for your community, whether you are a group of five friends or a massive esports organization.
+**New here? Start with [Your own server, step by step](ops/own-server.md).** This page is the reference behind it.
 
 ---
 
@@ -27,7 +27,7 @@ Unlike platforms like Discord or TeamSpeak, a self-hosted Kaiku node grants you 
 - **Accounts and phones:** [Creating family accounts](ops/creating-accounts.md),
   [Setting up phones for family members](ops/phone-setup.md), [Passkeys](ops/passkeys.md),
   [Sign-in and recovery (host CLI)](ops/sign-in-and-recovery.md).
-- **Running the server:** [Deployment](ops/deployment.md), [Web client](ops/web-client.md),
+- **Running the server:** [Your own server, step by step](ops/own-server.md), [Deployment](ops/deployment.md), [Web client](ops/web-client.md),
   [Environment variables](configuration/environment.md), [Rate limiting](configuration/rate-limiting.md),
   [Android push](android-push.md), [Observability runbook](ops/observability-runbook.md).
 - **Features:** [Channel permissions](features/channel-permissions.md),
@@ -61,8 +61,8 @@ makes sure that this is you. (It is not the setup code that sets up a phone.)
    loop), the last line need not be the newest code: run `kaiku-admin setup-code`.
 2. Open `PUBLIC_URL` in a browser with the current web client and choose **Register**. The page
    shows a **Server setup code** field. Enter the code (case, spaces and dashes do not matter), a
-   user name and a password. Use the browser for this account: the desktop app signs in only to the
-   server address it was built with, and the Android app cannot create the first account.
+   user name and a password. Use the browser for this account: the desktop and Android
+   apps cannot create the first account.
 3. **Within 30 minutes**, add a passkey or a key phone to the new account (the page leads you).
    If you do not, the account is removed again (like every new account that binds nothing in
    30 minutes); the server then has no account, and within a minute it writes a new
@@ -108,7 +108,7 @@ Because the Heavy Lifting (Voice Encoding/Decoding) is handled client-side via W
 ## <span style="color: #88C0D0;">Deployment Scenarios</span>
 
 ### 1. The "Lone Wolf" (Docker Compose)
-The fastest way to get a node online: `infra/compose/docker-compose.yml` starts the server, the web client, Caddy, PostgreSQL, Valkey, coturn and RustFS with one command. Follow the [Deployment guide](ops/deployment.md). You choose the release with `KAIKU_VERSION`; release candidates are published only under their version, and the desktop app does not update itself to a release candidate (install the newer version by hand).
+The fastest way to get a node online: `infra/compose/docker-compose.yml` starts the server, the web client, Caddy, PostgreSQL, Valkey, coturn and RustFS with one command. Follow [Your own server, step by step](ops/own-server.md); the [Deployment guide](ops/deployment.md) has the same by hand and every setting. You choose the release with `KAIKU_VERSION`; release candidates are published only under their version, and the desktop app does not update itself to a release candidate (install the newer version by hand).
 
 ### 2. The "Esports Org" (Kubernetes, coming soon)
 For massive communities. Detailed Helm charts and documentation for deploying scalable replicas of the Signaling server behind a load balancer, with dedicated external TURN clusters.
@@ -147,9 +147,10 @@ media on to the voice server over UDP. This works in the web client and the
 Android app; the desktop app only uses the UDP URL so far. The voice server
 itself never uses STUN or TURN; only clients do.
 
-`infra/scripts/setup-beta.sh` does this automatically for a new installation
-(rewrites `STUN_SERVER` to your domain, sets both TURN URLs and generates the
-shared secret). If you configure TURN but leave STUN on Google, the server logs
+`infra/scripts/setup.sh --public-ip <address>` does this for a new installation.
+Without a fixed public address it leaves the TURN server out
+(`COTURN_REPLICAS=0`): voice works without it, except for clients in networks
+that block UDP. If you configure TURN but leave STUN on Google, the server logs
 a startup **warning** flagging the leak.
 
 TURN credentials are issued per-request as HMAC-SHA1 time-limited tokens
@@ -167,7 +168,7 @@ The bundled `infra/compose/docker-compose.yml` ships with these settings:
   origins are added by the server automatically.
 - **Valkey password.** Use a hex password (`openssl rand -hex 24`). It is
   embedded in `REDIS_URL`, so characters such as `/`, `+`, `=` or `@`
-  (typical for base64) break the URL. `setup-beta.sh` generates a hex password.
+  (typical for base64) break the URL. `setup.sh` generates a hex password.
 - **Valkey must allow scripts.** The rate limiter loads Lua scripts at start
   and runs them: the server's Valkey user needs `SCRIPT LOAD` and `EVALSHA`
   (and they must not be renamed or disabled). The bundled Valkey allows them.
@@ -181,7 +182,9 @@ The bundled `infra/compose/docker-compose.yml` ships with these settings:
   Docker network on the host.
 - **`PUBLIC_IP`**: set it to the host's public address. The voice server
   advertises it in its ICE candidates, and the TURN server no longer relays to
-  private addresses, so voice relies on it.
+  private addresses, so voice relies on it. When the address changes, or for a
+  server in your home network, use `VOICE_ADVERTISE_ADDRESSES` instead: it takes
+  the domain name and the address in the home network.
 - **Voice UDP range** (`RTP_PORT_MIN`-`RTP_PORT_MAX`, default `10000`-`10100`):
   compose publishes this range and passes the same values to the server as
   `VOICE_UDP_PORT_MIN`/`VOICE_UDP_PORT_MAX`, so voice media binds only inside
@@ -220,7 +223,8 @@ When you update an existing compose installation:
    network, so run `docker compose down` once (volumes are kept) and then
    `docker compose up -d` to recreate it. Pick another subnet if it overlaps
    with your own networks.
-4. **Voice needs `PUBLIC_IP`.** Set it to the host's public address.
+4. **Voice needs `PUBLIC_IP`** (the host's public address) or
+   `VOICE_ADVERTISE_ADDRESSES`.
 5. **Voice in networks without UDP.** Add the TCP address of your coturn to
    `TURN_SERVER`: `turn:<your-domain>:3478,turn:<your-domain>:3478?transport=tcp`.
    With only the first one, clients in networks that block UDP get no voice.

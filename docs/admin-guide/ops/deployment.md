@@ -16,6 +16,11 @@ the data services. To run the web client behind your own reverse proxy, see
 
 ## Quick Start
 
+The short way is `infra/scripts/setup.sh`, see
+[Your own server, step by step](own-server.md). It writes the settings file with
+fresh secrets, starts the services and creates the storage for uploads. The same
+by hand:
+
 ```bash
 # Clone the repository (as root; the guides and scripts expect /opt/kaiku)
 git clone https://github.com/Detair/kaiku.git /opt/kaiku
@@ -83,8 +88,8 @@ crontab -e
 
 `infra/scripts/setup-beta.sh` automates these steps for one fixed domain that is
 set inside the script, and builds the server image from the checkout instead of
-pulling it. It is not a general installer; `infra/scripts/deploy.sh` likewise
-connects to one fixed host. For your own installation, follow the steps above.
+pulling it; `infra/scripts/deploy.sh` likewise connects to one fixed host. For
+your own installation, use `infra/scripts/setup.sh`.
 
 ## Configuration
 
@@ -132,8 +137,11 @@ Android app need `/.well-known/` routed to the server. See [Passkeys](passkeys.m
 For voice to work, configure:
 
 ```bash
-# Your server's public IP (required for NAT traversal)
+# Your server's fixed public IP ...
 PUBLIC_IP=203.0.113.50
+# ... or, at home: its name (looked up for every connection, so the address may
+# change) and its address in the home network. Both settings can be combined.
+VOICE_ADVERTISE_ADDRESSES=chat.yourdomain.com,192.168.1.20
 
 # UDP port range for voice media (ensure firewall allows these)
 RTP_PORT_MIN=10000
@@ -337,7 +345,7 @@ docker compose logs server
 
 ### Voice not working
 
-1. Verify `PUBLIC_IP` is set correctly
+1. Verify `PUBLIC_IP` or `VOICE_ADVERTISE_ADDRESSES` is set correctly
 2. Check UDP ports are open: `nc -vzu your-server 10000`
 3. Check browser console for WebRTC errors
 4. Consider adding a TURN server for restrictive NATs
