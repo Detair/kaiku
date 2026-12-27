@@ -45,7 +45,11 @@ const ServerChoice: Component<ServerChoiceProps> = (props) => {
       const settings = await fetchServerSettings(parsed.url);
       if (disposed) return;
       // Another web server may answer with something else.
-      if (typeof settings?.registration_policy !== "string" || !settings.auth_methods) {
+      if (
+        typeof settings?.registration_policy !== "string" ||
+        !settings.auth_methods ||
+        !Array.isArray(settings.oidc_providers)
+      ) {
         throw new Error("not a Kaiku server");
       }
       props.onChosen(parsed.url);

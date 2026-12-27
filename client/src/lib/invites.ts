@@ -24,12 +24,14 @@ export function extractInviteCode(input: string): string | null {
  */
 export function isInviteForOtherServer(input: string): boolean {
   const link = input.trim();
-  if (!link.includes("/invite/") || link.startsWith("/")) return false;
+  // A path of this server, not `//host/...`.
+  if (!link.includes("/invite/") || /^\/(?!\/)/.test(link)) return false;
   try {
-    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(link) ? link : `https://${link}`);
-    // The port may differ: in development the page and the server have their own.
-    return url.hostname !== new URL(getServerUrl()).hostname;
+    const server = new URL(getServerUrl());
+    const url = new URL(/^([a-z][a-z0-9+.-]*:)?\/\//i.test(link) ? link : `//${link}`, server);
+    // In development the page has its own port, and links name the page.
+    return url.origin !== server.origin && url.origin !== window.location.origin;
   } catch {
-    return false;
+    return true;
   }
 }

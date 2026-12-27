@@ -874,6 +874,8 @@ async function sendHttpRequest<T>(
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
+    // The body is for this server only.
+    redirect: "error",
   };
   // Cookies (refresh cookie, CSRF) only exist in browser mode.
   if (!isTauri()) {
