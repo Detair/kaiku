@@ -324,6 +324,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Android: when your sign-in has expired, the app opens the sign-in page again. On slower phones and tablets it could stay on a start page that only said "Couldn't load your servers."
 - Android: signing in with Enter on a hardware keyboard no longer also opens the recovery page in the browser.
+- Android voice: the app no longer crashes when someone in the voice channel shares their screen; the shared screen shows.
+- Android voice: a shared screen shows completely instead of with its edges cut off. In full screen its buttons are clear of the system bars, and Back closes the full screen first.
+- Android voice: the microphone, speaker and hang-up buttons, and the bar shown on other screens during a call, are no longer hidden behind the system's navigation buttons.
 - When the server does not let you into a voice channel or call (it is full, you lack the permission, it is gone, or you cannot join that call), the app says so and stops at once, on the web, desktop and Android. Before, it kept trying with the microphone open and then gave no reason.
 - Pictures and files in chats load on servers whose file storage browsers cannot reach, which includes the bundled one: links to them go through the Kaiku server, are valid for a few minutes and contain no access token. If your storage has a public address (AWS S3 needs nothing; Cloudflare R2, Backblaze B2 and others do), set `S3_PUBLIC_URL` to it, otherwise files now go through the Kaiku server as well.
 - Custom server emojis show their picture in the emoji picker, the emoji suggestions and the server settings instead of a broken image.

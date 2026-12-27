@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -152,7 +153,10 @@ fun VoiceChannelScreen(
         if (share != null) {
             val videoTrack = findVideoTrackForStream(remoteVideoTracks, share.streamId)
             val currentLayer = layerPreferences[share.streamId] ?: "auto"
+            // Back closes the full screen first, not the voice screen.
+            BackHandler { fullscreenStreamId = null }
             ScreenShareView(
+                fullscreen = true,
                 videoTrack = videoTrack,
                 screenShareInfo = share,
                 eglContext = viewModel.eglContext,
@@ -509,6 +513,8 @@ private fun VoiceBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                // The app draws edge to edge: without it the system's buttons cover these.
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
