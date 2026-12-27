@@ -17,4 +17,10 @@ class PictureRatioTest {
         assertNull(pictureRatio(0, 720, 0))
         assertNull(pictureRatio(1280, 0, 0))
     }
+
+    @Test fun `an extreme frame is bounded`() {
+        assertEquals(0.1f, pictureRatio(1, 16383, 0)!!, 0f)
+        assertEquals(10f, pictureRatio(16383, 1, 0)!!, 0f)
+        assertEquals(10f, pictureRatio(1, 16383, 90)!!, 0f)
+    }
 }

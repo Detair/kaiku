@@ -221,11 +221,14 @@ fun ScreenShareView(
     }
 }
 
-/** Width by height of a frame as it is shown (a quarter turn swaps the sides); null for an empty frame. */
-internal fun pictureRatio(width: Int, height: Int, rotation: Int): Float? = when {
-    width <= 0 || height <= 0 -> null
-    rotation % 180 == 0 -> width.toFloat() / height
-    else -> height.toFloat() / width
+/**
+ * Width by height of a frame as it is shown (a quarter turn swaps the sides); null for an empty frame.
+ * The sender picks the size, and the layout throws on extreme shapes, so the ratio is bounded.
+ */
+internal fun pictureRatio(width: Int, height: Int, rotation: Int): Float? {
+    if (width <= 0 || height <= 0) return null
+    val ratio = if (rotation % 180 == 0) width.toFloat() / height else height.toFloat() / width
+    return ratio.coerceIn(0.1f, 10f)
 }
 
 /**
