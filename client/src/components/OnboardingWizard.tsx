@@ -42,7 +42,7 @@ import {
 import flokiDone from "@/assets/images/floki_onboard_done.webp";
 import { getThemeImage } from "@/lib/themeImage";
 import { joinViaInviteCode, guildsState } from "@/stores/guilds";
-import { extractInviteCode } from "@/lib/invites";
+import { extractInviteCode, isInviteForOtherServer } from "@/lib/invites";
 import { showToast } from "@/components/ui/Toast";
 import type { DiscoverableGuild } from "@/lib/types";
 import { discoverGuilds, joinDiscoverable } from "@/lib/tauri";
@@ -265,6 +265,14 @@ const OnboardingDialog: Component = () => {
         type: "error",
         title: t("onboarding.join.invalidInviteTitle"),
         message: t("onboarding.join.invalidInvite"),
+      });
+      return;
+    }
+    if (isInviteForOtherServer(inviteCode())) {
+      showToast({
+        type: "error",
+        title: t("onboarding.join.invalidInviteTitle"),
+        message: t("onboarding.join.otherServer"),
       });
       return;
     }
