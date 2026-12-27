@@ -3360,10 +3360,11 @@ mod ice_filter_tests {
             .iter()
             .filter(|(ip, _)| ip != "192.0.2.20" && ip != "203.0.113.5")
             .collect();
-        if own.is_empty() {
+        if !has_family(false).await {
             eprintln!("SKIP: host has no non-loopback IPv4");
             return;
         }
+        assert!(!own.is_empty(), "no candidate reached the client");
         assert!(own.iter().all(|(ip, _)| !ip.contains(':')), "{told:?}");
         for (_, port) in own {
             for ip in ["192.0.2.20", "203.0.113.5"] {
@@ -3377,12 +3378,9 @@ mod ice_filter_tests {
 
     #[tokio::test]
     async fn advertised_names_are_looked_up_and_loopback_is_left_out() {
-        let ips = resolve_advertised(&[
-            "192.0.2.20".into(),
-            "192.0.2.20".into(),
-            "localhost".into(),
-        ])
-        .await;
+        let ips =
+            resolve_advertised(&["192.0.2.20".into(), "192.0.2.20".into(), "localhost".into()])
+                .await;
         assert_eq!(ips, ["192.0.2.20".parse::<std::net::IpAddr>().unwrap()]);
     }
 
