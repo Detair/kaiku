@@ -27,6 +27,7 @@ vi.mock("@/stores/call", () => ({
     });
   }),
 }));
+vi.mock("@/lib/tauri/common", () => ({ isTauri: vi.fn(() => false) }));
 vi.mock("@/lib/tauri", () => ({
   declineDMCall: vi.fn(),
   leaveDMCall: vi.fn(async () => {
@@ -35,6 +36,7 @@ vi.mock("@/lib/tauri", () => ({
 }));
 
 import CallBanner from "../CallBanner";
+import { isTauri } from "@/lib/tauri/common";
 import { leaveCallVoice } from "@/stores/call";
 
 afterEach(() => {
@@ -81,5 +83,31 @@ describe("CallBanner hang-up order", () => {
     fireEvent.click(screen.getByTitle("Leave"));
     expect(order).toEqual(["voiceNotWanted", "leaveDMCall"]);
     await waitFor(() => expect(order).toContain("endCall"));
+  });
+});
+
+describe("an incoming call", () => {
+  const ringing = {
+    status: "incoming_ringing",
+    channelId: "dm-x",
+    initiator: "u2",
+    initiatorName: "Alice",
+    capabilities: ["audio"],
+  };
+
+  it("is only announced in the browser, where direct calls have no sound", () => {
+    state.currentCall = ringing;
+    render(() => <CallBanner channelId="dm-x" />);
+    expect(screen.getByText(/Answer in the Kaiku app/)).toBeTruthy();
+    expect(screen.queryByTitle("Accept")).toBeNull();
+    expect(screen.getByTitle("Decline")).toBeTruthy();
+  });
+
+  it("can be accepted in the desktop app", () => {
+    vi.mocked(isTauri).mockReturnValue(true);
+    state.currentCall = ringing;
+    render(() => <CallBanner channelId="dm-x" />);
+    expect(screen.getByTitle("Accept")).toBeTruthy();
+    vi.mocked(isTauri).mockReturnValue(false);
   });
 });

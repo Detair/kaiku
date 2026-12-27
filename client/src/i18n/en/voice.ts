@@ -169,6 +169,7 @@ export const voice = {
 
   "voice.call.isCalling": "{{name}} is calling",
   "voice.call.incoming": "Incoming voice call",
+  "voice.call.answerInApp": "Answer in the Kaiku app on your computer or phone.",
   "voice.call.decline": "Decline",
   "voice.call.accept": "Accept",
   "voice.call.calling": "Calling...",
