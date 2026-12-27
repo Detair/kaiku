@@ -341,6 +341,7 @@
   "auth.register.password": "",
   "auth.register.passwordHint": "",
   "auth.register.passwordPlaceholder": "",
+  "auth.register.passwordRejected": "",
   "auth.register.passwordRequired": "",
   "auth.register.passwordShort": "",
   "auth.register.popupBlocked": "",
