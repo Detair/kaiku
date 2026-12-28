@@ -15,6 +15,7 @@
  */
 
 import { Component, createSignal, For, Show, lazy, Suspense, onMount } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { t, plural } from "@/i18n";
 import { Home, Plus, UserPlus, Compass } from "lucide-solid";
 import {
@@ -237,7 +238,7 @@ const ServerRail: Component<ServerRailProps> = (props) => {
                 >
                   {guild.icon_url ? (
                     <img
-                      src={guild.icon_url}
+                      src={serverPicture(guild.icon_url)}
                       alt={""}
                       class="w-full h-full object-cover"
                     />

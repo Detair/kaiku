@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,7 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.core.app.ActivityCompat
@@ -43,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import io.wolftown.kaiku.R
+import io.wolftown.kaiku.data.voice.statusText
 import io.wolftown.kaiku.data.voice.AudioRoute
 import io.wolftown.kaiku.data.ws.ScreenShareInfo
 import io.wolftown.kaiku.data.ws.VoiceParticipant
@@ -67,6 +71,7 @@ fun VoiceChannelScreen(
     val participants by viewModel.participants.collectAsState()
     val isMuted by viewModel.isMuted.collectAsState()
     val isConnected by viewModel.isConnected.collectAsState()
+    val linkState by viewModel.linkState.collectAsState()
     val isInChannel by viewModel.isInChannel.collectAsState()
     val screenShares by viewModel.screenShares.collectAsState()
     val remoteVideoTracks by viewModel.remoteVideoTracks.collectAsState()
@@ -148,7 +153,10 @@ fun VoiceChannelScreen(
         if (share != null) {
             val videoTrack = findVideoTrackForStream(remoteVideoTracks, share.streamId)
             val currentLayer = layerPreferences[share.streamId] ?: "auto"
+            // Back closes the full screen first, not the voice screen.
+            BackHandler { fullscreenStreamId = null }
             ScreenShareView(
+                fullscreen = true,
                 videoTrack = videoTrack,
                 screenShareInfo = share,
                 eglContext = viewModel.eglContext,
@@ -217,6 +225,20 @@ fun VoiceChannelScreen(
             if (isInChannel && !isConnected) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+            val linkStatus = linkState.statusText()
+            if (isInChannel && linkStatus != null) {
+                Text(
+                    text = stringResource(linkStatus),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        // Spoken when it appears: the call dropping is otherwise silent for TalkBack.
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    textAlign = TextAlign.Center
                 )
             }
 
@@ -491,6 +513,8 @@ private fun VoiceBottomBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                // The app draws edge to edge: without it the system's buttons cover these.
+                .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically

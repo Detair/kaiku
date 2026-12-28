@@ -108,6 +108,11 @@ jobs:
     env:
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/canis_test
       REDIS_URL: redis://localhost:6379
+      # Object storage tests (attachments): they fail instead of skipping
+      # when CI is set and this endpoint is not reachable.
+      TEST_S3_ENDPOINT: http://localhost:9000
+      AWS_ACCESS_KEY_ID: rustfsdev
+      AWS_SECRET_ACCESS_KEY: rustfsdev_secret
     services:
       postgres:
         # Major versions of infra/compose/docker-compose.yml
@@ -131,6 +136,15 @@ jobs:
           --health-retries 5
         ports:
           - 6379:6379
+      # Same image and dev credentials as docker-compose.dev.yml (rustfs);
+      # the image's default command serves /data.
+      rustfs:
+        image: rustfs/rustfs@sha256:9f59d29d3eeb8c716eaa7705795a46e606dc2d655d6d9bd314347bc09635c879
+        env:
+          RUSTFS_ACCESS_KEY: rustfsdev
+          RUSTFS_SECRET_KEY: rustfsdev_secret
+        ports:
+          - 9000:9000
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -176,6 +190,15 @@ jobs:
 
       - name: Run migrations
         run: sqlx migrate run --source server/migrations
+
+      - name: Wait for object storage
+        run: |
+          for _ in $(seq 1 30); do
+            curl -sf http://localhost:9000/health && exit 0
+            sleep 2
+          done
+          echo "object storage did not become ready" >&2
+          exit 1
 
       - name: Run tests
         timeout-minutes: 40
@@ -546,6 +569,12 @@ jobs:
         working-directory: client
         run: bun run tauri build --config src-tauri/tauri.ci.conf.json
 
+      # libvpx (screen share video) must be linked statically, or the app
+      # fails to start on Macs without Homebrew's libvpx.
+      - name: Check libvpx is linked statically (macOS)
+        if: matrix.platform == 'macos-latest'
+        run: scripts/check_macos_static_libvpx.sh
+
       # Rust unit tests of the desktop shell (session manager, native WebSocket).
       - name: Test Tauri client library (Ubuntu)
         if: matrix.platform == 'ubuntu-latest'
@@ -631,10 +660,12 @@ jobs:
           export KAIKU_ANDROID_KEYSTORE_PASSWORD="$P"
           export KAIKU_ANDROID_KEY_ALIAS=ci
           export KAIKU_ANDROID_KEY_PASSWORD="$P"
-          ./gradlew assembleRelease -Pkaiku.requireReleaseSigning=true --no-daemon
+          # Built as a release is: with the official server's setup App Link, which the verifier
+          # then requires (the same flag and host as the release workflow).
+          ./gradlew assembleRelease -Pkaiku.requireReleaseSigning=true -PkaikuAppLinkHosts=kaiku.pmind.de --no-daemon
           NAME=$(sed -n 's/^versionName=//p' version.properties)
           CODE=$(sed -n 's/^versionCode=//p' version.properties)
-          ../../scripts/android_verify_apk.sh app/build/outputs/apk/release/app-release.apk "$NAME" "$CODE"
+          ../../scripts/android_verify_apk.sh app/build/outputs/apk/release/app-release.apk "$NAME" "$CODE" --app-link-host kaiku.pmind.de
 
       - name: Verifier rejects the debug APK
         run: |

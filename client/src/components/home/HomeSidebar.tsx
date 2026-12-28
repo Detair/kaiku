@@ -4,7 +4,6 @@ import {
   Show,
   createMemo,
   createSignal,
-  lazy,
   onMount,
 } from "solid-js";
 import { t, plural } from "@/i18n";
@@ -19,10 +18,11 @@ import AddFriend from "@/components/social/AddFriend";
 import LazyDialog from "@/components/ui/LazyDialog";
 import { createVirtualizer } from "@/lib/virtualizer";
 import flokiThinking from "@/assets/emotes/floki_emote_2.webp";
+import { lazyWindow } from "@/lib/chunkLoadError";
 
 // Open on demand: each loads with its first use, off the startup payload.
-const NewMessageModal = lazy(() => import("./NewMessageModal"));
-const SearchPanel = lazy(() => import("@/components/search/SearchPanel"));
+const NewMessageModal = lazyWindow(() => import("./NewMessageModal"));
+const SearchPanel = lazyWindow(() => import("@/components/search/SearchPanel"));
 
 const HomeSidebar: Component = () => {
   const [showNewMessage, setShowNewMessage] = createSignal(false);
@@ -37,9 +37,10 @@ const HomeSidebar: Component = () => {
   // Voice bar on Home for every voice channel that is not a direct call
   // (NAV-6). A direct call has its own banner, and the bar's hang-up would
   // end it only half (W1). No server lookup: a channel created during the
-  // session is not in the channel→server map yet (N2).
+  // session is not in the channel→server map yet (N2). A reconnecting
+  // session keeps its channel; a lost one keeps the bar for "Rejoin".
   const inServerVoice = () => {
-    const id = voiceState.channelId;
+    const id = voiceState.channelId ?? voiceState.lostChannelId;
     if (!id) return false;
     return !dmsState.dms.some((d) => d.id === id);
   };
@@ -233,7 +234,7 @@ const HomeSidebar: Component = () => {
 
       {/* New Message Modal */}
       <Show when={showNewMessage()}>
-        <LazyDialog name="NewMessageModal">
+        <LazyDialog name="NewMessageModal" onClose={() => setShowNewMessage(false)}>
           <NewMessageModal onClose={() => setShowNewMessage(false)} />
         </LazyDialog>
       </Show>
@@ -245,7 +246,7 @@ const HomeSidebar: Component = () => {
 
       {/* DM Search Panel */}
       <Show when={showDMSearch()}>
-        <LazyDialog name="SearchPanel">
+        <LazyDialog name="SearchPanel" onClose={() => setShowDMSearch(false)}>
           <SearchPanel mode="dm" onClose={() => setShowDMSearch(false)} />
         </LazyDialog>
       </Show>

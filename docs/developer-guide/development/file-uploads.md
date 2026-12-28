@@ -41,7 +41,7 @@ Ensure your `.env` file contains the S3 configuration:
 # S3 Configuration (RustFS for development)
 S3_ENDPOINT=http://localhost:9000
 S3_BUCKET=voicechat
-S3_PRESIGN_EXPIRY=3600
+S3_PRESIGN_EXPIRY=300
 
 # AWS Credentials (must match RUSTFS_ACCESS_KEY / RUSTFS_SECRET_KEY in docker-compose.dev.yml)
 AWS_ACCESS_KEY_ID=rustfsdev
@@ -163,6 +163,7 @@ AWS_REGION=us-east-1
 
 ```bash
 S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+S3_PUBLIC_URL=https://<account-id>.r2.cloudflarestorage.com  # viewers load files directly
 S3_BUCKET=your-r2-bucket
 AWS_ACCESS_KEY_ID=<r2-access-key>
 AWS_SECRET_ACCESS_KEY=<r2-secret-key>
@@ -172,6 +173,7 @@ AWS_SECRET_ACCESS_KEY=<r2-secret-key>
 
 ```bash
 S3_ENDPOINT=https://s3.us-west-002.backblazeb2.com
+S3_PUBLIC_URL=https://s3.us-west-002.backblazeb2.com  # viewers load files directly
 S3_BUCKET=your-b2-bucket
 AWS_ACCESS_KEY_ID=<b2-key-id>
 AWS_SECRET_ACCESS_KEY=<b2-application-key>
@@ -183,7 +185,7 @@ AWS_SECRET_ACCESS_KEY=<b2-application-key>
 - Never use default dev credentials in production
 - Always use HTTPS (`https://`) endpoints in production
 - Set restrictive bucket policies (private buckets)
-- Use presigned URLs for temporary access (default: 1 hour)
+- Links to files are short-lived (`S3_PRESIGN_EXPIRY`, default 5 minutes)
 - Rotate AWS credentials regularly in production
 
 ## Architecture
@@ -195,7 +197,11 @@ File upload flow:
 3. **Server** uploads to S3 with key: `attachments/{channel_id}/{message_id}/{file_id}.{ext}`
 4. **Server** stores metadata in `message_attachments` table
 5. **Server** broadcasts message with attachment info via WebSocket
-6. **Client** requests file via `/api/messages/attachments/{id}/download`
-7. **Server** streams file from S3 with presigned URL or direct proxy
+6. **Client** asks for a link with `GET /api/messages/attachments/{id}/url` (access token in the header)
+7. **Server** checks access and answers with a short-lived link: a presigned storage URL if clients can
+   reach the storage (`S3_PUBLIC_URL` set, or AWS S3), otherwise a signed link to itself
+   (`<PUBLIC_URL>/api/messages/attachments/{id}/download?exp=…&sig=…`)
+8. The browser loads the file from that link, without the access token in the URL
 
-All file downloads require authentication (JWT token in header or query parameter).
+A client can also load `/api/messages/attachments/{id}/download` directly with the access token in the
+`Authorization` header. The access token as `?token=` is deprecated.

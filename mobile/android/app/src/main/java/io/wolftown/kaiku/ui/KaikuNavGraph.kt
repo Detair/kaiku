@@ -2,7 +2,11 @@ package io.wolftown.kaiku.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,7 +26,8 @@ import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
-import io.wolftown.kaiku.data.keydevice.KeyDeviceState
+import io.wolftown.kaiku.data.keydevice.AppEntry
+import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.ui.auth.ConfirmItsYouScreen
 import io.wolftown.kaiku.domain.ScanMode
@@ -54,9 +59,12 @@ import io.wolftown.kaiku.ui.auth.RegisterScreen
 import io.wolftown.kaiku.ui.auth.ServerUrlScreen
 import io.wolftown.kaiku.ui.channel.TextChannelScreen
 import io.wolftown.kaiku.ui.dm.DmListScreen
+import io.wolftown.kaiku.ui.dm.NewMessageScreen
 import io.wolftown.kaiku.ui.home.HomeScreen
 import io.wolftown.kaiku.ui.settings.SettingsScreen
 import io.wolftown.kaiku.ui.voice.VoiceChannelScreen
+import io.wolftown.kaiku.data.voice.statusText
+import io.wolftown.kaiku.ui.voice.VoiceEndNoticeBar
 import io.wolftown.kaiku.ui.voice.VoiceOverlay
 import io.wolftown.kaiku.ui.voice.VoiceOverlayViewModel
 import io.wolftown.kaiku.ui.voice.VOICE_ROUTE
@@ -68,12 +76,12 @@ fun KaikuNavGraph(
     startDestination: String,
     authState: AuthState,
     appVersion: String = "",
-    keyDeviceState: StateFlow<KeyDeviceState> = MutableStateFlow(KeyDeviceState.None),
+    appEntry: StateFlow<AppEntry> = MutableStateFlow(AppEntry.SIGN_IN),
     pendingRoute: StateFlow<String?> = MutableStateFlow(null),
     onPendingRouteConsumed: () -> Unit = {},
     pendingNavigationViewModel: PendingNavigationViewModel = hiltViewModel()
 ) {
-    val keyState by keyDeviceState.collectAsState()
+    val entry by appEntry.collectAsState()
     val nextRoute by pendingRoute.collectAsState()
     val pendingNavigation = pendingNavigationViewModel.pendingNavigation
     val pendingChannelId by pendingNavigation.channelId.collectAsState()
@@ -82,28 +90,26 @@ fun KaikuNavGraph(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route
 
-    // Auth guard: redirect to login when logged out from an authenticated screen
-    val authRoutes = setOf(
-        "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE,
-        CONFIRM_ROUTE, SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE,
-    )
-    LaunchedEffect(isLoggedIn) {
-        if (!isLoggedIn && currentRoute != null && currentRoute !in authRoutes) {
+    // Auth guard: redirect to login when logged out from an authenticated screen. Also keyed on the
+    // route: at a slow start the server can refuse the stored session before the first route is
+    // known, and only the route's arrival can then lead away from "home".
+    val authRoutes = SIGNED_OUT_ROUTES
+    LaunchedEffect(isLoggedIn, currentRoute) {
+        // The session itself, not isLoggedIn: that one follows a sign-in a moment later, while
+        // the sign-in screen may already have opened "home".
+        if (needsSignIn(authState.session.value, currentRoute)) {
             navController.navigate("login") {
                 popUpTo(0) { inclusive = true }
             }
         }
     }
 
-    // A key device never sees the password form: a lapsed one confirms with its screen lock
-    // (L2-A11), a pending one keeps showing when it will be ready (L2-A13).
-    LaunchedEffect(isLoggedIn, keyState, currentRoute) {
-        if (!isLoggedIn && currentRoute == "login") {
-            when (keyState) {
-                is KeyDeviceState.Lapsed -> navController.navigate(CONFIRM_ROUTE) { popUpTo(0) { inclusive = true } }
-                is KeyDeviceState.Pending -> navController.navigate(SETUP_PENDING_ROUTE) { popUpTo(0) { inclusive = true } }
-                else -> Unit
-            }
+    // While signed out the phone's entry decides at every route: a lapsed key device confirms
+    // with its screen lock, a stored setup that has not finished keeps its waiting screen whatever
+    // led away from it (Back, a redirect, a link).
+    LaunchedEffect(isLoggedIn, entry, currentRoute) {
+        if (!isLoggedIn) {
+            signedOutRedirect(entry, currentRoute)?.let { navController.navigate(it) { popUpTo(0) { inclusive = true } } }
         }
     }
 
@@ -111,7 +117,11 @@ fun KaikuNavGraph(
     val pendingSetup by PendingSetupLinks.pending.collectAsState()
     LaunchedEffect(pendingSetup, currentRoute) {
         if (pendingSetup != null && currentRoute != null && currentRoute != SETUP_FLOW_ROUTE) {
-            navController.navigate(SETUP_FLOW_ROUTE) { launchSingleTop = true }
+            // One setup screen: the waiting screen, if it is open, gives way to it.
+            navController.navigate(SETUP_FLOW_ROUTE) {
+                popUpTo(SETUP_PENDING_ROUTE) { inclusive = true }
+                launchSingleTop = true
+            }
         }
     }
 
@@ -185,10 +195,18 @@ fun KaikuNavGraph(
     val voiceChannelId by voiceOverlayViewModel.currentChannelId.collectAsState()
     val voiceChannelName by voiceOverlayViewModel.channelName.collectAsState()
     val voiceIsMuted by voiceOverlayViewModel.isMuted.collectAsState()
+    val voiceLinkState by voiceOverlayViewModel.linkState.collectAsState()
+    val voiceEndNotice by voiceOverlayViewModel.endNotice.collectAsState()
+    val voiceIsCall by voiceOverlayViewModel.isCall.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val showOverlay = shouldShowVoiceOverlay(voiceChannelId, currentRoute)
 
+    // The bars below the screen keep clear of the navigation bar, so the screen above must not do it again.
+    val barsBelow = voiceEndNotice != null || showOverlay
+    val screenInsets = if (barsBelow) Modifier.consumeWindowInsets(WindowInsets.navigationBars) else Modifier
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Box(modifier = Modifier.weight(1f)) {
+        Box(modifier = Modifier.weight(1f).then(screenInsets)) {
             NavHost(navController = navController, startDestination = startDestination) {
                 composable("server_url") {
                     ServerUrlScreen(
@@ -209,7 +227,8 @@ fun KaikuNavGraph(
                 }
 
                 composable("login") {
-                    LoginScreen(
+                    // Never shown while the phone belongs elsewhere: the redirect above moves on.
+                    if (signedOutRedirect(entry, "login") == null) LoginScreen(
                         onNavigateToRegister = {
                             navController.navigate("register")
                         },
@@ -276,6 +295,17 @@ fun KaikuNavGraph(
                         },
                         onNavigateBack = { navController.popBackStack() },
                         onScan = { navController.navigate(SCAN_ROUTE) },
+                        onNewMessage = { navController.navigate(NEW_MESSAGE_ROUTE) { launchSingleTop = true } },
+                    )
+                }
+
+                composable(NEW_MESSAGE_ROUTE) {
+                    NewMessageScreen(
+                        // Back from the conversation returns to the chat list, not to the picker.
+                        onOpenDm = { channelId ->
+                            navController.navigate("channel/$channelId") { popUpTo(NEW_MESSAGE_ROUTE) { inclusive = true } }
+                        },
+                        onNavigateBack = { navController.popBackStack() },
                     )
                 }
 
@@ -402,23 +432,16 @@ fun KaikuNavGraph(
                     SetupScanScreen(
                         onSignedIn = { navController.navigate("home") { popUpTo(0) { inclusive = true } } },
                         onBack = { navController.popBackStack() },
+                        onWaiting = { navController.navigate(SETUP_PENDING_ROUTE) { popUpTo(SCAN_SETUP_ROUTE) { inclusive = true } } },
                     )
                 }
 
                 composable(SETUP_FLOW_ROUTE) {
-                    // Read during composition, cleared only once composed (a discarded composition
-                    // never loses the memory-only code); a newer link opened here replaces it.
-                    // Memory only (never saved state): the setup code is a secret.
-                    var entry by remember { mutableStateOf<SetupEntry?>(null) }
-                    val shown = pendingSetup ?: entry
-                    LaunchedEffect(pendingSetup) {
-                        pendingSetup?.let {
-                            entry = it
-                            PendingSetupLinks.consume(it)
-                        }
-                    }
+                    // Memory only (never saved state): the setup code is a secret. The screen hands a
+                    // pending link to the one setup exactly once and clears it then.
                     SetupFlowScreen(
-                        entry = shown,
+                        link = pendingSetup,
+                        onLinkTaken = PendingSetupLinks::consume,
                         onSignedIn = { navController.navigate("home") { popUpTo(0) { inclusive = true } } },
                         onBack = { if (!navController.popBackStack()) navController.navigate("login") },
                         // Restored without its (memory-only) setup code: scan it again.
@@ -437,21 +460,76 @@ fun KaikuNavGraph(
             }
         }
 
-        // Voice overlay bar — visible on non-voice screens when in a voice channel
-        if (showOverlay) {
-            VoiceOverlay(
-                channelName = voiceChannelName,
-                isMuted = voiceIsMuted,
-                onMuteToggle = { voiceOverlayViewModel.onToggleMute() },
-                onTap = {
-                    voiceChannelId?.let { channelId ->
-                        navController.navigate("voice/$channelId") { launchSingleTop = true }
-                    }
-                },
-                onDisconnect = { voiceOverlayViewModel.onDisconnect() }
-            )
+        // Below the screen, above the system's navigation bar (the app draws edge to edge).
+        if (barsBelow) Column(modifier = Modifier.navigationBarsPadding()) {
+            // Why a call ended on its own (rejoin failed, removed): every screen, with Rejoin where it applies.
+            voiceEndNotice?.let { notice ->
+                VoiceEndNoticeBar(
+                    notice = notice,
+                    onRejoin = { voiceOverlayViewModel.onRejoin() },
+                    onDismiss = { voiceOverlayViewModel.onDismissNotice() }
+                )
+            }
+
+            // Voice overlay bar — visible on non-voice screens when in a voice channel
+            if (showOverlay) {
+                VoiceOverlay(
+                    channelName = voiceChannelName,
+                    isMuted = voiceIsMuted,
+                    status = voiceLinkState.statusText(),
+                    onMuteToggle = { voiceOverlayViewModel.onToggleMute() },
+                    onTap = {
+                        if (voiceIsCall) {
+                            context.startActivity(io.wolftown.kaiku.ui.call.CallIntents.screen(context))
+                        } else {
+                            voiceChannelId?.let { channelId ->
+                                navController.navigate("voice/$channelId") { launchSingleTop = true }
+                            }
+                        }
+                    },
+                    onDisconnect = { voiceOverlayViewModel.onDisconnect() }
+                )
+            }
         }
     }
+}
+
+/** "New message": pick a person to write to. */
+const val NEW_MESSAGE_ROUTE = "dms/new"
+
+/** The route that opens [entry]; null for [AppEntry.UNREADABLE], which has its own screen outside navigation. */
+internal fun entryRoute(entry: AppEntry): String? = when (entry) {
+    AppEntry.HOME -> "home"
+    AppEntry.CONFIRM_ITS_YOU -> CONFIRM_ROUTE
+    AppEntry.WAITING_SETUP -> SETUP_PENDING_ROUTE
+    AppEntry.SIGN_IN -> "login"
+    AppEntry.SERVER_ADDRESS -> "server_url"
+    AppEntry.UNREADABLE -> null
+}
+
+/** The routes of a setup of this phone: the scanner for setup codes, the setup screen, the waiting screen. */
+internal val SETUP_ROUTES = setOf(SCAN_SETUP_ROUTE, SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE)
+
+/** The routes of a sign-in without this phone's key, and of choosing its server. */
+internal val SIGN_IN_ROUTES = setOf("login", "register", "change_password", "server_url")
+
+/** Every route a signed-out phone may be on. */
+internal val SIGNED_OUT_ROUTES = SIGN_IN_ROUTES + SETUP_ROUTES + CONFIRM_ROUTE
+
+/** Whether [route] needs a signed-in [session] that is not there; false while the route is not known yet. */
+internal fun needsSignIn(session: AuthSession, route: String?): Boolean =
+    session !is AuthSession.LoggedIn && route != null && route !in SIGNED_OUT_ROUTES
+
+/**
+ * Where a signed-out phone on [route] has to go instead, by its [entry] ([io.wolftown.kaiku.data.keydevice.appEntry]);
+ * null: it may stay. A stored setup that has not finished allows only its own routes; a lapsed key
+ * device never shows a sign-in without its key.
+ */
+internal fun signedOutRedirect(entry: AppEntry, route: String?): String? = when {
+    route == null -> null
+    entry == AppEntry.WAITING_SETUP -> if (route in SETUP_ROUTES) null else SETUP_PENDING_ROUTE
+    entry == AppEntry.CONFIRM_ITS_YOU -> if (route in SIGN_IN_ROUTES) CONFIRM_ROUTE else null
+    else -> null
 }
 
 /** L2-A11: the lapsed key device's sign-in screen. */

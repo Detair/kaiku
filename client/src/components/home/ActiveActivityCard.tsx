@@ -1,4 +1,5 @@
 import { Component, Show } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { Activity } from "@/lib/types";
 import { ActivityIndicator } from "@/components/ui";
 
@@ -21,7 +22,7 @@ const ActiveActivityCard: Component<ActiveActivityCardProps> = (props) => {
             fallback={props.displayName.charAt(0).toUpperCase()}
           >
             <img
-              src={props.avatarUrl!}
+              src={serverPicture(props.avatarUrl)}
               class="w-full h-full rounded-full object-cover"
             />
           </Show>

@@ -212,7 +212,6 @@ async fn direct_messages_are_not_managed_as_channels(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let (user, _) = create_test_user(&pool).await;
     let (peer, _) = create_test_user(&pool).await;
-    let (third, _) = create_test_user(&pool).await;
     let token = generate_access_token(&app.config, user);
     let dm = super::helpers::create_dm_channel(&pool, user, peer).await;
     let message = super::helpers::insert_message(&pool, dm, peer, "Hello").await;
@@ -228,16 +227,6 @@ async fn direct_messages_are_not_managed_as_channels(pool: PgPool) {
             Method::PATCH,
             uri.clone(),
             serde_json::json!({"name": "renamed", "topic": "changed"}),
-        ),
-        (
-            Method::POST,
-            format!("{uri}/members"),
-            serde_json::json!({"user_id": third}),
-        ),
-        (
-            Method::DELETE,
-            format!("{uri}/members/{peer}"),
-            serde_json::Value::Null,
         ),
         (Method::DELETE, uri.clone(), serde_json::Value::Null),
     ] {
@@ -278,11 +267,41 @@ async fn direct_messages_are_not_managed_as_channels(pool: PgPool) {
     let mut expected = vec![user, peer];
     expected.sort();
     assert_eq!(people, expected);
-    let members: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM channel_members WHERE channel_id = $1")
-            .bind(dm)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(members, 0);
+}
+
+/// The channel member API had no effect on access and is gone: adding,
+/// removing and listing (the list showed a table nothing writes any more).
+#[sqlx::test]
+async fn channel_member_write_routes_are_gone(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (owner, _) = super::helpers::create_test_user(&pool).await;
+    let guild = super::helpers::create_guild_with_default_role(
+        &pool,
+        owner,
+        vc_server::permissions::GuildPermissions::VIEW_CHANNEL,
+    )
+    .await;
+    let channel = super::helpers::create_channel(&pool, guild, "general").await;
+    let token = super::helpers::generate_access_token(&app.config, owner);
+    let add = TestApp::request(Method::POST, &format!("/api/channels/{channel}/members"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .body(Body::from(
+            serde_json::json!({ "user_id": owner }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(app.oneshot(add).await.status(), 404);
+    let list = TestApp::request(Method::GET, &format!("/api/channels/{channel}/members"))
+        .header("Authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(app.oneshot(list).await.status(), 404);
+    let remove = TestApp::request(
+        Method::DELETE,
+        &format!("/api/channels/{channel}/members/{owner}"),
+    )
+    .header("Authorization", format!("Bearer {token}"))
+    .body(Body::empty())
+    .unwrap();
+    assert_eq!(app.oneshot(remove).await.status(), 404);
 }

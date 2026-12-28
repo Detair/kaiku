@@ -4,7 +4,7 @@
     "channel_type": "dm",
     "created_at": "2026-03-12T09:30:00Z",
     "guild_id": null,
-    "icon_url": "/api/dm/00000000-0000-4000-8000-00000000d102/icon",
+    "icon_url": "/api/files/avatars/channels/weekend/icon.png",
     "id": "00000000-0000-4000-8000-00000000d102",
     "last_message": {
       "content": "See you Saturday",

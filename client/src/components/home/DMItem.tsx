@@ -5,6 +5,7 @@
  */
 
 import { Component, Show } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { isKaikuDM } from "@/lib/kaikuDm";
 import { Phone, ShieldCheck } from "lucide-solid";
 import type { DMListItem } from "@/lib/types";
@@ -145,7 +146,7 @@ const DMItem: Component<DMItemProps> = (props) => {
           >
             <div class="w-10 h-10 rounded-full overflow-hidden">
               <img
-                src={props.dm.icon_url!}
+                src={serverPicture(props.dm.icon_url)}
                 alt={t("dm.item.avatarAlt")}
                 class="w-full h-full object-cover"
               />

@@ -22,6 +22,10 @@ import io.wolftown.kaiku.push.PushRegistrar
 import io.wolftown.kaiku.push.PushSessionObserver
 import io.wolftown.kaiku.push.ReadSyncObserver
 import okhttp3.OkHttpClient
+import io.wolftown.kaiku.data.call.CallController
+import io.wolftown.kaiku.data.repository.VoiceRepository
+import io.wolftown.kaiku.data.session.SessionEndHook
+import io.wolftown.kaiku.data.session.SessionGeneration
 import java.util.concurrent.TimeUnit
 import java.util.logging.Logger
 import javax.inject.Inject
@@ -49,6 +53,18 @@ class KaikuApplication : Application(), SingletonImageLoader.Factory, Configurat
     @Inject
     lateinit var sessionTeardownRunner: SessionTeardownRunner
 
+    /** Ended synchronously before a stored session is removed ([SessionEndHook]). */
+    @Inject
+    lateinit var voiceRepository: VoiceRepository
+
+    /** Advanced by the session-end hook before anything else. */
+    @Inject
+    lateinit var sessionGeneration: SessionGeneration
+
+    /** The one owner of DM call state; observes the socket from the start. */
+    @Inject
+    lateinit var callController: CallController
+
     /** Clears message notifications read in another session. */
     @Inject
     lateinit var readSyncObserver: ReadSyncObserver
@@ -61,6 +77,9 @@ class KaikuApplication : Application(), SingletonImageLoader.Factory, Configurat
     @Inject
     lateinit var pushRegistrar: PushRegistrar
 
+    @Inject
+    lateinit var keyStorageGate: io.wolftown.kaiku.data.auth.KeyStorageGate
+
     /** Creates @HiltWorker workers (wake fetch); WorkManager's default initializer is removed in the manifest. */
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
@@ -72,11 +91,23 @@ class KaikuApplication : Application(), SingletonImageLoader.Factory, Configurat
 
     override fun onCreate() {
         super.onCreate()
+        // Before anything reads the stored session: a session an earlier version left behind from
+        // a removal that stopped half way is taken out of storage.
+        keyStorageGate.start()
         NotificationChannels.ensureCreated(this)
         // First connect waits for AuthState.initialize() in MainActivity, which runs after the ProviderInstaller TLS step below.
         // Observe Ready before the first connect can produce one.
         resyncCoordinator.start()
         sessionTeardownRunner.start()
+        // Before a stored session is removed: first the session generation moves on (nothing of
+        // the old account runs, sends or publishes after it), then voice and the microphone
+        // end, then the calls. Each part runs even if another fails.
+        SessionEndHook.installFirst { sessionGeneration.advance() }
+        SessionEndHook.install(
+            { voiceRepository.endForSignOut() },
+            { callController.endForSignOut() },
+        )
+        callController.start()
         readSyncObserver.start()
         pushSessionObserver.start()
         pushRegistrar.start()

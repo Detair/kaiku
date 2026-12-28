@@ -60,6 +60,14 @@ services:
       - S3_BUCKET=${S3_BUCKET:-voicechat}
       - AWS_ACCESS_KEY_ID=${S3_ACCESS_KEY:-}
       - AWS_SECRET_ACCESS_KEY=${S3_SECRET_KEY:-}
+      # Public address of the storage. Empty: file links go through this server
+      # (right for the bundled storage, which browsers cannot reach).
+      - S3_PUBLIC_URL=${S3_PUBLIC_URL:-}
+      - S3_PRESIGN_EXPIRY=${S3_PRESIGN_EXPIRY:-}
+      # Largest files, in bytes (empty = server default)
+      - MAX_UPLOAD_SIZE=${MAX_UPLOAD_SIZE:-}
+      - MAX_AVATAR_SIZE=${MAX_AVATAR_SIZE:-}
+      - MAX_EMOJI_SIZE=${MAX_EMOJI_SIZE:-}
       # Origins allowed by CORS. Desktop app origins are added by the server.
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:?set to https://<your domain>}
       - OIDC_ISSUER_URL=${OIDC_ISSUER_URL:-}
@@ -80,6 +88,19 @@ services:
       - VOICE_ICE_INTERFACES=${VOICE_ICE_INTERFACES:-}
       - VOICE_ICE_IP_FAMILY=${VOICE_ICE_IP_FAMILY:-}
       - MFA_ENCRYPTION_KEY=${MFA_ENCRYPTION_KEY:-}
+      # Outgoing mail (empty SMTP_HOST = no mail)
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - SMTP_TLS=${SMTP_TLS:-}
+      # Optional features to turn on (empty = none)
+      - KAIKU_OPTIONAL_FEATURES=${KAIKU_OPTIONAL_FEATURES:-}
+      # Oldest supported client versions (empty = no minimum)
+      - MIN_CLIENT_VERSION_WEB=${MIN_CLIENT_VERSION_WEB:-}
+      - MIN_CLIENT_VERSION_DESKTOP=${MIN_CLIENT_VERSION_DESKTOP:-}
+      - MIN_CLIENT_VERSION_ANDROID=${MIN_CLIENT_VERSION_ANDROID:-}
       # Rate limiting
       - RATE_LIMIT_ENABLED=${RATE_LIMIT_ENABLED:-true}
       # Only the compose network (where Caddy runs) may set forwarded headers

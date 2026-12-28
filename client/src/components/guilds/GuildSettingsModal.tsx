@@ -24,6 +24,7 @@ import {
   LogOut,
   Trash2,
 } from "lucide-solid";
+import { serverPicture } from "@/lib/serverPicture";
 import { t } from "@/i18n";
 import { createDialog } from "@/lib/a11y/dialog";
 import { createModalLayer, MODAL_LAYER } from "@/lib/a11y/modalLayer";
@@ -156,7 +157,8 @@ const GuildSettingsModal: Component<GuildSettingsModalProps> = (props) => {
       props.guildId,
       authState.user?.id || "",
       isOwner(),
-      PermissionBits.MANAGE_EMOJIS_AND_STICKERS,
+      // Emoji administration is MANAGE_GUILD on the server.
+      PermissionBits.MANAGE_GUILD,
     );
 
   const canManageGuild = () =>
@@ -272,7 +274,7 @@ const GuildSettingsModal: Component<GuildSettingsModalProps> = (props) => {
                 }
               >
                 <img
-                  src={guild()!.icon_url!}
+                  src={serverPicture(guild()!.icon_url)}
                   alt={guild()?.name}
                   class="w-10 h-10 rounded-xl object-cover"
                 />

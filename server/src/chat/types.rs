@@ -50,7 +50,7 @@ impl From<db::Channel> for ChannelResponse {
             category_id: ch.category_id,
             guild_id: ch.guild_id,
             topic: ch.topic,
-            icon_url: ch.icon_url.map(|_| format!("/api/dm/{}/icon", ch.id)),
+            icon_url: super::files::maybe_file_url(ch.icon_url),
             user_limit: ch.user_limit,
             position: ch.position,
             max_screen_shares: ch.max_screen_shares,
@@ -77,20 +77,6 @@ pub struct UpdateChannelRequest {
     pub topic: Option<String>,
     pub user_limit: Option<i32>,
     pub position: Option<i32>,
-}
-
-#[derive(Debug, Deserialize, utoipa::ToSchema)]
-pub struct AddMemberRequest {
-    pub user_id: Uuid,
-    pub role_id: Option<Uuid>,
-}
-
-#[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct MemberResponse {
-    pub user_id: Uuid,
-    pub username: String,
-    pub display_name: String,
-    pub avatar_url: Option<String>,
 }
 
 /// Request body for marking a guild channel as read.
@@ -560,24 +546,28 @@ pub struct SignedUrlQuery {
     pub variant: Option<String>,
 }
 
-/// Response containing a presigned S3 download URL.
+/// Response containing a short-lived download link.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct SignedUrlResponse {
-    /// Presigned S3 URL for direct download.
+    /// The link: an absolute storage URL, or a path on this server (starting
+    /// with `/`) when the storage cannot be reached from outside. Resolve it
+    /// against the server's address.
     pub url: String,
     /// Duration in seconds from generation until the URL expires.
     pub expires_in: i64,
 }
 
 /// Query parameters for download endpoint.
+///
+/// The signature of a link and the deprecated `token` never reach this
+/// struct: they are taken off the URI by `uploads::strip_download_secrets`
+/// and handed over as request extensions.
 #[derive(Debug, Deserialize)]
 pub struct DownloadQuery {
-    /// **Deprecated:** Use `GET /api/messages/attachments/<id>/url` with Authorization header
-    /// instead. When present, authenticates via this JWT token instead of the Authorization
-    /// header.
-    pub token: Option<String>,
     /// Optional variant to download: "thumbnail" (256px) or "medium" (1024px).
     pub variant: Option<String>,
+    /// When a signed link expires (Unix seconds).
+    pub exp: Option<i64>,
 }
 
 // ============================================================================

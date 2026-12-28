@@ -4,6 +4,7 @@
 
 import { Component, Show, For, createSignal } from "solid-js";
 import { Users } from "lucide-solid";
+import { serverPicture } from "@/lib/serverPicture";
 import type { DiscoverableGuild } from "@/lib/types";
 import { joinDiscoverable } from "@/lib/tauri";
 import { loadGuilds } from "@/stores/guilds";
@@ -91,7 +92,7 @@ const GuildCard: Component<GuildCardProps> = (props) => {
           }
         >
           <img
-            src={props.guild.banner_url!}
+            src={serverPicture(props.guild.banner_url)}
             alt=""
             class="w-full h-full object-cover"
           />
@@ -108,7 +109,7 @@ const GuildCard: Component<GuildCardProps> = (props) => {
               }
             >
               <img
-                src={props.guild.icon_url!}
+                src={serverPicture(props.guild.icon_url)}
                 alt=""
                 class="w-full h-full object-cover"
               />

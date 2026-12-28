@@ -45,7 +45,9 @@ fun ScreenShareView(
     currentLayer: String,
     onLayerChange: (String) -> Unit,
     onToggleFullscreen: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** Over the whole window: the controls keep clear of the system bars. */
+    fullscreen: Boolean = false,
 ) {
     var showControls by remember { mutableStateOf(true) }
 
@@ -62,11 +64,19 @@ fun ScreenShareView(
         if (videoTrack != null) {
             // Track the current video track to properly manage sink lifecycle
             var currentSinkTrack by remember { mutableStateOf<VideoTrack?>(null) }
+            // Width by height of the picture, null before the first frame. The renderer fills the
+            // size it is given and cuts off what does not fit, so it gets the picture's shape.
+            var pictureRatio by remember { mutableStateOf<Float?>(null) }
 
             AndroidView(
                 factory = { ctx ->
                     SurfaceViewRenderer(ctx).apply {
-                        init(eglContext, null)
+                        init(eglContext, object : RendererCommon.RendererEvents {
+                            override fun onFirstFrameRendered() = Unit
+                            override fun onFrameResolutionChanged(width: Int, height: Int, rotation: Int) {
+                                pictureRatio = pictureRatio(width, height, rotation)
+                            }
+                        })
                         setMirror(false)
                         setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
                         setEnableHardwareScaler(true)
@@ -95,7 +105,9 @@ fun ScreenShareView(
                     }
                     renderer.release()
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .then(pictureRatio?.let { Modifier.aspectRatio(it) } ?: Modifier.fillMaxSize())
             )
         } else {
             // No video track yet — show loading placeholder
@@ -125,7 +137,7 @@ fun ScreenShareView(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize().then(if (fullscreen) Modifier.safeDrawingPadding() else Modifier)) {
                 // Top info bar
                 Row(
                     modifier = Modifier
@@ -207,6 +219,16 @@ fun ScreenShareView(
             }
         }
     }
+}
+
+/**
+ * Width by height of a frame as it is shown (a quarter turn swaps the sides); null for an empty frame.
+ * The sender picks the size, and the layout throws on extreme shapes, so the ratio is bounded.
+ */
+internal fun pictureRatio(width: Int, height: Int, rotation: Int): Float? {
+    if (width <= 0 || height <= 0) return null
+    val ratio = if (rotation % 180 == 0) width.toFloat() / height else height.toFloat() / width
+    return ratio.coerceIn(0.1f, 10f)
 }
 
 /**

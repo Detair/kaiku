@@ -10,6 +10,7 @@ import {
   Show,
   onMount,
 } from "solid-js";
+import { serverPicture } from "@/lib/serverPicture";
 import { createVirtualizer } from "@/lib/virtualizer";
 import { Search, Crown } from "lucide-solid";
 import {
@@ -237,7 +238,7 @@ const MembersTab: Component<MembersTabProps> = (props) => {
                                   }
                                 >
                                   <img
-                                    src={m().avatar_url!}
+                                    src={serverPicture(m().avatar_url)}
                                     alt={m().display_name}
                                     class="w-10 h-10 rounded-full object-cover"
                                   />

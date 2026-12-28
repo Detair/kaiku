@@ -208,7 +208,9 @@ dependencies {
     implementation("com.google.android.gms:play-services-base:18.5.0")
 
     // WebRTC
-    implementation("io.getstream:stream-webrtc-android:1.3.0")
+    // Not below 1.3.4: up to 1.3.2 the software video decoder is missing in the native library, and
+    // the app crashes when a screen share arrives (VideoDecoderTest).
+    implementation("io.getstream:stream-webrtc-android:1.3.10")
 
     // ML Kit Barcode Scanning (QR code login)
     implementation("com.google.mlkit:barcode-scanning:17.3.0")
@@ -264,7 +266,7 @@ abstract class GenerateAppLinkManifest : DefaultTask() {
             ""
         } else {
             """    <application>
-        <activity android:name="io.wolftown.kaiku.ui.MainActivity">
+        <activity android:name="io.wolftown.kaiku.ui.MainActivity" android:exported="true">
 $filters
         </activity>
     </application>

@@ -11,6 +11,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Incoming DM calls ring full-screen, also over the lock screen (Android 14+: the user may turn it off;
+         the call then rings as a heads-up with Accept and Decline). -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- The call screen turns the display off at the ear (proximity wake lock). Already merged from WorkManager. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.CAMERA" />
 
@@ -23,6 +28,9 @@
         android:label="@string/app_name"
         android:localeConfig="@xml/locales_config"
         android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        tools:targetApi="31"
         android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Kaiku">
@@ -58,6 +66,20 @@
             </intent-filter>
         </activity>
 
+        <!-- The call screen: incoming, outgoing and in-call; may show over the lock screen (set in code). -->
+        <activity
+            android:name=".ui.call.CallActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.call"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Kaiku" />
+
+        <!-- Decline of an incoming-call notification. -->
+        <receiver
+            android:name=".ui.call.CallActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".service.VoiceCallService"
             android:foregroundServiceType="microphone"
@@ -85,6 +107,17 @@
         <meta-data
             android:name="firebase_messaging_auto_init_enabled"
             android:value="false" />
+
+        <!-- AND-B-4: hands downloaded attachments to other apps (open, share); read access per intent only. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/attachment_paths" />
+        </provider>
 
         <!-- WorkManager is initialized on demand with the HiltWorkerFactory (KaikuApplication). -->
         <provider

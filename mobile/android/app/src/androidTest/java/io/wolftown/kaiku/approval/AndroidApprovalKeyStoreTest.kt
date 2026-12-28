@@ -28,7 +28,7 @@ class AndroidApprovalKeyStoreTest {
     private val store = AndroidApprovalKeyStore(context)
     private val challenge = ByteArray(32) { (0x40 + it).toByte() }
 
-    @After fun tearDown() = store.delete()
+    @After fun tearDown() { store.delete(store.keyId()) }
 
     private fun decision(): UvDecision.Use {
         val d = AndroidDeviceSuitabilityChecker(context).check()
@@ -37,7 +37,7 @@ class AndroidApprovalKeyStoreTest {
     }
 
     @Test fun generated_key_is_hardware_backed_and_needs_auth() {
-        store.delete()
+        store.delete(store.keyId())
         store.generate(challenge, decision())
         val key = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             .getKey(AndroidApprovalKeyStore.ALIAS, null) as PrivateKey
@@ -56,7 +56,7 @@ class AndroidApprovalKeyStoreTest {
     }
 
     @Test fun attestation_chain_carries_the_challenge() {
-        store.delete()
+        store.delete(store.keyId())
         val generated = store.generate(challenge, decision())
         assertTrue(generated.attestationChain.isNotEmpty())
         val leaf = CertificateFactory.getInstance("X.509")
@@ -68,7 +68,7 @@ class AndroidApprovalKeyStoreTest {
     }
 
     @Test fun generate_never_replaces_an_existing_key() {
-        store.delete()
+        store.delete(store.keyId())
         store.generate(challenge, decision())
         val first = store.publicKeySpki()!!
         val refused = runCatching { store.generate(challenge, decision()) }.isFailure

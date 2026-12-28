@@ -113,6 +113,14 @@ The fastest way to get a node online: `infra/compose/docker-compose.yml` starts 
 ### 2. The "Esports Org" (Kubernetes, coming soon)
 For massive communities. Detailed Helm charts and documentation for deploying scalable replicas of the Signaling server behind a load balancer, with dedicated external TURN clusters.
 
+> **Run exactly one server process.** Voice rooms, connection limits and
+> access changes on open connections are kept inside the server process, and
+> a starting server resets the screen-share slot counters in Valkey. On
+> Kubernetes use one replica with the `Recreate` deployment strategy (not
+> `RollingUpdate`, which starts the new pod while the old one still serves).
+> On stop the server closes every WebSocket with code 1012 and clients
+> reconnect on their own; give the container at least 10 seconds to stop.
+
 ## <span style="color: #88C0D0;">Voice NAT Traversal & Sovereignty (STUN/TURN)</span>
 
 WebRTC needs a **STUN** server (to discover each client's public address) and,
@@ -128,13 +136,21 @@ self-hosting. Set:
 
 ```env
 STUN_SERVER=stun:<your-domain>:3478
-TURN_SERVER=turn:<your-domain>:3478
+TURN_SERVER=turn:<your-domain>:3478,turn:<your-domain>:3478?transport=tcp
 TURN_SHARED_SECRET=<random 32+ byte hex>   # coturn use-auth-secret mode
 ```
 
-`infra/scripts/setup-beta.sh` does this automatically (rewrites `STUN_SERVER`
-to your domain and generates the shared secret). If you configure TURN but
-leave STUN on Google, the server logs a startup **warning** flagging the leak.
+`TURN_SERVER` takes several URLs separated by commas. The second one above
+reaches the same coturn over TCP, for clients in networks that block UDP
+(hotels, schools, offices): they talk to coturn over TCP, and coturn passes the
+media on to the voice server over UDP. This works in the web client and the
+Android app; the desktop app only uses the UDP URL so far. The voice server
+itself never uses STUN or TURN; only clients do.
+
+`infra/scripts/setup-beta.sh` does this automatically for a new installation
+(rewrites `STUN_SERVER` to your domain, sets both TURN URLs and generates the
+shared secret). If you configure TURN but leave STUN on Google, the server logs
+a startup **warning** flagging the leak.
 
 TURN credentials are issued per-request as HMAC-SHA1 time-limited tokens
 (RFC 5766), so no static password is stored client-side.
@@ -171,16 +187,19 @@ The bundled `infra/compose/docker-compose.yml` ships with these settings:
   `VOICE_UDP_PORT_MIN`/`VOICE_UDP_PORT_MAX`, so voice media binds only inside
   it. Forward exactly this UDP range 1:1 (same port numbers) on your router
   and firewall. Size it for at least 2 x concurrent voice participants x
-  local addresses of the host, plus headroom; see
+  local addresses of the host, plus headroom (the server gathers host
+  candidates only: one port per peer connection and local address); see
   [environment variables](configuration/environment.md).
 - **Isolated TURN server.** `coturn` runs on its own `turn` network, cannot
   reach the application services, and refuses to relay to private, loopback,
   link-local and multicast addresses.
 
-**Trade-off: no TURN/TCP relay.** coturn runs with `--no-tcp-relay`, so
-relaying media over TCP is not available. Clients can still talk to the TURN
-server over TCP (port 3478), but the relayed leg is UDP only. Clients on
-networks that block all outgoing UDP cannot use voice through this TURN server.
+**No TCP on the far side of the relay.** coturn runs with `--no-tcp-relay`: from
+coturn to the voice server media goes over UDP only, which is all Kaiku needs.
+Clients may talk to coturn over UDP or TCP (port 3478). Networks that block
+outgoing UDP therefore work in the web client and the Android app as long as
+`TURN_SERVER` contains the `?transport=tcp` URL and the network lets TCP port
+3478 through.
 
 ### Upgrading existing deployments
 
@@ -202,8 +221,9 @@ When you update an existing compose installation:
    `docker compose up -d` to recreate it. Pick another subnet if it overlaps
    with your own networks.
 4. **Voice needs `PUBLIC_IP`.** Set it to the host's public address.
-5. **No TURN over TCP relay.** Clients on networks that block all outgoing UDP
-   can no longer relay voice through the bundled coturn.
+5. **Voice in networks without UDP.** Add the TCP address of your coturn to
+   `TURN_SERVER`: `turn:<your-domain>:3478,turn:<your-domain>:3478?transport=tcp`.
+   With only the first one, clients in networks that block UDP get no voice.
 6. **Rate-limit proxy setting.** Remove `RATE_LIMIT_TRUST_PROXY` from `.env`;
    it is replaced by `RATE_LIMIT_TRUSTED_PROXIES`, which the compose file now
    sets from `KAIKU_NET_SUBNET`.

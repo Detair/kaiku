@@ -2,10 +2,6 @@
 //!
 //! Self-hosted voice and text chat platform backend.
 
-use std::future::IntoFuture;
-use std::net::SocketAddr;
-use std::pin::pin;
-
 use anyhow::Result;
 use tokio::time::{timeout, timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
@@ -196,6 +192,15 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
         match limiter.init().await {
             Ok(()) => {
                 info!("Screen share limiter initialized");
+                // Single node: voice rooms start empty, so every slot counter
+                // left by the previous process is stale.
+                match limiter.clear_all().await {
+                    Ok(n) => info!(cleared = n, "Cleared stale screen share slots"),
+                    Err(e) => tracing::warn!(
+                        error = %e,
+                        "Failed to clear stale screen share slots"
+                    ),
+                }
                 Some(limiter)
             }
             Err(e) => {
@@ -299,11 +304,8 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
             }
 
             // Process pending account deletions (30-day grace period expired)
-            if let Err(e) = vc_server::governance::deletion::process_pending_deletions(
-                &db_pool_clone,
-                &s3_clone,
-            )
-            .await
+            if let Err(e) =
+                vc_server::governance::deletion::process_pending_deletions(&db_pool_clone).await
             {
                 tracing::error!(error = %e, "Failed to process pending account deletions");
             }
@@ -473,6 +475,9 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
 
     // Minute sweep of the login state machines (notice outbox, timers).
     let auth_timers_handle = vc_server::auth::timers::spawn(state.clone());
+    // Deletes the files of removed messages in the background; stopped in
+    // the shutdown sequence (`shutdown::serve`), under its deadline.
+    let storage_cleanup = vc_server::chat::storage_cleanup::spawn(&state);
     // Committed session ends close their sockets (DC5).
     let session_end_listener_handle = vc_server::auth::revocation::spawn_session_end_listener(
         state.db.clone(),
@@ -484,6 +489,30 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
         .sfu
         .spawn_stale_peer_reaper(state.db.clone(), state.screen_share_limiter.clone());
 
+    // DM calls the previous process left: ringing ones end now (their ring
+    // timer is gone), answered ones after a grace if nobody rejoined.
+    // Runs before the listener accepts connections, so no new call can be
+    // mistaken for a leftover.
+    let call_cleanup_handle = vc_server::voice::call_service::restart_cleanup(
+        vc_server::voice::call_service::CallService::for_state(&state),
+        std::sync::Arc::downgrade(&state.sfu),
+    )
+    .await;
+
+    // Kept for the shutdown of the open WebSockets (the router owns `state`).
+    let mut socket_drain = shutdown::SocketDrain::from_state(&state);
+    socket_drain.storage_cleanup = Some(storage_cleanup);
+    let ws_connections = state.ws_connections.clone();
+    if ws_connections.proxy_warning_applies(&config.bind_address) {
+        tracing::warn!(
+            per_ip = ws_connections.limits().per_ip,
+            "WebSocket connections are capped per client address, and no trusted reverse \
+             proxy is configured (RATE_LIMIT_TRUSTED_PROXIES). Behind a reverse proxy every \
+             client then counts as the proxy's address and the cap applies to the whole server: \
+             set RATE_LIMIT_TRUSTED_PROXIES to the proxy's address"
+        );
+    }
+
     // Build router
     let app = api::create_router(state);
 
@@ -492,28 +521,9 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
     serving.cancel();
     info!(address = %config.bind_address, "Server listening");
 
-    // After the signal no new connections; running requests may finish.
-    let mut serve = pin!(axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(stop.clone().cancelled_owned())
-    .into_future());
-    let drain_end = tokio::select! {
-        result = &mut serve => {
-            result?;
-            Instant::now() + shutdown::DRAIN
-        }
-        () = stop.cancelled() => {
-            let end = Instant::now() + shutdown::DRAIN;
-            if let Ok(result) = timeout_at(end, serve).await {
-                result?;
-            } else {
-                tracing::warn!("Requests are still running, not waiting any longer");
-            }
-            end
-        }
-    };
+    // From the signal on no new connections. The sockets are told first, then
+    // voice rooms, sockets and requests end side by side within one limit.
+    let drain_end = shutdown::serve(listener, app, socket_drain, stop.cancelled_owned()).await?;
 
     // =========================================================================
     // Clean-up, in this order: the tasks that produce telemetry, the providers
@@ -524,6 +534,7 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
     let mut tasks = vec![
         voice_cleanup_handle,
         stale_peer_reaper_handle,
+        call_cleanup_handle,
         db_cleanup_handle,
         auth_timers_handle,
         session_end_listener_handle,

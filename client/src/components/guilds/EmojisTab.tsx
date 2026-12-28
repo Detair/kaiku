@@ -10,6 +10,7 @@ import {
   uploadEmoji,
   deleteEmoji,
 } from "@/stores/emoji";
+import { serverPicture } from "@/lib/serverPicture";
 import { authState } from "@/stores/auth";
 import { isGuildOwner } from "@/stores/guilds";
 import { memberHasPermission } from "@/stores/permissions";
@@ -35,14 +36,18 @@ const EmojisTab: Component<EmojisTabProps> = (props) => {
 
   const emojis = () => emojiState.guildEmojis[props.guildId] || [];
   const isOwner = () => isGuildOwner(props.guildId, authState.user?.id || "");
+  // The server lets every member upload; editing and deleting an emoji
+  // needs MANAGE_GUILD unless it is your own upload.
   const canManageEmojis = () =>
     isOwner() ||
     memberHasPermission(
       props.guildId,
       authState.user?.id || "",
       isOwner(),
-      PermissionBits.MANAGE_EMOJIS_AND_STICKERS,
+      PermissionBits.MANAGE_GUILD,
     );
+  const canDelete = (emoji: GuildEmoji) =>
+    canManageEmojis() || emoji.uploaded_by === authState.user?.id;
 
   const handleFileSelect = async (e: Event) => {
     const input = e.target as HTMLInputElement;
@@ -126,7 +131,7 @@ const EmojisTab: Component<EmojisTabProps> = (props) => {
             <div class="group relative p-3 rounded-xl bg-surface-layer1 border border-white/5 hover:border-white/10 transition-colors flex items-center gap-3">
               <div class="w-10 h-10 flex-shrink-0">
                 <img
-                  src={emoji.image_url}
+                  src={serverPicture(emoji.image_url)}
                   alt={emoji.name}
                   class="w-full h-full object-contain"
                 />
@@ -143,7 +148,7 @@ const EmojisTab: Component<EmojisTabProps> = (props) => {
                 </div>
               </div>
 
-              <Show when={canManageEmojis()}>
+              <Show when={canDelete(emoji)}>
                 <button
                   onClick={() => setDeleting(emoji)}
                   class="absolute top-2 right-2 p-1.5 rounded-lg opacity-0 group-hover:opacity-100 focus-visible:opacity-100 touch:opacity-100 transition-opacity bg-black/50 text-white hover:bg-accent-danger-fill"

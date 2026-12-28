@@ -5,17 +5,32 @@
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use fred::interfaces::{KeysInterface, ListInterface};
+use fred::interfaces::{ClientLike, KeysInterface, ListInterface};
+use futures::{SinkExt, StreamExt};
+use serde_json::{json, Value};
 use sqlx::PgPool;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use vc_server::config::Config;
-use vc_server::shutdown::DRAIN;
+use vc_server::permissions::GuildPermissions;
+use vc_server::shutdown::{DRAIN, REQUEST_CANCEL_LEAD};
 use vc_server::webhooks::delivery::spawn_delivery_worker;
+
+use super::helpers::{
+    add_guild_member, create_guild_with_default_role, create_test_user, create_voice_channel,
+    generate_access_token, WsClient,
+};
 
 /// What `docker stop` grants before it kills.
 const DOCKER_STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// Valkey database of the spawned servers. One of their own: they sweep
+/// presence data and clear screen-share counters that other tests share.
+const SERVER_VALKEY_DB: &str = "/9";
 
 /// The server binary on the test database; killed when the test ends early.
 struct Server {
@@ -56,10 +71,7 @@ impl Server {
             .unwrap();
         let mut database_url = url::Url::parse(&config.database_url).unwrap();
         database_url.set_path(&database);
-        // A database of its own: the server sweeps presence data that other
-        // tests share.
-        let mut redis_url = url::Url::parse(&config.redis_url).unwrap();
-        redis_url.set_path("/9");
+        let redis_url = server_redis_url(&config);
         // A port that was free a moment ago.
         let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .and_then(|l| l.local_addr())
@@ -124,12 +136,76 @@ impl Server {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
+
+    /// An authenticated web socket of the holder of `token`.
+    async fn ws(&self, token: &str) -> WsClient {
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{}/ws", self.addr))
+            .await
+            .expect("WebSocket connect");
+        let auth = json!({ "type": "authenticate", "token": token }).to_string();
+        ws.send(Message::Text(auth.into()))
+            .await
+            .expect("auth frame");
+        next_of(&mut ws, "ready").await;
+        ws
+    }
+}
+
+fn server_redis_url(config: &Config) -> url::Url {
+    let mut url = url::Url::parse(&config.redis_url).unwrap();
+    url.set_path(SERVER_VALKEY_DB);
+    url
+}
+
+async fn next_of(ws: &mut WsClient, event_type: &str) -> Value {
+    let wait = async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let value: Value = serde_json::from_str(&text).expect("JSON");
+                    if value["type"] == event_type {
+                        return value;
+                    }
+                }
+                Some(Ok(_)) => {}
+                other => panic!("socket ended waiting for {event_type}: {other:?}"),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap_or_else(|_| panic!("no {event_type}"))
+}
+
+/// Read until the Close frame; returns the event types seen and the close
+/// code.
+async fn read_until_close(ws: &mut WsClient) -> (Vec<Value>, Option<CloseCode>) {
+    let mut events = Vec::new();
+    let wait = async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    events.push(serde_json::from_str(&text).expect("JSON"));
+                }
+                Some(Ok(Message::Close(frame))) => return frame.map(|f| f.code),
+                Some(Ok(_)) => {}
+                Some(Err(e)) => panic!("socket error before close: {e}"),
+                None => return None,
+            }
+        }
+    };
+    let code = tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("no close frame");
+    (events, code)
 }
 
 #[sqlx::test]
 async fn sigterm_ends_the_server_cleanly(pool: PgPool) {
     let mut server = Server::start(&pool).await;
+    let asked = Instant::now();
     assert!(server.stop("-TERM").await.success());
+    assert!(asked.elapsed() < DRAIN, "took {:?}", asked.elapsed());
 }
 
 #[sqlx::test]
@@ -153,7 +229,10 @@ async fn a_request_that_never_ends_does_not_hold_the_server(pool: PgPool) {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let asked = Instant::now();
     assert!(server.stop("-TERM").await.success());
-    assert!(asked.elapsed() >= DRAIN, "the request was not running");
+    assert!(
+        asked.elapsed() >= DRAIN - REQUEST_CANCEL_LEAD,
+        "the request was not running"
+    );
 }
 
 #[sqlx::test]
@@ -236,4 +315,100 @@ async fn the_webhook_worker_leaves_new_deliveries_for_the_next_start(pool: PgPoo
     let waiting: i64 = redis.llen(QUEUE).await.unwrap();
     let _: () = redis.del(QUEUE).await.unwrap();
     assert_eq!(waiting, 1);
+}
+
+/// Open, authenticated sockets in a voice room: on SIGTERM every socket gets
+/// Close 1012 at once (telling the sockets is the first thing the shutdown
+/// does), both leave the room through the normal path (sessions finalized),
+/// and the process ends in time. Whether a socket still hears
+/// `voice_user_left` for the other before its own close frame is not
+/// promised: the clients reconnect and rejoin (C32).
+#[sqlx::test]
+async fn sigterm_closes_sockets_with_1012_and_ends_voice_sessions(pool: PgPool) {
+    let config = Config::default_for_test();
+    let (owner, _) = create_test_user(&pool).await;
+    let (member, _) = create_test_user(&pool).await;
+    let guild = create_guild_with_default_role(
+        &pool,
+        owner,
+        GuildPermissions::VIEW_CHANNEL | GuildPermissions::VOICE_CONNECT,
+    )
+    .await;
+    add_guild_member(&pool, guild, member).await;
+    let voice = create_voice_channel(&pool, guild, "voice").await;
+
+    let mut server = Server::start(&pool).await;
+    let mut sockets = Vec::new();
+    for user in [owner, member] {
+        let mut ws = server.ws(&generate_access_token(&config, user)).await;
+        ws.send(Message::Text(
+            json!({ "type": "voice_join", "channel_id": voice })
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("voice_join");
+        next_of(&mut ws, "voice_room_state").await;
+        sockets.push(ws);
+    }
+
+    let asked = Instant::now();
+    let sockets_told = async {
+        let mut left = 0;
+        for ws in &mut sockets {
+            let (events, code) = read_until_close(ws).await;
+            assert_eq!(
+                code,
+                Some(CloseCode::Restart),
+                "close code (events {events:?})"
+            );
+            left += events
+                .iter()
+                .filter(|e| e["type"] == "voice_user_left")
+                .count();
+        }
+        assert!(left <= 1, "voice_user_left seen {left} times");
+        asked.elapsed()
+    };
+    let (status, told_after) = tokio::join!(server.stop("-TERM"), sockets_told);
+    assert!(status.success());
+    assert!(
+        told_after < Duration::from_secs(2),
+        "close frames took {told_after:?}"
+    );
+    assert!(asked.elapsed() < DRAIN, "took {:?}", asked.elapsed());
+    // Both left through the normal leave path (session finalized).
+    let finalized: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM connection_sessions WHERE channel_id = $1 AND user_id = ANY($2)",
+    )
+    .bind(voice)
+    .bind([owner, member])
+    .fetch_one(&pool)
+    .await
+    .expect("count sessions");
+    assert_eq!(finalized, 2);
+}
+
+/// The production startup clears screen-share slot counters left by a
+/// previous process (single node: rooms start empty).
+#[sqlx::test]
+async fn startup_clears_stale_screen_share_counters(pool: PgPool) {
+    let redis_url = server_redis_url(&Config::default_for_test());
+    let redis = vc_server::db::create_redis_client(redis_url.as_str())
+        .await
+        .expect("connect test Valkey");
+    let stale = format!(
+        "{}{}",
+        vc_server::voice::screen_share::SCREEN_SHARE_KEY_PREFIX,
+        Uuid::new_v4()
+    );
+    let _: () = redis
+        .set(&stale, 2, None, None, false)
+        .await
+        .expect("seed counter");
+
+    let _server = Server::start(&pool).await;
+    let exists: i64 = redis.exists(&stale).await.expect("exists");
+    redis.quit().await.expect("quit");
+    assert_eq!(exists, 0, "stale screen-share counter survived startup");
 }

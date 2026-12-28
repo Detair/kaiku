@@ -116,6 +116,17 @@ class WakeSchedulerTest {
     }
 
     @Test
+    fun `ended of a new call is queued although the conversation's last call was missed or ended`() {
+        for (earlier in listOf(CallPhase.MISSED, CallPhase.ENDED)) {
+            callStore.setShown("me", "c1", ShownCall(otherCallId, earlier, clock - 10 * 60 * 1000L))
+            val before = enqueuer.calls.size
+            scheduler.onWake(call(CallState.ENDED, CallEndReason.NO_ANSWER, id = callId))
+            assertEquals("$earlier", before + 1, enqueuer.calls.size)
+            callStore.clear("me", "c1")
+        }
+    }
+
+    @Test
     fun `call with unknown state is ignored`() {
         scheduler.onWake(call(CallState.UNKNOWN))
         assertTrue(enqueuer.calls.isEmpty())
@@ -228,5 +239,14 @@ class WakeSchedulerTest {
         scheduler.onWake(call(CallState.RINGING))
         assertNull(callStore.shown("me", "c1"))
         assertTrue(enqueuer.calls.isEmpty())
+    }
+
+    /** A call wake does not read the stored session while the key storage cannot be read. */
+    @Test
+    fun `a call wake reads nothing while the key storage cannot be read`() {
+        val untouchable: io.wolftown.kaiku.data.local.TokenStorage = io.mockk.mockk()
+        val gated = CallWakeIntake(untouchable, callStore, keyStorage = { true })
+        org.junit.Assert.assertFalse(gated.accept(call(CallState.RINGING)))
+        io.mockk.verify { untouchable wasNot io.mockk.Called }
     }
 }

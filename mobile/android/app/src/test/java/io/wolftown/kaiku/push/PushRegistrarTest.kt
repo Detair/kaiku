@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.push
 
+import io.wolftown.kaiku.data.auth.dropAfterKeyGone
 import io.ktor.http.HttpStatusCode
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -678,5 +679,163 @@ class PushRegistrarTest {
         const val DEVICE_ID = "6f1c2b9e-3d4a-4e5f-8a7b-9c0d1e2f3a4b"
         const val LABEL = "Pixel 8"
         const val DISTRIBUTOR = "io.heckel.ntfy"
+    }
+
+    // ── After this phone was removed as a key while signed out ────────────────────────────────
+
+    /** Signed in, registered, then signed out with the registration kept (a key phone keeps it). */
+    private suspend fun TestScope.signedOutWithRegistration(): PushRegistrar {
+        val registrar = newRegistrar()
+        registrar.refresh()
+        assertNotNull(store.record)
+        userId = null
+        return registrar
+    }
+
+    @Test
+    fun `a removed key phone drops what it keeps of its registration, without a request`() = runTest {
+        val registrar = signedOutWithRegistration()
+
+        registrar.dropAfterRemoval(USER)
+        runCurrent()
+
+        assertNull(store.record)
+        assertEquals(PushStatus.Unknown, registrar.status.value)
+        assertEquals(1, fcm.unregisters)
+        coVerify(exactly = 0) { api.unregisterDevice(any(), any()) }
+    }
+
+    /**
+     * The phone forgot its key on the server's word, as the app does it (the drop bound for a
+     * removed phone): the same account signed in again later registers anew, instead of taking the
+     * kept registration the server no longer has for "still active".
+     */
+    @Test
+    fun `after the key went, a later sign-in of the same account registers again`() = runTest {
+        val registrar = signedOutWithRegistration()
+        val removed = io.wolftown.kaiku.data.auth.RemovedPhonePush { registrar.dropAfterRemoval(it) }
+
+        removed.dropAfterKeyGone(USER)
+        runCurrent()
+        userId = USER
+
+        assertEquals(RefreshOutcome.REGISTERED, registrar.refresh())
+        coVerify(exactly = 2) { api.register(fcmRegistration("fcm-token-1")) }
+    }
+
+    /**
+     * A registration pass that started while signed in still holds the registrar when the phone,
+     * signed out by then, learns that its key is gone: the drop waits for the pass to let go instead
+     * of giving up, so the kept registration goes and a later sign-in of the account registers.
+     */
+    @Test
+    fun `a drop asked while a pass runs waits for it and then drops`() = runTest {
+        val registrar = newRegistrar()
+        registrar.refresh()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { api.getConfig() } coAnswers { gate.await(); throw java.io.IOException("slow") }
+        backgroundScope.launch { registrar.refresh() }
+        runCurrent()
+        userId = null
+
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        // The pass holds on for longer than any short wait: the drop is still there when it lets go.
+        advanceTimeBy(5_000)
+        assertNotNull(store.record)
+        gate.complete(Unit)
+        runCurrent()
+
+        assertNull(store.record)
+        coEvery { api.getConfig() } returns fcmConfig
+        userId = USER
+        assertEquals(RefreshOutcome.REGISTERED, registrar.refresh())
+    }
+
+    /** A sign-in of the same account that completes before the pass lets go: the registration is that session's, nothing is dropped. */
+    @Test
+    fun `a sign-in completing before the drop runs keeps the registration`() = runTest {
+        val registrar = newRegistrar()
+        registrar.refresh()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coEvery { api.getConfig() } coAnswers { gate.await(); throw java.io.IOException("slow") }
+        backgroundScope.launch { registrar.refresh() }
+        runCurrent()
+        userId = null
+
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        userId = USER
+        gate.complete(Unit)
+        runCurrent()
+
+        assertNotNull(store.record)
+        assertEquals(0, fcm.unregisters)
+    }
+
+    /** A drop that fails on the phone's own storage is logged on the registrar's scope; it reaches neither the caller nor the app. */
+    @Test
+    fun `a failing drop is caught on the registrar's scope`() = runTest {
+        userId = null
+        val broken = object : PushRegistrationStore {
+            override fun load(): PushRegistrationRecord? = throw IllegalStateException("unreadable")
+            override fun save(record: PushRegistrationRecord) = Unit
+            override fun clear() = Unit
+        }
+        val registrar = PushRegistrar(
+            pushApi = api, authState = AuthState(backgroundScope), tokenStorage = tokenStorage, deviceIdStore = deviceIdStore,
+            platform = platform, transports = setOf(fcm, up), store = broken, scheduler = scheduler, scope = backgroundScope,
+        )
+        io.wolftown.kaiku.di.ApprovalModule.provideRemovedPhonePush(registrar).drop(USER)
+        runCurrent()
+        assertEquals(0, fcm.unregisters)
+    }
+
+    @Test
+    fun `while a session is current nothing of its registration is dropped`() = runTest {
+        val registrar = newRegistrar()
+        registrar.refresh()
+
+        registrar.dropAfterRemoval(USER)
+        runCurrent()
+
+        assertNotNull(store.record)
+        assertEquals(0, fcm.unregisters)
+        assertEquals(PushStatus.Active(TransportKind.FCM, null), registrar.status.value)
+        coVerify(exactly = 0) { api.unregisterDevice(any(), any()) }
+    }
+
+    @Test
+    fun `the registration of another account is not dropped`() = runTest {
+        val registrar = signedOutWithRegistration()
+
+        registrar.dropAfterRemoval("99999999-9999-4999-8999-999999999999")
+        runCurrent()
+
+        assertNotNull(store.record)
+        assertEquals(0, fcm.unregisters)
+    }
+
+    @Test
+    fun `without a kept registration there is nothing to drop`() = runTest {
+        userId = null
+        newRegistrar().dropAfterRemoval(USER)
+        runCurrent()
+        assertNull(store.record)
+        assertEquals(0, fcm.unregisters)
+        assertEquals(0, scheduler.cancelled)
+    }
+
+    /** The registration does not read the stored session while the key storage cannot be read. */
+    @Test
+    fun `no registration pass reads the session while the key storage cannot be read`() = runTest {
+        val untouchable: TokenStorage = mockk() // no answers: every access throws
+        val registrar = PushRegistrar(
+            pushApi = api, authState = AuthState(backgroundScope), tokenStorage = untouchable, deviceIdStore = deviceIdStore,
+            platform = platform, transports = setOf(fcm, up), store = store, scheduler = scheduler, scope = backgroundScope,
+            keyStorage = { true },
+        )
+        assertEquals(RefreshOutcome.NOT_LOGGED_IN, registrar.refresh())
+        assertEquals(RefreshOutcome.NOT_LOGGED_IN, registrar.refresh(scheduleRetry = false))
+        io.mockk.verify { untouchable wasNot io.mockk.Called }
+        io.mockk.coVerify(exactly = 0) { api.getConfig() }
     }
 }

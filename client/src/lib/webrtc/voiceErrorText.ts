@@ -36,3 +36,24 @@ export function voiceErrorText(error: VoiceError): string {
       return t("voice.error.notConnected");
   }
 }
+
+/** The final answers to a `voice_join` (trying again changes nothing), with their sentence. */
+const JOIN_REFUSAL_TEXT = {
+  CHANNEL_FULL: "voice.refused.channelFull",
+  UNAUTHORIZED: "voice.refused.noPermission",
+  // The server gives no reason here, so the text names none either.
+  JOIN_REFUSED: "voice.refused.cannotJoin",
+  CHANNEL_NOT_FOUND: "voice.refused.channelGone",
+} as const;
+
+/** Why the server refused the seat for good. */
+export type JoinRefusal = keyof typeof JOIN_REFUSAL_TEXT;
+
+export function isJoinRefusal(code: string): code is JoinRefusal {
+  return Object.keys(JOIN_REFUSAL_TEXT).includes(code);
+}
+
+/** Why the server did not let the user in. */
+export function joinRefusalText(code: JoinRefusal): string {
+  return t(JOIN_REFUSAL_TEXT[code]);
+}
