@@ -12,7 +12,7 @@
 ---
 
 > [!WARNING]
-> **Early Development Stage!** Kaiku is currently an active work-in-progress and is **not yet ready for production usage**. Architecture, codebase, and features are subject to significant changes. 
+> **Early version for people who like to tinker.** You can download the apps and run your own server today, but expect rough edges and changes between release candidates. Keep backups.
 
 ## <span style="color: #88C0D0;">🐺 What is Kaiku?</span>
 
@@ -30,7 +30,31 @@ Echoing the quiet precision of the North, Kaiku ensures your pack stays connecte
 
 Kaiku is designed from the ground up for **self-hosting**, giving you absolute sovereignty over your community's data and communication infrastructure. Unlike corporate alternatives that harvest your conversations, Kaiku ensures true freedom. Whether you are running a casual guild server or a massive esports organization, Kaiku scales with you.
 
-👉 **[Read the Official Admin Guide](docs/admin-guide/self-hosting.md)** to learn how to deploy Kaiku using Docker, configure your TURN/STUN servers, and manage user access.
+You need a Linux machine with Docker, a domain name that leads to it and a few open ports; a computer at home works too:
+
+```bash
+git clone https://github.com/Detair/kaiku.git && cd kaiku
+git checkout v<version>   # a release from the releases page
+infra/scripts/setup.sh --domain chat.example.com --email you@example.com
+```
+
+👉 **[Your own server, step by step](docs/admin-guide/ops/own-server.md)**, also for a server at home behind a router. Everything else is in the [Admin Guide](docs/admin-guide/self-hosting.md).
+
+## <span style="color: #88C0D0;">⬇️ Download the Apps</span>
+
+All downloads are on the **[releases page](https://github.com/Detair/kaiku/releases)**, under *Assets* of the newest version:
+
+| System | File |
+|--------|------|
+| Windows | `…-setup.exe` |
+| macOS | `….dmg` |
+| Linux | `….AppImage` or `….deb` |
+| Android | `….apk` |
+| Browser | nothing to download: open the address of your server |
+
+At the first start the app asks for the address of your Kaiku server.
+
+- **Good to know for now:** **calls** in direct messages need the desktop or Android app; the browser has voice **channels** only. The desktop app has no echo cancellation yet, so use a headset or push-to-talk. Release candidates do not update themselves: install the newer version over the old one.
 
 ## <span style="color: #88C0D0;">🏗️ Architecture</span>
 

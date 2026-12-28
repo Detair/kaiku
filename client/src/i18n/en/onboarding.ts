@@ -47,6 +47,8 @@ export const onboarding = {
   "onboarding.join.failedTitle": "Join Failed",
   "onboarding.join.failed": "Could not join this server.",
   "onboarding.join.invalidInviteTitle": "Invalid Invite",
+  "onboarding.join.otherServer":
+    "This invite is for another Kaiku server. Sign out and choose that server on the sign-in page, or open the link in the browser.",
   "onboarding.join.invalidInvite": "Could not join with this invite code.",
   "onboarding.saveName.failedTitle": "Could Not Save Name",
   "onboarding.saveName.failed": "Your display name wasn't saved. You can update it later in settings.",

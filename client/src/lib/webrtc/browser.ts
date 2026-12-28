@@ -19,6 +19,7 @@ import type {
   CapturedScreen,
 } from "./types";
 import { buildConnectionMetrics, deltaLossPercent } from "./types";
+import { GATE_TICK_MS, isThrottledTick, voiceLevel } from "./voiceGate";
 import { VOICE_JOIN_CANCELLED, type VoiceSessionHandle } from "./voiceSession";
 import * as Sentry from "@sentry/browser";
 
@@ -180,7 +181,7 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
 
   // VAD gating — actually mute/unmute audio based on detected speech
   private vadEnabled = false;
-  private vadThreshold = 0.5; // 0.0–1.0, maps to 0–100 internal level
+  private vadThreshold = 0.5; // 0.0–1.0, see voiceGate.ts
   private vadSpeaking = false;
   private vadHoldTimeout: number | null = null;
   private vadMonitorTrack: MediaStreamTrack | null = null; // cloned track for analysis
@@ -1965,11 +1966,17 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
       this.vadAudioContext = new AudioContext();
       const source = this.vadAudioContext.createMediaStreamSource(vadStream);
       this.vadAnalyser = this.vadAudioContext.createAnalyser();
-      this.vadAnalyser.fftSize = 256;
+      // 2048 samples are about 43 ms, more than half of the time between ticks.
+      this.vadAnalyser.fftSize = 2048;
       source.connect(this.vadAnalyser);
+      const samples = new Float32Array(this.vadAnalyser.fftSize);
+      let lastTick = performance.now();
 
       // Monitor audio level every 75ms (balances gating responsiveness vs CPU)
       this.vadInterval = window.setInterval(() => {
+        const now = performance.now();
+        const throttled = isThrottledTick(now - lastTick);
+        lastTick = now;
         if (!this.vadAnalyser || this.muted) {
           // Don't trigger speaking when muted
           if (this.vadSpeaking) {
@@ -1980,24 +1987,14 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
           return;
         }
 
-        const dataArray = new Uint8Array(this.vadAnalyser.frequencyBinCount);
-        this.vadAnalyser.getByteFrequencyData(dataArray);
-
-        // Calculate RMS volume
-        const sum = dataArray.reduce((acc, val) => acc + val, 0);
-        const average = sum / dataArray.length;
-
-        // Normalize to 0-100
-        const level = Math.min(100, Math.round((average / 255) * 100 * 2));
-
-        // Threshold: user setting (0.0–1.0) mapped to 0–100 scale
-        const threshold = this.vadThreshold * 100;
-        const isSpeaking = level > threshold;
+        this.vadAnalyser.getFloatTimeDomainData(samples);
+        // The setting and the level share the 0-1 scale.
+        const isSpeaking = voiceLevel(samples) > this.vadThreshold;
 
         // VAD gating: actually mute/unmute the audio track
         if (this.vadEnabled) {
-          if (isSpeaking) {
-            // Speech detected — open gate immediately
+          if (isSpeaking || throttled) {
+            // Speech, or a page measured too rarely to tell: open the gate
             this.clearVadHold();
             if (!this.vadSpeaking) {
               this.vadSpeaking = true;
@@ -2016,9 +2013,10 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
 
         // Speaking indicator: use gating state when VAD is active so the
         // UI stays in sync with what's actually being transmitted.
-        const speaking = this.vadEnabled ? this.vadSpeaking : isSpeaking;
+        const speaking =
+          this.vadEnabled && !throttled ? this.vadSpeaking : isSpeaking;
         this.eventHandlers.onSpeakingChange?.(speaking);
-      }, 75);
+      }, GATE_TICK_MS);
     } catch (err) {
       console.error("[BrowserVoiceAdapter] Failed to start VAD:", err);
     }

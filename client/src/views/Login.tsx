@@ -18,7 +18,7 @@ import { t } from "@/i18n";
 import { isTauri } from "@/lib/tauri/common";
 import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
-import { setSignInServer } from "@/lib/signInServer";
+import { chooseServer, initialServer, setSignInServer } from "@/lib/signInServer";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
 import { formatPasskeyError, LOGIN_ERRORS, loginErrorText } from "@/lib/authErrors";
 import PasskeyButton from "@/components/auth/PasskeyButton";
@@ -47,6 +47,8 @@ const QrLoginPanel = lazy(() => import("@/components/auth/login/QrLoginPanel"));
 const ConfirmationPanel = lazy(() => import("@/components/auth/login/ConfirmationPanel"));
 const TotpStepPanel = lazy(() => import("@/components/auth/login/TotpStepPanel"));
 const AttemptEnded = lazy(() => import("@/components/auth/login/AttemptEnded"));
+/** Desktop only: which server to sign in to. */
+const ServerChoice = lazy(() => import("@/components/auth/login/ServerChoice"));
 const STEP_PANELS = [QrLoginPanel, ConfirmationPanel, TotpStepPanel, AttemptEnded];
 
 /** A step panel whose chunk cannot load: say so, reload, or back to the form (Flash r3 p3 #2). */
@@ -108,9 +110,11 @@ const Login: Component = () => {
     void leaveFlow();
   });
   const [searchParams] = useSearchParams();
-  const defaultServerUrl = import.meta.env.VITE_SERVER_URL || window.location.origin;
-  const [serverUrl, setServerUrl] = createSignal(defaultServerUrl);
-  // Native mode: a tester override (KAIKU_SERVER_URL) beats the build-time default.
+  // In the browser the page's own server; the desktop app asks for one when
+  // it knows none ("").
+  const [serverUrl, setServerUrl] = createSignal(initialServer());
+  const [changingServer, setChangingServer] = createSignal(false);
+  // Native mode: a tester override (KAIKU_SERVER_URL) beats the server used last.
   // Until the app has answered, no server is published (the browser has no
   // override to wait for).
   const [overrideSettled, setOverrideSettled] = createSignal(!isTauri());
@@ -137,7 +141,29 @@ const Login: Component = () => {
   const [localError, setLocalError] = createSignal("");
   const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
-  // Fetch server settings from hardcoded beta URL
+  /** Desktop: ask for the server address instead of showing the form. */
+  const askServer = () => isTauri() && overrideSettled() && (changingServer() || !serverUrl());
+  const serverHost = () => {
+    try {
+      return new URL(serverUrl()).host;
+    } catch {
+      return serverUrl();
+    }
+  };
+  const useServer = (url: string) => {
+    setLocalError("");
+    clearError();
+    if (url !== serverUrl()) {
+      // What was typed belongs to the other server: it must not be sent here.
+      setUsername("");
+      setPassword("");
+      setPasswordShown(false);
+    }
+    chooseServer(url);
+    setServerUrl(url);
+    setChangingServer(false);
+  };
+
   const [settings] = createResource(serverUrl, async (url) => {
     if (!url.trim()) return null;
     try {
@@ -588,7 +614,32 @@ const Login: Component = () => {
               </LazyErrorBoundary>
             )}
           </Match>
-          <Match when={loginFlow().step === "form"}>
+          <Match when={askServer()}>
+            <LazyErrorBoundary name="ServerChoice" fallback={<StepLoadFailed />}>
+              <ServerChoice
+                current={serverUrl()}
+                onChosen={useServer}
+                onCancel={() => setChangingServer(false)}
+              />
+            </LazyErrorBoundary>
+          </Match>
+          <Match when={overrideSettled() && loginFlow().step === "form"}>
+          <Show when={desktop && serverUrl()}>
+            <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary">
+              <span class="min-w-0 truncate" title={serverUrl()}>
+                {t("signInServer.current", { host: serverHost() })}
+              </span>
+              <button
+                type="button"
+                class="shrink-0 min-h-11 px-2 underline text-text-primary state-disabled"
+                data-testid="login-change-server"
+                disabled={authState.isLoading || loginFlowBusy() || passkeyBusy() || !!oidcLoading()}
+                onClick={() => setChangingServer(true)}
+              >
+                {t("signInServer.change")}
+              </button>
+            </div>
+          </Show>
           {/* Passkeys first (F1) */}
           <Show when={showPasskey()}>
             <div class="mb-4 space-y-2">

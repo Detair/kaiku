@@ -171,6 +171,11 @@ pub struct Config {
     /// (`VOICE_ICE_INTERFACES`). `None` = all interfaces.
     pub voice_ice_interfaces: Option<Vec<String>>,
 
+    /// More addresses clients can reach the voice server on, next to its own
+    /// (`VOICE_ADVERTISE_ADDRESSES`): IP addresses or host names. A host name
+    /// is looked up for every connection, so it may point to a changing address.
+    pub voice_advertise_addresses: Vec<String>,
+
     /// IP family used for ICE candidates (`VOICE_ICE_IP_FAMILY`, default both).
     pub voice_ice_ip_family: IceIpFamily,
 
@@ -426,6 +431,8 @@ impl Config {
         )?;
         let voice_ice_interfaces =
             parse_voice_ice_interfaces(env_opt("VOICE_ICE_INTERFACES").as_deref());
+        let voice_advertise_addresses =
+            parse_voice_advertise_addresses(env_opt("VOICE_ADVERTISE_ADDRESSES").as_deref())?;
         let turn_servers = parse_turn_servers(env_opt("TURN_SERVER").as_deref())?;
         let min_client_version = MinClientVersions {
             web: parse_min_client_version(
@@ -516,8 +523,9 @@ impl Config {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(256 * 1024), // 256KB
-            stun_server: env::var("STUN_SERVER")
-                .unwrap_or_else(|_| "stun:stun.l.google.com:19302".into()),
+            // Empty = unset: browsers refuse a connection with an empty URL.
+            stun_server: env_opt("STUN_SERVER")
+                .unwrap_or_else(|| "stun:stun.l.google.com:19302".into()),
             turn_servers,
             turn_username: env::var("TURN_USERNAME").ok().filter(|s| !s.is_empty()),
             turn_credential: env::var("TURN_CREDENTIAL").ok().filter(|s| !s.is_empty()),
@@ -532,6 +540,7 @@ impl Config {
             voice_udp_port_min,
             voice_udp_port_max,
             voice_ice_interfaces,
+            voice_advertise_addresses,
             voice_ice_ip_family,
             public_base_url: env_opt("PUBLIC_BASE_URL"),
             public_url: Some(public_origin.origin.clone()),
@@ -770,6 +779,7 @@ impl Config {
             voice_udp_port_min: None,
             voice_udp_port_max: None,
             voice_ice_interfaces: None,
+            voice_advertise_addresses: Vec::new(),
             voice_ice_ip_family: IceIpFamily::Both,
             public_base_url: None,
             public_url: Some(TEST_PUBLIC_ORIGIN.into()),
@@ -975,6 +985,29 @@ fn parse_voice_ice_interfaces(raw: Option<&str>) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
+/// Parse `VOICE_ADVERTISE_ADDRESSES`: comma-separated IP addresses and host
+/// names, without scheme or port; empty entries are dropped.
+fn parse_voice_advertise_addresses(raw: Option<&str>) -> Result<Vec<String>> {
+    let mut addresses = Vec::new();
+    for entry in raw.unwrap_or_default().split(',').map(str::trim) {
+        if entry.is_empty() {
+            continue;
+        }
+        let is_ip = entry.parse::<std::net::IpAddr>().is_ok();
+        // A URL host of digits and dots is read as an IPv4 address, so a
+        // mistyped address does not pass as a name.
+        let is_name = matches!(url::Host::parse(entry), Ok(url::Host::Domain(_)));
+        if !is_ip && !is_name {
+            anyhow::bail!(
+                "Invalid VOICE_ADVERTISE_ADDRESSES entry '{entry}'. Use IP addresses or host \
+                 names without scheme or port, separated by commas"
+            );
+        }
+        addresses.push(entry.to_owned());
+    }
+    Ok(addresses)
+}
+
 /// Parse `VOICE_ICE_IP_FAMILY`: `v4` | `v6` | `both` (case-insensitive).
 fn parse_voice_ice_ip_family(raw: Option<&str>) -> Result<IceIpFamily> {
     match raw.map(|v| v.trim().to_lowercase()).as_deref() {
@@ -1020,6 +1053,27 @@ mod voice_ice_filter_tests {
             parse_voice_ice_interfaces(Some(" eth0, ,wt0 ")),
             Some(vec!["eth0".to_string(), "wt0".to_string()])
         );
+    }
+
+    #[test]
+    fn advertised_addresses_are_ips_or_names() {
+        assert!(parse_voice_advertise_addresses(None).unwrap().is_empty());
+        assert_eq!(
+            parse_voice_advertise_addresses(Some(" 192.168.1.20, ,chat.example.com,fd00::1"))
+                .unwrap(),
+            ["192.168.1.20", "chat.example.com", "fd00::1"]
+        );
+        for bad in [
+            "https://chat.example.com",
+            "chat.example.com:10000",
+            "192.168.1.300",
+            "a b",
+        ] {
+            let err = parse_voice_advertise_addresses(Some(bad))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("VOICE_ADVERTISE_ADDRESSES"), "{bad}: {err}");
+        }
     }
 
     #[test]

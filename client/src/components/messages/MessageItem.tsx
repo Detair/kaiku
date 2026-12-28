@@ -29,6 +29,7 @@ import {
   Pin,
 } from "lucide-solid";
 import type { Message } from "@/lib/types";
+import { openExternal } from "@/lib/openExternal";
 import { formatTimestamp } from "@/lib/utils";
 import { formatTime } from "@/i18n/format";
 import Avatar from "@/components/ui/Avatar";
@@ -848,7 +849,7 @@ const MessageItem: Component<MessageItemProps> = (props) => {
                       onClick={async () => {
                         try {
                           const url = await fetchSignedUrl(attachment.id);
-                          window.open(url, "_blank");
+                          await openExternal(url);
                         } catch (err) {
                           console.error("Failed to get signed URL:", err);
                           showToast({
@@ -969,7 +970,7 @@ const MessageItem: Component<MessageItemProps> = (props) => {
                           onClick={async () => {
                             try {
                               const url = await fetchSignedUrl(attachment.id);
-                              window.open(url, "_blank");
+                              await openExternal(url);
                             } catch (err) {
                               console.error("Failed to get signed URL:", err);
                               showToast({

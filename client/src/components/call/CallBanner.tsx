@@ -21,6 +21,7 @@ import {
   leaveCallVoice,
 } from "@/stores/call";
 import { declineDMCall, leaveDMCall } from "@/lib/tauri";
+import { isTauri } from "@/lib/tauri/common";
 import { t } from "@/i18n";
 
 import { endReasonText, isCallAlreadyGoneError } from "@/lib/callEnd";
@@ -139,7 +140,9 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                       name: (call() as { initiatorName: string }).initiatorName,
                     })}
                   </p>
-                  <p class="text-sm text-text-secondary">{t("voice.call.incoming")}</p>
+                  <p class="text-sm text-text-secondary">
+                    {t(isTauri() ? "voice.call.incoming" : "voice.call.answerInApp")}
+                  </p>
                 </div>
               </div>
               <div class="flex items-center gap-2">
@@ -152,15 +155,19 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                 >
                   <div style={{ "background-image": "var(--icon-leave)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
                 </button>
-                <button
-                  type="button"
-                  onClick={handleAccept}
-                  disabled={isLoading()}
-                  class="p-2 rounded-lg bg-green-500/20 hover:bg-green-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
-                  title={t("voice.call.accept")}
-                >
-                  <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
-                </button>
+                {/* In the browser a direct call has no sound: answering here
+                    would only stop the ringing on the person's devices. */}
+                <Show when={isTauri()}>
+                  <button
+                    type="button"
+                    onClick={handleAccept}
+                    disabled={isLoading()}
+                    class="p-2 rounded-lg bg-green-500/20 hover:bg-green-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
+                    title={t("voice.call.accept")}
+                  >
+                    <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
+                  </button>
+                </Show>
               </div>
             </div>
           </Show>

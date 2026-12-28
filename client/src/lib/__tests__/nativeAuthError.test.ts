@@ -29,6 +29,7 @@ describe("nativeAuthError", () => {
     // C26/C27 amendment 2026-11-03.
     expect(nativeAuthError("REGISTRATION_TICKET_INVALID")).toMatchObject({ status: 404, code: "REGISTRATION_TICKET_INVALID" });
     expect(nativeAuthError("ACCOUNT_REQUEST_NOT_READY")).toMatchObject({ status: 409, code: "ACCOUNT_REQUEST_NOT_READY" });
+    expect(errorText(new HttpError(400, "x", "PASSWORD_REJECTED"), "auth.register.failed", REGISTER_ERRORS)).toMatch(/^Choose another password/);
     expect(errorText(nativeAuthError("EMAIL_TAKEN"), "auth.register.failed", REGISTER_ERRORS, REGISTER_STATUS_ERRORS)).toBe(
       errorText(new HttpError(409, "x", "EMAIL_TAKEN"), "auth.register.failed", REGISTER_ERRORS),
     );

@@ -52,12 +52,12 @@
 //! through [`SfuServer::renegotiate`], which never waits for a callback, so the
 //! two cannot wait on each other.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{mpsc, OnceCell, RwLock};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -68,6 +68,7 @@ use webrtc::api::setting_engine::SettingEngine;
 use webrtc::api::{APIBuilder, API};
 use webrtc::ice::network_type::NetworkType;
 use webrtc::ice::udp_network::{EphemeralUDP, UDPNetwork};
+use webrtc::ice_transport::ice_candidate::RTCIceCandidate;
 use webrtc::interceptor::registry::Registry;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState;
@@ -950,6 +951,9 @@ pub struct SfuServer {
     rooms: Arc<RwLock<HashMap<Uuid, Arc<Room>>>>,
     /// WebRTC API instance.
     api: Arc<API>,
+    /// More addresses clients can reach this server on
+    /// (`VOICE_ADVERTISE_ADDRESSES`).
+    advertise: Arc<[String]>,
     /// Rate limiter for voice operations (global/redis).
     rate_limiter: Option<Arc<RateLimiter>>,
     /// Rate limiter for voice stats (local/memory).
@@ -1081,6 +1085,53 @@ fn warn_if_no_interface_matches(allowed: &[String]) {
     }
 }
 
+/// How long the lookup of an advertised host name may take.
+const ADVERTISE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The IP addresses behind `VOICE_ADVERTISE_ADDRESSES` right now. A name that
+/// cannot be looked up is left out (and logged).
+async fn resolve_advertised(addresses: &[String]) -> Vec<std::net::IpAddr> {
+    let mut ips = Vec::new();
+    for address in addresses {
+        if let Ok(ip) = address.parse() {
+            ips.push(ip);
+            continue;
+        }
+        let lookup = tokio::net::lookup_host((address.as_str(), 0));
+        match tokio::time::timeout(ADVERTISE_LOOKUP_TIMEOUT, lookup).await {
+            Ok(Ok(found)) => ips.extend(found.map(|a| a.ip())),
+            Ok(Err(e)) => warn!(%address, error = %e, "Cannot look up advertised voice address"),
+            Err(_) => warn!(%address, "Looking up advertised voice address took too long"),
+        }
+    }
+    let mut seen = HashSet::new();
+    // A name such as the server's own can lead to a loopback address (hosts file).
+    ips.retain(|ip| !ip.is_loopback() && !ip.is_unspecified() && seen.insert(*ip));
+    ips
+}
+
+/// The same socket under every advertised address of its family: the address
+/// of the router outside and of the host in its own network lead to it.
+fn advertised_candidates(
+    candidate: &RTCIceCandidate,
+    advertised: &[std::net::IpAddr],
+) -> Vec<RTCIceCandidate> {
+    let Ok(own) = candidate.address.parse::<std::net::IpAddr>() else {
+        return Vec::new();
+    };
+    advertised
+        .iter()
+        .filter(|ip| ip.is_ipv4() == own.is_ipv4() && **ip != own)
+        .enumerate()
+        .map(|(i, ip)| RTCIceCandidate {
+            address: ip.to_string(),
+            // Another address is another foundation (RFC 8445, 5.1.1.3).
+            foundation: format!("{}{}", candidate.foundation, i + 1),
+            ..candidate.clone()
+        })
+        .collect()
+}
+
 impl SfuServer {
     /// Create a new SFU server.
     pub fn new(config: Arc<Config>, rate_limiter: Option<RateLimiter>) -> Result<Self, VoiceError> {
@@ -1169,7 +1220,9 @@ impl SfuServer {
             info!(public_ip = %public_ip, "SFU NAT 1:1 IP configured");
         }
 
-        if config.public_ip.is_none() {
+        if !config.voice_advertise_addresses.is_empty() {
+            info!(addresses = ?config.voice_advertise_addresses, "SFU advertises more addresses");
+        } else if config.public_ip.is_none() {
             warn_if_only_private_addresses(config.voice_ice_interfaces.as_deref());
         }
 
@@ -1203,6 +1256,7 @@ impl SfuServer {
         Ok(Self {
             rooms: Arc::new(RwLock::new(HashMap::new())),
             api: Arc::new(api),
+            advertise: config.voice_advertise_addresses.clone().into(),
             rate_limiter: rate_limiter.map(Arc::new),
             stats_limiter: Arc::new(VoiceStatsLimiter::default()),
             voice_rate_limiter: Arc::new(VoiceRateLimiter::new()),
@@ -1688,12 +1742,14 @@ impl SfuServer {
             peer.signal_tx.clone(),
             peer.channel_id,
             "publisher",
+            self.advertise.clone(),
         );
         Self::register_ice_callback(
             &peer.subscriber_pc,
             peer.signal_tx.clone(),
             peer.channel_id,
             "subscriber",
+            self.advertise.clone(),
         );
     }
 
@@ -1703,42 +1759,68 @@ impl SfuServer {
         signal_tx: mpsc::Sender<OutboundMsg>,
         channel_id: Uuid,
         pc_label: &'static str,
+        advertise: Arc<[String]>,
     ) {
+        // Looked up once per connection, not per candidate.
+        let resolved: Arc<OnceCell<Vec<std::net::IpAddr>>> = Arc::new(OnceCell::new());
         pc.on_ice_candidate(Box::new(move |candidate| {
             let tx = signal_tx.clone();
+            let advertise = advertise.clone();
+            let resolved = resolved.clone();
             Box::pin(async move {
                 let Some(c) = candidate else { return };
-                let json = match c.to_json() {
-                    Ok(j) => j,
-                    Err(e) => {
-                        warn!(pc = pc_label, error = %e, "Failed to convert ICE candidate to JSON");
-                        return;
-                    }
-                };
-                let candidate_str = match serde_json::to_string(&json) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::error!(pc = pc_label, error = %e, "Failed to serialize ICE candidate");
-                        return;
-                    }
-                };
-                if let Err(e) = tx
-                    .send(OutboundMsg::voice(channel_id, ServerEvent::VoiceIceCandidate {
-                        channel_id,
-                        candidate: candidate_str,
-                        pc_type: if pc_label == "subscriber" { PcType::Subscriber } else { PcType::Publisher },
-                    }))
-                    .await
-                {
-                    tracing::error!(
-                        channel_id = %channel_id,
-                        pc = pc_label,
-                        error = %e,
-                        "Failed to send ICE candidate - connection may fail"
-                    );
+                Self::send_candidate(&tx, channel_id, pc_label, &c).await;
+                if advertise.is_empty() {
+                    return;
+                }
+                let ips = resolved
+                    .get_or_init(|| async { resolve_advertised(&advertise).await })
+                    .await;
+                for extra in advertised_candidates(&c, ips) {
+                    Self::send_candidate(&tx, channel_id, pc_label, &extra).await;
                 }
             })
         }));
+    }
+
+    /// Tell the client one ICE candidate of the server.
+    async fn send_candidate(
+        tx: &mpsc::Sender<OutboundMsg>,
+        channel_id: Uuid,
+        pc_label: &'static str,
+        candidate: &RTCIceCandidate,
+    ) {
+        let json = match candidate.to_json() {
+            Ok(j) => j,
+            Err(e) => {
+                warn!(pc = pc_label, error = %e, "Failed to convert ICE candidate to JSON");
+                return;
+            }
+        };
+        let candidate_str = match serde_json::to_string(&json) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(pc = pc_label, error = %e, "Failed to serialize ICE candidate");
+                return;
+            }
+        };
+        let event = ServerEvent::VoiceIceCandidate {
+            channel_id,
+            candidate: candidate_str,
+            pc_type: if pc_label == "subscriber" {
+                PcType::Subscriber
+            } else {
+                PcType::Publisher
+            },
+        };
+        if let Err(e) = tx.send(OutboundMsg::voice(channel_id, event)).await {
+            tracing::error!(
+                channel_id = %channel_id,
+                pc = pc_label,
+                error = %e,
+                "Failed to send ICE candidate - connection may fail"
+            );
+        }
     }
 
     /// Register a connection state change handler on a single `PeerConnection`.
@@ -3236,6 +3318,70 @@ mod ice_filter_tests {
         config.voice_ice_interfaces = Some(vec!["no-such-if0".to_owned()]);
         let ips = gather_ips(config).await;
         assert!(ips.is_empty(), "{ips:?}");
+    }
+
+    #[tokio::test]
+    async fn clients_are_told_the_advertised_addresses() {
+        let mut config = Config::default_for_test();
+        config.voice_ice_ip_family = IceIpFamily::V4;
+        config.voice_advertise_addresses = vec![
+            "192.0.2.20".into(),
+            "203.0.113.5".into(),
+            // Another family than the candidates, and a name nobody has.
+            "2001:db8::5".into(),
+            "no-such-host.invalid".into(),
+        ];
+        let sfu = SfuServer::new(Arc::new(config), None).expect("sfu");
+        let (tx, mut rx) = mpsc::channel(64);
+        let channel_id = Uuid::from_u128(2);
+        let peer = sfu
+            .create_peer(Uuid::from_u128(1), "a".into(), "A".into(), channel_id, tx)
+            .await
+            .expect("peer");
+        sfu.setup_ice_handler(&peer);
+        let pc = &peer.subscriber_pc;
+        pc.create_data_channel("probe", None).await.expect("dc");
+        let offer = pc.create_offer(None).await.expect("offer");
+        let mut gathered = pc.gathering_complete_promise().await;
+        pc.set_local_description(offer).await.expect("local desc");
+        let _ = tokio::time::timeout(Duration::from_secs(10), gathered.recv()).await;
+
+        // (address, port) of every candidate the client is told.
+        let mut told: Vec<(String, String)> = Vec::new();
+        while let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await {
+            let json = format!("{msg:?}");
+            if let Some(at) = json.rfind("candidate:") {
+                let f: Vec<&str> = json[at..].split_whitespace().collect();
+                told.push((f[4].to_owned(), f[5].to_owned()));
+            }
+        }
+        peer.close().await;
+        let own: Vec<_> = told
+            .iter()
+            .filter(|(ip, _)| ip != "192.0.2.20" && ip != "203.0.113.5")
+            .collect();
+        if !has_family(false).await {
+            eprintln!("SKIP: host has no non-loopback IPv4");
+            return;
+        }
+        assert!(!own.is_empty(), "no candidate reached the client");
+        assert!(own.iter().all(|(ip, _)| !ip.contains(':')), "{told:?}");
+        for (_, port) in own {
+            for ip in ["192.0.2.20", "203.0.113.5"] {
+                assert!(
+                    told.contains(&(ip.to_owned(), port.clone())),
+                    "{ip}:{port} missing in {told:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn advertised_names_are_looked_up_and_loopback_is_left_out() {
+        let ips =
+            resolve_advertised(&["192.0.2.20".into(), "192.0.2.20".into(), "localhost".into()])
+                .await;
+        assert_eq!(ips, ["192.0.2.20".parse::<std::net::IpAddr>().unwrap()]);
     }
 
     #[test]

@@ -104,7 +104,7 @@ describe("OnboardingWizard", () => {
     fireEvent.click(await screen.findByRole("tab", { name: t("onboarding.join.tabInvite") }));
     const input = screen.getByPlaceholderText(t("onboarding.join.invitePlaceholder")) as HTMLInputElement;
     expect(input.maxLength).toBe(-1);
-    fireEvent.input(input, { target: { value: "https://kaiku.example/invite/AbCd1234" } });
+    fireEvent.input(input, { target: { value: `${window.location.origin}/invite/AbCd1234` } });
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => expect(mocks.joinViaInviteCode).toHaveBeenCalledWith("AbCd1234"));
   });

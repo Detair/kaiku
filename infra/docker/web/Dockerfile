@@ -27,9 +27,9 @@ COPY client/ ./
 
 ARG KAIKU_VERSION=dev
 ENV VITE_APP_VERSION=${KAIKU_VERSION}
-# client/.env.production sets VITE_SERVER_URL for the desktop builds. The
-# web client must use its own origin, so override it with an empty value
-# (process env wins over .env files) and fail if the URL still got in.
+# A build of your own may set VITE_SERVER_URL in client/.env.production for the
+# desktop app. The web client must use its own origin, so override it with an
+# empty value (process env wins over .env files) and fail if a URL still got in.
 ENV VITE_SERVER_URL=
 RUN bun run build \
  && baked="$(sed -n 's/^VITE_SERVER_URL=//p' .env.production 2>/dev/null | tr -d '\r')" \

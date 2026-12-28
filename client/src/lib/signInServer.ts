@@ -3,13 +3,14 @@
  * recovery, "Secure my account", the request client after a restart.
  *
  * On the desktop a fresh start has no session, so the transport knows no
- * server; the sign-in page's choice (its build default or the native
- * override `get_default_server_url`) is kept here for this run. A signed-in
+ * server; the sign-in page's choice (the address the person entered, the
+ * server used last or the native override `get_default_server_url`) is kept
+ * here for this run. A signed-in
  * account always uses its own session's server instead, and nothing here
  * changes where the session's bearer goes.
  */
 
-import { getServerUrl, isTauri } from "@/lib/tauri/common";
+import { getServerUrl, isTauri, LAST_SERVER_KEY } from "@/lib/tauri/common";
 import { getDefaultServerUrl } from "@/lib/tauri/settings";
 
 const KEY = "kaiku:sign-in-server";
@@ -53,6 +54,27 @@ export function setSignInServer(url: string): void {
   }
 }
 
+/** Desktop: the server the app used last, `""` when there is none. */
+export function lastServer(): string {
+  if (!isTauri()) return "";
+  try {
+    const v = localStorage.getItem(LAST_SERVER_KEY);
+    return isHttpUrl(v) ? baseOf(v) : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Desktop: the person named this server; the next start offers it again. */
+export function chooseServer(url: string): void {
+  setSignInServer(url);
+  try {
+    localStorage.setItem(LAST_SERVER_KEY, baseOf(url));
+  } catch {
+    // Storage blocked: the choice holds for this run.
+  }
+}
+
 /** Forget the choice (tests; a new app start forgets it too). */
 export function forgetSignInServer(): void {
   chosen = null;
@@ -73,10 +95,13 @@ function stored(): string | null {
 }
 
 /**
- * The build-time default the sign-in page starts with; in a browser its own
+ * What the sign-in page starts with: on the desktop the server used last,
+ * then the build-time default (development builds only); in a browser its own
  * http(s) origin, on the desktop nothing (`""`: the page asks for a server).
  */
-function buildDefault(): string {
+export function initialServer(): string {
+  const last = lastServer();
+  if (last) return last;
   const env = import.meta.env.VITE_SERVER_URL as string | undefined;
   if (isHttpUrl(env)) return baseOf(env);
   if (typeof window === "undefined") return "";
@@ -97,11 +122,11 @@ export function signInServer(signedIn = false): string {
   const choice = chosen ?? stored();
   if (choice) return choice;
   if (!isTauri()) {
-    const fallback = buildDefault();
+    const fallback = initialServer();
     if (fallback) return fallback;
   }
   if (isHttpUrl(session)) return baseOf(session);
-  return buildDefault();
+  return initialServer();
 }
 
 /** Like `signInServer`, also asking for the native override when nothing was chosen yet. */

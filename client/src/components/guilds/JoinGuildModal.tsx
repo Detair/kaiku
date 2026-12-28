@@ -13,7 +13,7 @@ import { createDialog } from "@/lib/a11y/dialog";
 import { createModalLayer, MODAL_LAYER } from "@/lib/a11y/modalLayer";
 import { joinViaInviteCode } from "@/stores/guilds";
 import { Portal } from "solid-js/web";
-import { extractInviteCode } from "@/lib/invites";
+import { extractInviteCode, isInviteForOtherServer } from "@/lib/invites";
 
 interface JoinGuildModalProps {
   onClose: () => void;
@@ -40,6 +40,10 @@ const JoinGuildModal: Component<JoinGuildModalProps> = (props) => {
     const code = inviteCode();
     if (!code) {
       setError(t("guilds.join.invalid"));
+      return;
+    }
+    if (isInviteForOtherServer(input())) {
+      setError(t("onboarding.join.otherServer"));
       return;
     }
 

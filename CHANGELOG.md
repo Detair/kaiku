@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release note structure source: `docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md`
 
 ### Added
+- **Your own server in one step:** `infra/scripts/setup.sh` writes the settings with fresh secrets, starts the services and prepares the storage for uploads. New guide with ports, home router and first account: `docs/admin-guide/ops/own-server.md`.
+- Desktop app: choose your Kaiku server. The app asks for the server address before the first sign-in, checks that a Kaiku server answers there, and remembers it. If you are signed in already, you stay with your server.
+- `VOICE_ADVERTISE_ADDRESSES`: further addresses for voice, as IPs or host names. A server at home can be reached from the home network and from outside at the same time, also when its public address changes.
+- `COTURN_REPLICAS=0` leaves the bundled TURN server out of the compose setup.
 - `infra/scripts/upgrade-preflight.sh` compares the PostgreSQL version of your data with the one the new compose file starts, and says what to do when they do not match. PostgreSQL does not open the data of another major version.
 - `infra/scripts/backup.sh` can tell you when a backup fails: `BACKUP_ON_FAILURE` holds a command it then runs, for example a push message. A missing volume with the uploads now counts as a failure instead of a warning.
 - When the server asks for a newer app version, Kaiku shows a calm update hint (reload in the browser, update check in the desktop app). It never blocks use.
@@ -323,6 +327,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Browser: voice activity no longer cuts off normal speech. It now measures how loud you are; the default sensitivity opens below speaking volume and stays closed for background noise. It also no longer cuts words while the page is in the background, for example behind a game. If you had turned the sensitivity down to be heard, check the setting once.
+- Desktop app: opening a received file works. It opens in your system's browser.
+- Browser: direct calls had no sound there. The call button is gone in the browser, and an incoming call says to answer in the desktop or phone app.
 - Web: joining a voice channel after loading the page no longer sometimes stays on "Reconnecting..." with screen sharing and camera switched off, although the connection works.
 - Android: when your sign-in has expired, the app opens the sign-in page again. On slower phones and tablets it could stay on a start page that only said "Couldn't load your servers."
 - Android: signing in with Enter on a hardware keyboard no longer also opens the recovery page in the browser.

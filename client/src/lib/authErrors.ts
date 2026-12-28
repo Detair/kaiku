@@ -28,6 +28,7 @@ export const REGISTER_ERRORS: Partial<Record<string, MessageKey>> = {
   EMAIL_TAKEN: "auth.register.emailTaken",
   REGISTRATION_DISABLED: "auth.register.closed",
   SETUP_CODE_REQUIRED: "auth.register.setupCodeWrong",
+  PASSWORD_REJECTED: "auth.register.passwordRejected",
   SERVER_OUTDATED: "auth.login.serverOutdated",
 };
 

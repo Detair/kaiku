@@ -9,6 +9,11 @@
 #   FAKE_DOCKER_LOGS_FAIL   "1" => `docker logs` fails
 #   FAKE_DOCKER_SCRIPT_LOAD  what `valkey-cli SCRIPT LOAD` prints (default: a hash)
 #   FAKE_DOCKER_VALKEY_EXEC_FAIL  "1" => `exec` into the Valkey container fails
+#   FAKE_DOCKER_BUCKET  HTTP status of the bucket request in rustfs (default 200)
+#   FAKE_DOCKER_SERVER_DOWN  "1" => the server does not answer
+#   FAKE_DOCKER_DOWN     "1" => the daemon does not answer
+#   FAKE_DOCKER_ENV_LOG  file for POSTGRES_PASSWORD as `compose` calls see it
+#   FAKE_DOCKER_VOLUMES  what `docker volume ls` prints
 set -u
 [ -n "${FAKE_DOCKER_LOG:-}" ] && echo "$*" >> "$FAKE_DOCKER_LOG"
 
@@ -72,9 +77,18 @@ case "${1:-}" in
         [ "${FAKE_DOCKER_LOGS_FAIL:-0}" = "1" ] && exit 1
         printf '%s\n' "${FAKE_DOCKER_SERVER_LOG:-}"
         ;;
-    volume) exit 1 ;;
+    volume)
+        [ "${FAKE_DOCKER_DOWN:-0}" = 0 ] || exit 1
+        [ "${2:-}" = ls ] && { echo "${FAKE_DOCKER_VOLUMES:-}"; exit 0; }
+        exit 1
+        ;;
     compose)
         if [ "$*" = "compose config --images postgres" ]; then echo "fake/postgresql"; fi
+        case "$*" in
+            "compose up"*) [ -z "${FAKE_DOCKER_ENV_LOG:-}" ] || echo "pg=${POSTGRES_PASSWORD:-}" >>"$FAKE_DOCKER_ENV_LOG" ;;
+            "compose exec -T rustfs"*) printf '%s' "${FAKE_DOCKER_BUCKET:-200}" ;;
+            "compose exec -T server"*) [ "${FAKE_DOCKER_SERVER_DOWN:-0}" = 0 ] || exit 7 ;;
+        esac
         ;;
     run)
         case "$*" in

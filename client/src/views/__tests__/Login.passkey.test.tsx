@@ -70,6 +70,7 @@ async function renderLogin() {
 
 beforeEach(() => {
   tauriMode.on = false;
+  localStorage.removeItem("kaiku:last-server");
   conditional.available = true;
   conditional.gate = null;
 });
@@ -423,6 +424,7 @@ describe("Login with a passkey", () => {
 
   it("desktop on Linux shows LP's Firefox hint while the browser runs", async () => {
     tauriMode.on = true;
+    localStorage.setItem("kaiku:last-server", "https://chat.example.com");
     const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (X11; Linux x86_64) Kaiku");
     pendingUntilAbort();
     await renderLogin();
@@ -435,6 +437,7 @@ describe("Login with a passkey", () => {
 
   it("desktop invokes passkey_sign_in and shows the browser hint", async () => {
     tauriMode.on = true;
+    localStorage.setItem("kaiku:last-server", "https://chat.example.com");
     pendingUntilAbort();
     await renderLogin();
     expect(passkeySignInMock).not.toHaveBeenCalled();

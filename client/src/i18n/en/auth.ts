@@ -215,6 +215,7 @@ export const auth = {
   "auth.register.emailTaken": "That email address is already in use.",
   "auth.register.alreadyExists": "That username or email address is already in use.",
   "auth.register.closed": "Ask the person who runs this server to create an account for you.",
+  "auth.register.passwordRejected": "Choose another password: 8 to 128 characters, not a common one, and without your name or the server's name.",
   "auth.register.failed": "Registration failed. Please try again.",
   "auth.register.ssoFailed": "SSO registration failed.",
   "auth.register.popupBlocked": "The sign-in window was blocked. Allow pop-ups for this page and try again.",

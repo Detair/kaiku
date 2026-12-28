@@ -17,6 +17,7 @@ import { serverPicture } from "@/lib/serverPicture";
 import { isReadOnlyDM } from "@/lib/kaikuDm";
 import { loadInitialMessages, messagesState } from "@/stores/messages";
 import { t, plural } from "@/i18n";
+import { isTauri } from "@/lib/tauri/common";
 import { isCallGlareError } from "@/lib/callEnd";
 import { errorText, CALL_START_ERRORS } from "@/i18n/errors";
 import { getSelectedDM, isWindowActive, readVisibleDM, updateDMIconUrl } from "@/stores/dms";
@@ -356,24 +357,26 @@ const DMConversation: Component = () => {
           {/* Spacer */}
           <div class="flex-1" />
 
-          {/* Call Button */}
-          <button
-            onClick={handleStartCall}
-            disabled={!canStartCall() || isStartingCall()}
-            title={
-              canStartCall()
-                ? t("dm.header.startCall")
-                : t("dm.header.callInProgress")
-            }
-            aria-label={
-              canStartCall()
-                ? t("dm.header.startCall")
-                : t("dm.header.callInProgress")
-            }
-            class="p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-layer2 transition-colors state-disabled-quiet"
-          >
-            <Phone class="w-5 h-5" />
-          </button>
+          {/* Call Button: direct calls have sound only in the apps */}
+          <Show when={isTauri()}>
+            <button
+              onClick={handleStartCall}
+              disabled={!canStartCall() || isStartingCall()}
+              title={
+                canStartCall()
+                  ? t("dm.header.startCall")
+                  : t("dm.header.callInProgress")
+              }
+              aria-label={
+                canStartCall()
+                  ? t("dm.header.startCall")
+                  : t("dm.header.callInProgress")
+              }
+              class="p-2 rounded-lg text-text-secondary hover:text-text-primary hover:bg-surface-layer2 transition-colors state-disabled-quiet"
+            >
+              <Phone class="w-5 h-5" />
+            </button>
+          </Show>
         </header>
 
         <Show when={selectedChannelId()}>

@@ -382,9 +382,65 @@ pub struct AppState {
     pub ui_state: Arc<Mutex<Option<UiState>>>,
 }
 
+/// Requests carry passwords and tokens for the server the person chose: a
+/// redirect to another address (or down to http) is not followed, its answer
+/// counts as an error.
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let same = attempt
+            .previous()
+            .last()
+            .is_some_and(|from| from.origin() == attempt.url().origin());
+        if same && attempt.previous().len() <= 5 {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
+#[cfg(test)]
+mod redirect_tests {
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn a_redirect_to_another_server_gets_nothing() {
+        let (chosen, other) = (MockServer::start().await, MockServer::start().await);
+        for (from, to) in [
+            ("/away", format!("{}/login", other.uri())),
+            ("/here", "/login".into()),
+        ] {
+            Mock::given(path(from))
+                .respond_with(ResponseTemplate::new(307).insert_header("location", to.as_str()))
+                .mount(&chosen)
+                .await;
+        }
+        for server in [&chosen, &other] {
+            Mock::given(path("/login"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(server)
+                .await;
+        }
+        let http = reqwest::Client::builder()
+            .redirect(super::same_origin_redirects())
+            .build()
+            .unwrap();
+        let post = |p: &str| {
+            http.post(format!("{}{p}", chosen.uri()))
+                .body("secret")
+                .send()
+        };
+        assert_eq!(post("/away").await.unwrap().status(), 307);
+        assert!(other.received_requests().await.unwrap().is_empty());
+        assert_eq!(post("/here").await.unwrap().status(), 200);
+    }
+}
+
 impl AppState {
     fn new() -> Self {
         let http = HttpClient::builder()
+            .redirect(same_origin_redirects())
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .expect("Failed to create HTTP client");
