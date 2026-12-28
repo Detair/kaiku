@@ -7,6 +7,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+// A device set to dark, read once when the store is imported.
+vi.hoisted(() => {
+  window.matchMedia = ((media: string) => ({
+    media,
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  })) as unknown as typeof window.matchMedia;
+});
+
 const prefs = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
 
 vi.mock("../preferences", () => ({
@@ -102,8 +112,7 @@ describe("store behaviour", () => {
   it("leaving 'same as device' for another theme family does not flash the stored theme", () => {
     vi.useFakeTimers();
     try {
-      // jsdom has no matchMedia, so the system counts as dark: the light
-      // stored theme is shown as the dark fallback.
+      // The device is dark: the light stored theme is shown as the dark fallback.
       prefs.current = { theme: "solarized-light", theme_follow_system: true };
       expect(theme()).toBe("focused-hybrid");
       setTheme("pixel-cozy");
