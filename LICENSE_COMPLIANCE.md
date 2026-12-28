@@ -191,6 +191,7 @@ This document tracks all direct third-party dependencies and their licenses for 
 | @playwright/test | 1.66.0 | Apache-2.0 | E2E test framework |
 | @solidjs/testing-library | 0.8.10 | MIT | Component test utilities |
 | jsdom | 31.3.0 | MIT | DOM emulation for tests |
+| saxes | 6.0.0 | ISC | XML check of the Android texts (dev script) |
 | eslint | 10.17.0 | MIT | Linting |
 | @typescript-eslint/eslint-plugin | ^6.0.0 | MIT | TypeScript lint rules |
 | @typescript-eslint/parser | ^6.0.0 | BSD-2-Clause | TypeScript ESLint parser |

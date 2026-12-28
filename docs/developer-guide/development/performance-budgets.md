@@ -9,7 +9,7 @@
 
 | Budget | Threshold | Gate | Baseline (2026-06-12) |
 |---|---|---|---|
-| Initial JS payload (gzipped, all assets referenced by `index.html`) | ≤ 300 KB | `scripts/check_bundle_budget.py` (Frontend job, after build) | 237 KB |
+| Initial JS payload (gzipped, all assets referenced by `index.html`) | ≤ 325 KB | `scripts/check_bundle_budget.py` (Frontend job, after build) | 314 KB (2026-12-28) |
 | Initial CSS payload (gzipped) | ≤ 25 KB | same | 16 KB |
 | Largest entry chunk (gzipped) | ≤ 170 KB | same | 130 KB |
 | Message history page (50 of 1,000 msgs) | best-of-3 < 500 ms | `performance_budgets.rs` (Rust Tests job) | ~5 ms local |

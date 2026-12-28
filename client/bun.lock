@@ -43,6 +43,7 @@
         "jsdom": "^31.3.0",
         "lucide-solid": "^1.91.0",
         "prettier": "^3.10.2",
+        "saxes": "^6.0.0",
         "sharp": "^0.35.6",
         "typescript": "^6.0.3",
         "typescript-eslint": "^8.75.0",

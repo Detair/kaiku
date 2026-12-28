@@ -15,7 +15,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import { JSDOM } from "jsdom";
+import { SaxesParser } from "saxes";
 import { en } from "../src/i18n/en";
 
 type Catalog = Record<string, string>;
@@ -117,17 +117,23 @@ export function findDuplicateValues(source: Catalog, min = 3): string[] {
     .map(([value, bases]) => `duplicate text ${JSON.stringify(value)} under ${bases.size} keys: ${[...bases].join(", ")}`);
 }
 
-/** Throws on malformed XML (jsdom returns a parsererror document instead). */
+/** Throws on malformed XML. No jsdom: it does not run on Bun, which runs this script. */
 export function parseAndroidStrings(xml: string): AndroidStrings {
-  const doc = new (new JSDOM("").window.DOMParser)().parseFromString(xml, "text/xml");
-  if (doc.getElementsByTagName("parsererror").length > 0 || doc.documentElement?.nodeName !== "resources") {
-    throw new Error("malformed XML (expected a <resources> document)");
-  }
-  const names = (tag: string) =>
-    [...doc.getElementsByTagName(tag)]
-      .filter((el) => el.getAttribute("translatable") !== "false")
-      .map((el) => el.getAttribute("name") ?? "");
-  return { strings: names("string"), plurals: names("plurals") };
+  const found: AndroidStrings = { strings: [], plurals: [] };
+  let root: string | undefined;
+  const parser = new SaxesParser();
+  parser.on("error", (err) => {
+    throw new Error(`malformed XML (${err.message})`);
+  });
+  parser.on("opentag", ({ name, attributes }) => {
+    root ??= name;
+    if (attributes.translatable === "false") return;
+    if (name === "string") found.strings.push(attributes.name ?? "");
+    if (name === "plurals") found.plurals.push(attributes.name ?? "");
+  });
+  parser.write(xml).close();
+  if (root !== "resources") throw new Error("malformed XML (expected a <resources> document)");
+  return found;
 }
 
 export function checkAndroidLocales(
