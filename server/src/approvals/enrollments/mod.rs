@@ -11,8 +11,6 @@
 pub mod handlers;
 
 use chrono::{DateTime, Duration, Utc};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::PgConnection;
@@ -599,7 +597,7 @@ pub async fn issue_tx(
     }
     let token = Secret256::random();
     let mut nonce = [0u8; 32];
-    OsRng.fill_bytes(&mut nonce);
+    crate::util::fill_os_random(&mut nonce);
     let id = Uuid::new_v4();
     let now = Utc::now();
     let expires_at = now + Duration::minutes(SETUP_TOKEN_MINUTES);
@@ -980,7 +978,7 @@ pub async fn claim_passkey_tx(
         "SELECT EXISTS (SELECT 1 FROM passkeys WHERE credential_id = $1 AND state <> 'revoked'),
                 (SELECT COUNT(*) FROM passkeys WHERE user_id = $2 AND state = 'active')",
     )
-    .bind(verified.passkey.cred_id().as_ref().to_vec())
+    .bind(verified.passkey.cred_id().clone())
     .bind(row.subject_id)
     .fetch_one(&mut *conn)
     .await?;
@@ -992,7 +990,7 @@ pub async fn claim_passkey_tx(
     if active >= i64::try_from(crate::auth::passkeys::MAX_ACTIVE_PASSKEYS).unwrap_or(10) {
         return Err(ApprovalError::Auth(crate::auth::AuthError::PasskeyLimit));
     }
-    let key_hash: [u8; 32] = Sha256::digest(verified.passkey.cred_id().as_ref()).into();
+    let key_hash: [u8; 32] = Sha256::digest(verified.passkey.cred_id()).into();
     let code = random_digits(6);
     let claim_secret = Secret256::random();
     let now = Utc::now();

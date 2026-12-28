@@ -2,8 +2,8 @@
 
 use std::sync::LazyLock;
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 
 /// A dummy Argon2id hash used to equalize login timing.
@@ -21,13 +21,10 @@ pub static DUMMY_PASSWORD_HASH: LazyLock<String> = LazyLock::new(|| {
         .expect("Argon2 dummy hash generation must not fail")
 });
 
-/// Hash a password using Argon2id.
+/// Hash a password using Argon2id with a fresh random salt.
 pub fn hash_password(password: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
-    Ok(argon2
-        .hash_password(password.as_bytes(), &salt)?
-        .to_string())
+    Ok(argon2.hash_password(password.as_bytes())?.to_string())
 }
 
 /// Verify a password against a hash.

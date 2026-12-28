@@ -268,24 +268,13 @@ async fn ticket_binds_totp_then_f4_with_bootstrap_open(pool: PgPool) {
     )
     .await;
     assert_eq!(s, 200, "{setup}");
-    let totp = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(setup["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        "totp_neu".into(),
-    )
-    .unwrap();
+    let totp = crate::helpers::login::totp_of(setup["secret"].as_str().unwrap(), "totp_neu");
     let (s, codes) = with_ticket(
         &app,
         Method::POST,
         "/auth/registration/totp/verify",
         &ticket,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{codes}");

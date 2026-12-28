@@ -506,7 +506,7 @@ async fn websocket_header_auth_answers_503_when_db_stalls(pool: PgPool) {
 /// fails the login answers 503 (fail closed) instead of letting the code in.
 #[sqlx::test]
 async fn login_with_mfa_fails_closed_with_503_when_valkey_hangs(pool: PgPool) {
-    use totp_rs::{Algorithm, Secret, TOTP};
+    use totp_rs::Secret;
 
     let proxy = ValkeyProxy::spawn().await;
     // No rate limiter: only the code replay store can fail here.
@@ -520,7 +520,7 @@ async fn login_with_mfa_fails_closed_with_503_when_valkey_hangs(pool: PgPool) {
     let user = db::create_user(&pool, &username, "Mfa Outage", None, &hash)
         .await
         .expect("create user");
-    let secret_str = Secret::default().to_encoded().to_string();
+    let secret_str = Secret::generate().to_base32();
     let key = hex::decode(config.mfa_encryption_key.as_ref().expect("mfa key")).expect("hex");
     let encrypted =
         vc_server::auth::mfa_crypto::encrypt_mfa_secret(&secret_str, &key).expect("encrypt");
@@ -530,18 +530,9 @@ async fn login_with_mfa_fails_closed_with_503_when_valkey_hangs(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("enable mfa");
-    let code = TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        Secret::Encoded(secret_str).to_bytes().expect("secret"),
-        Some("Kaiku".to_string()),
-        username.clone(),
-    )
-    .expect("totp")
-    .generate_current()
-    .expect("code");
+    let code = crate::helpers::login::totp_of(&secret_str, &username)
+        .generate_current()
+        .to_string();
 
     // The password step needs no Valkey replay entry; the TOTP step does.
     let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

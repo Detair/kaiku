@@ -90,8 +90,8 @@ fn client_ip(i: usize) -> String {
     format!("10.77.{}.{}", i / 250, i % 250 + 1)
 }
 
-fn wrong_code(totp: &totp_rs::TOTP) -> String {
-    let right: u32 = totp.generate_current().unwrap().parse().unwrap();
+fn wrong_code(totp: &totp_rs::Totp) -> String {
+    let right: u32 = totp.generate_current().to_string().parse().unwrap();
     format!("{:06}", (right + 500_000) % 1_000_000)
 }
 
@@ -229,7 +229,7 @@ async fn right_code_after_four_wrong_signs_in(pool: PgPool) {
         .await;
         assert_eq!((s, b["error"].as_str()), (401, Some("INVALID_MFA")), "{b}");
     }
-    let right = totp.generate_current().unwrap();
+    let right = totp.generate_current().to_string();
     let (s, b, _) = send(&app.router, totp_request(&id, &verifier, &right)).await;
     assert_eq!(s, 200, "{b}");
     assert_eq!(counted(&app, &totp_key(&pool, user).await).await, 0);
@@ -248,7 +248,7 @@ async fn totp_success_resets_the_counter(pool: PgPool) {
         )
         .await;
     }
-    let right = totp.generate_current().unwrap();
+    let right = totp.generate_current().to_string();
     assert_eq!(
         send(&app.router, totp_request(&id, &verifier, &right))
             .await
@@ -518,7 +518,7 @@ async fn bootstrap_valkey_down_fails_closed(pool: PgPool) {
     ));
     let (s, b, _) = send(
         &broken,
-        bootstrap_request(&name, &totp.generate_current().unwrap()),
+        bootstrap_request(&name, &totp.generate_current().to_string()),
     )
     .await;
     assert_eq!(
@@ -551,7 +551,7 @@ async fn recovery_valkey_down_fails_closed(pool: PgPool) {
         .header("X-Kaiku-Client", "android")
         .body(Body::from(
             json!({"username": name, "purpose": "recovery", "recovery_code": codes[0],
-                   "second": {"type": "totp", "code": totp.generate_current().unwrap()},
+                   "second": {"type": "totp", "code": totp.generate_current().to_string()},
                    "lost": "none"})
             .to_string(),
         ))
@@ -647,7 +647,7 @@ async fn cli_reset_frees_reserved_counters(pool: PgPool) {
         .unwrap();
     assert_eq!(counted(&app, &CounterKey::password(&name)).await, 0);
     assert_eq!(counted(&app, &totp_key(&pool, user).await).await, 0);
-    let right = totp.generate_current().unwrap();
+    let right = totp.generate_current().to_string();
     assert_eq!(
         send(&app.router, totp_request(&id, &verifier, &right))
             .await
@@ -792,7 +792,7 @@ async fn a_right_password_resets_on_every_route(pool: PgPool) {
         let a = password_try(&app, PasswordRoute::Bootstrap, &name, "wrong-password-1").await;
         assert_eq!(a, (401, false));
     }
-    let code = totp.generate_current().unwrap();
+    let code = totp.generate_current().to_string();
     let (s, b, _) = send(
         &app.router,
         bootstrap_password_request(&name, BP, Some(&code)),
@@ -839,7 +839,7 @@ async fn a_neutral_bootstrap_answer_counts_like_a_wrong_code(pool: PgPool) {
         // Five wrong codes counted, the delay over.
         set_count(&app, &totp_key(&pool, user).await, 5).await;
         let code = if right {
-            totp.generate_current().unwrap()
+            totp.generate_current().to_string()
         } else {
             wrong_code(&totp)
         };
@@ -891,7 +891,7 @@ async fn a_refused_right_code_is_not_used_up(pool: PgPool) {
         )
         .await
         .unwrap();
-    let right = totp.generate_current().unwrap();
+    let right = totp.generate_current().to_string();
     let (s, b, retry) = send(&app.router, totp_request(&id, &verifier, &right)).await;
     assert_eq!((s, b["error"].as_str()), (429, Some("TOO_MANY_ATTEMPTS")));
     assert!(retry.is_some());
@@ -1287,7 +1287,7 @@ async fn totp_effects_skip_the_cli_reset(_: PgPoolOptions, db: PgConnectOptions)
         );
         assert_eq!(counted(&app, &key).await, 0, "{how:?}");
         let (id, verifier) = password_step(&app, &name).await;
-        let right = totp.generate_current().unwrap();
+        let right = totp.generate_current().to_string();
         let (s, b, _) = send(&app.router, totp_request(&id, &verifier, &right)).await;
         assert_eq!(s, 200, "{how:?}: {b}");
     }
@@ -1312,7 +1312,7 @@ async fn bootstrap_oidc_first_valkey_down_fails_closed(pool: PgPool) {
         .body(Body::from(
             json!({"username": name, "purpose": "bootstrap",
                    "first": {"type": "oidc", "oidc_code": "an-unused-one-time-code"},
-                   "totp_code": totp.generate_current().unwrap()})
+                   "totp_code": totp.generate_current().to_string()})
             .to_string(),
         ))
         .unwrap();
@@ -1330,7 +1330,7 @@ async fn bootstrap_oidc_first(
     app: &TestApp,
     redis: fred::clients::Client,
     name: &str,
-    totp: &totp_rs::TOTP,
+    totp: &totp_rs::Totp,
 ) -> Answer {
     let router = vc_server::api::create_router(state_with_redis(
         app.pool.clone(),
@@ -1343,7 +1343,7 @@ async fn bootstrap_oidc_first(
         .body(Body::from(
             json!({"username": name, "purpose": "bootstrap",
                    "first": {"type": "oidc", "oidc_code": "an-unused-one-time-code"},
-                   "totp_code": totp.generate_current().unwrap()})
+                   "totp_code": totp.generate_current().to_string()})
             .to_string(),
         ))
         .unwrap();

@@ -215,7 +215,7 @@ fn derive_encryption_key(input: &str, data_dir: &std::path::Path) -> Result<[u8;
 
     // New installation — generate salt and use Argon2id
     let mut salt = [0u8; 16];
-    getrandom::getrandom(&mut salt).map_err(|e| format!("Failed to generate KDF salt: {e}"))?;
+    getrandom::fill(&mut salt).map_err(|e| format!("Failed to generate KDF salt: {e}"))?;
     if let Err(e) = std::fs::write(&salt_path, salt) {
         warn!("Failed to write KDF salt file, falling back to SHA-256: {e}");
         return Ok(derive_with_sha256(input));

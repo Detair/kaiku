@@ -3,7 +3,8 @@
 //! Dedicated WebSocket endpoint for bot applications with separate event handling
 //! and rate limiting from the user gateway.
 
-use argon2::password_hash::{PasswordHash, PasswordVerifier};
+use argon2::password_hash::phc::PasswordHash;
+use argon2::password_hash::PasswordVerifier;
 use argon2::Argon2;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade};

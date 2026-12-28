@@ -18,18 +18,18 @@ zeroize = { version = "1", features = ["derive"] }
 
 # For recovery key
 bs58 = "0.5"
-getrandom = "0.2"
-argon2 = "0.5"
-aes-gcm = "0.10"
-hmac = "0.12"
-sha2 = "0.10"
+getrandom = "0.4"
+argon2 = "0.6"
+aes-gcm = "0.11"
+hmac = "0.13"
+sha2 = "0.11"
 
 [features]
 # Megolm group-encryption sessions for group DMs.
 megolm = []
 
 [dev-dependencies]
-rand = "0.8"
+rand = "0.10"
 
 [lints]
 workspace = true

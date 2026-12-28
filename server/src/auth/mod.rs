@@ -39,6 +39,8 @@ pub mod session_check;
 pub mod session_issue;
 pub(crate) mod sessions;
 pub mod step_up;
+#[cfg(test)]
+mod stored_data_tests;
 pub mod strong;
 pub mod timers;
 pub mod totp_guard;

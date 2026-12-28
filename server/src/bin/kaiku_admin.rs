@@ -22,8 +22,9 @@ async fn main() -> ExitCode {
         }
     };
     // As the server: the TLS provider before any client is built.
-    let _ =
-        rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider());
+    let _ = rustls::crypto::CryptoProvider::install_default(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    );
     let ctx = match CliCtx::from_env().await {
         Ok(ctx) => ctx,
         Err(e) => {

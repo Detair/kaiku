@@ -123,7 +123,7 @@ pub async fn insert(
     conn: &mut PgConnection,
     new: &NewPasskey<'_>,
 ) -> Result<PasskeyRow, InsertError> {
-    let credential_id = new.verified.passkey.cred_id().as_ref().to_vec();
+    let credential_id = new.verified.passkey.cred_id().clone();
     let row: PasskeyRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "INSERT INTO passkeys (id, user_id, credential_id, credential, label, aaguid,
                                backup_eligible, backup_state, transports, state, ready_at,

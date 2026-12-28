@@ -5,6 +5,7 @@
 use axum::body::Body;
 use axum::http::Method;
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::Generate as _;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -68,7 +69,7 @@ pub(super) struct Phone {
 impl Phone {
     pub(super) fn new() -> Self {
         Self {
-            key: SigningKey::random(&mut rand::rngs::OsRng),
+            key: SigningKey::generate(),
             device_id: Uuid::new_v4(),
         }
     }
@@ -1004,7 +1005,7 @@ async fn re_enrolment_ends_the_replaced_keys_sessions(pool: PgPool) {
         .unwrap();
     // The same install (same per-install id) with a new key.
     let phone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: old.device_id,
     };
     let (s, claim) = claim_with(
@@ -1063,7 +1064,7 @@ async fn re_enrolment_on_the_same_install_keeps_its_push_row(pool: PgPool) {
         .await
         .unwrap();
     let phone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: old.device_id,
     };
     let (s, claim) = claim_with(
@@ -1233,7 +1234,7 @@ async fn re_enrolment_records_the_removed_key(pool: PgPool) {
         .await
         .unwrap();
     let phone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: old.device_id,
     };
     let (s, claim) = claim_with(
@@ -1399,7 +1400,7 @@ async fn pending_admin_enrolment_never_replaces(pool: PgPool, target_is_admin: b
         .unwrap();
     // The victim's install id: refused before any code exists.
     let clone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: victim.device_id,
     };
     let (s, b) = pop_status(&app, &issued.setup_token, &clone).await;
@@ -1476,7 +1477,7 @@ async fn pending_request_enrolment_never_replaces_a_live_key(pool: PgPool) {
     .await
     .unwrap();
     let clone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: victim.device_id,
     };
     let (s, b) = pop_status(&app, &issued.setup_token, &clone).await;
@@ -1506,7 +1507,7 @@ async fn own_enrolment_cannot_replace_its_issuer(pool: PgPool) {
         .await
         .unwrap();
     let clone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: dev.device_id,
     };
     let (s, b) = pop_status(&app, &issued.setup_token, &clone).await;
@@ -1556,7 +1557,7 @@ async fn replaced_key_carries_the_variants_reason(pool: PgPool) {
         .await
         .unwrap();
     let phone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: old.device_id,
     };
     let (s, claim) = claim_with(
@@ -1591,7 +1592,7 @@ async fn replaced_key_carries_the_variants_reason(pool: PgPool) {
         .await
         .unwrap();
     let phone = Phone {
-        key: SigningKey::random(&mut rand::rngs::OsRng),
+        key: SigningKey::generate(),
         device_id: other.device_id,
     };
     let (s, claimed) = claim_with(

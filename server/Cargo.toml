@@ -22,7 +22,6 @@ axum-extra.workspace = true
 time.workspace = true
 tower.workspace = true
 tower-http.workspace = true
-tokio-tungstenite.workspace = true
 
 # WebRTC
 webrtc.workspace = true
@@ -56,7 +55,7 @@ hmac.workspace = true
 hkdf.workspace = true
 p256.workspace = true
 # Android key attestation: read the leaf's KeyDescription (unverified chain, B.1)
-x509-parser = { version = "0.16", default-features = false }
+x509-parser = { version = "0.18", default-features = false }
 subtle = "2.6"
 zeroize.workspace = true
 url = "2.5"
@@ -82,7 +81,6 @@ tracing-subscriber.workspace = true
 
 # OpenTelemetry
 axum-tracing-opentelemetry.workspace = true
-init-tracing-opentelemetry.workspace = true
 opentelemetry.workspace = true
 opentelemetry-appender-tracing.workspace = true
 opentelemetry-otlp.workspace = true
@@ -99,9 +97,6 @@ aws-smithy-types.workspace = true
 # API
 utoipa.workspace = true
 utoipa-swagger-ui.workspace = true
-
-# Markdown
-pulldown-cmark.workspace = true
 
 # Email
 lettre.workspace = true
@@ -134,7 +129,7 @@ zip.workspace = true
 tempfile.workspace = true
 
 # HTTP client
-reqwest = { version = "0.12", features = ["json"] }
+reqwest = { version = "0.13", features = ["form", "json"] }
 
 # User-Agent parsing
 woothee = "0.13"
@@ -145,10 +140,11 @@ tokio-util = { version = "0.7.18", features = ["io", "compat", "rt"] }
 
 [dev-dependencies]
 # Test attestation chains (key attestation fixtures)
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
 tokio-test = "0.4"
 http-body-util = "0.1"
-reqwest = { version = "0.12", features = ["json"] }
+tokio-tungstenite.workspace = true
+reqwest = { version = "0.13", features = ["form", "json", "query"] }
 # Signing keys for the mock OIDC provider in tests (already in the tree via
 # jsonwebtoken / openidconnect).
 rsa = "0.9"

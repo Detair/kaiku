@@ -1,7 +1,6 @@
 //! HTTP handlers for bot application management.
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{PasswordHasher, SaltString};
+use argon2::password_hash::PasswordHasher;
 use argon2::Argon2;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -231,10 +230,9 @@ pub async fn create_bot(
     let token = format!("{}.{token_secret}", bot_user.id);
 
     // Hash the full token using Argon2id with proper CSPRNG salt
-    let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let token_hash = argon2
-        .hash_password(token.as_bytes(), &salt)
+        .hash_password(token.as_bytes())
         .map_err(|e| {
             tracing::error!("Failed to hash bot token: {}", e);
             (
@@ -327,10 +325,9 @@ pub async fn reset_bot_token(
     let token = format!("{bot_user_id}.{token_secret}");
 
     // Hash the token with proper CSPRNG salt
-    let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let token_hash = argon2
-        .hash_password(token.as_bytes(), &salt)
+        .hash_password(token.as_bytes())
         .map_err(|e| {
             tracing::error!("Failed to hash bot token: {}", e);
             (

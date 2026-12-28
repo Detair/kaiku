@@ -54,7 +54,7 @@ The protocol is **not** defined in `shared/vc-common`. Each side has its own def
 
 ## WORKSPACE
 
-Rust workspace with 5 members (`Cargo.toml`): `server` (`vc-server`), `client/src-tauri` (`vc-client`), `client/src-tauri/vp8-decoder`, `shared/vc-common`, `shared/vc-crypto`. MSRV: Rust 1.95, edition 2021.
+Rust workspace with 5 members (`Cargo.toml`): `server` (`vc-server`), `client/src-tauri` (`vc-client`), `client/src-tauri/vp8-decoder`, `shared/vc-common`, `shared/vc-crypto`. MSRV: Rust 1.100, edition 2021.
 
 ## CONVENTIONS
 

@@ -2,7 +2,7 @@
 //!
 //! Signs and verifies webhook payloads for authenticity.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -30,9 +30,8 @@ pub fn verify_signature(secret: &str, payload: &[u8], signature: &str) -> bool {
 
 /// Generate a random 32-byte hex signing secret.
 pub fn generate_signing_secret() -> String {
-    use rand::Rng;
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill(&mut bytes);
+    crate::util::fill_os_random(&mut bytes);
     hex::encode(bytes)
 }
 

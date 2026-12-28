@@ -33,7 +33,7 @@ pub enum ActivityType {
 }
 
 /// Returns true if the character is an unsafe Unicode format or override character.
-fn is_unsafe_unicode(c: char) -> bool {
+const fn is_unsafe_unicode(c: char) -> bool {
     (c.is_control() && c != ' ' && c != '\n')
         || matches!(c, '\u{200B}' | '\u{200C}') // zero-width space / non-joiner
         || matches!(c, '\u{202C}' | '\u{202D}' | '\u{202E}') // bidi overrides

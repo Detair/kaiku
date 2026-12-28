@@ -34,7 +34,7 @@ fn register(rp: &PasskeyRp, auth: &mut SoftAuthenticator) -> (Uuid, VerifiedRegi
 }
 
 fn cred_id(v: &VerifiedRegistration) -> Vec<u8> {
-    v.passkey.cred_id().as_ref().to_vec()
+    v.passkey.cred_id().to_vec()
 }
 
 /// A discoverable sign-in from `origin`.

@@ -1,0 +1,5 @@
+# Written once by vc-crypto with aes-gcm 0.10, argon2 0.5, hmac 0.12 and
+# sha2 0.10. A throwaway test key that protects nothing.
+# Do NOT regenerate with newer versions. Format: `name = value`.
+recovery_key = 956Q Ns8W zJir vJqx n8zu rWpu uMrR nwpt TTXG Ff4L 21yd
+backup = {"salt":[160,183,199,82,116,83,136,182,71,198,232,149,122,56,193,35],"nonce":[103,229,216,59,180,213,35,236,112,186,5,246],"ciphertext":[230,211,241,5,35,107,83,220,139,46,14,3,24,35,153,49,116,36,222,28,253,72,152,161,82,181,57,187,243,104,5,158,1,228,160,12,159,44,73,17,242,111],"version":1}

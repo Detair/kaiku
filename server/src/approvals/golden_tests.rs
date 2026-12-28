@@ -288,7 +288,7 @@ fn golden_signatures_verify() {
         let m = compute(v).message;
         verify(&key, &m, &sig).unwrap_or_else(|e| panic!("{}: {e:?}", s(v, "name")));
         let parsed = Signature::from_der(&sig).unwrap();
-        if parsed.normalize_s().is_some() {
+        if parsed.normalize_s() != parsed {
             high_s.push(s(v, "name").to_string());
         }
     }
@@ -302,7 +302,8 @@ fn low_s_form_also_verifies() {
     for name in ["V01", "V02", "V04"] {
         let v = vector(&g, name);
         let sig = Signature::from_der(&b64u_decode(s(v, "signature")).unwrap()).unwrap();
-        let low = sig.normalize_s().expect("high s");
+        let low = sig.normalize_s();
+        assert_ne!(low, sig, "{name} is high s");
         let m = compute(v).message;
         verify(&key, &m, low.to_der().as_bytes()).expect("low s verifies");
     }
@@ -336,7 +337,7 @@ fn compressed_or_other_curve_keys_refused() {
     let der = b64u_decode(s(&g, "public_key")).unwrap();
     let key = golden_key(&g);
     // Compressed point under the same P-256 SPKI header.
-    let point = key.to_encoded_point(true);
+    let point = key.to_sec1_point(true);
     let mut compressed =
         hex::decode("3039301306072a8648ce3d020106082a8648ce3d030107032200").unwrap();
     compressed.extend_from_slice(point.as_bytes());
