@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -81,6 +82,7 @@ fun TextChannelScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val resources = LocalResources.current
     // Not keyed on the error value: clearing it would re-key the effect and cancel the
     // snackbar. Clearing first lets a repeated identical error re-emit; collectLatest
     // replaces a showing snackbar with the newest error.
@@ -88,8 +90,8 @@ fun TextChannelScreen(
         viewModel.error.filterNotNull().collectLatest { res ->
             viewModel.clearError()
             val retry = res == R.string.chat_send_failed || res == R.string.chat_upload_failed
-            val message = context.getString(res)
-            val actionLabel = if (retry) context.getString(R.string.common_retry) else null
+            val message = resources.getString(res)
+            val actionLabel = if (retry) resources.getString(R.string.common_retry) else null
             val result = if (isPendingFailureRes(res)) {
                 // A "not sent" snackbar belongs to one failed message. Already handled
                 // (deleted, retried, sent) before it got here: nothing to show.
@@ -178,9 +180,9 @@ fun TextChannelScreen(
         if (incoming.isNotEmpty()) {
             announcer.announce(
                 if (incoming.size == 1) {
-                    context.getString(R.string.chat_new_message_from, incoming[0].author.displayName)
+                    resources.getString(R.string.chat_new_message_from, incoming[0].author.displayName)
                 } else {
-                    context.resources.getQuantityString(R.plurals.chat_new_messages, incoming.size, incoming.size)
+                    resources.getQuantityString(R.plurals.chat_new_messages, incoming.size, incoming.size)
                 }
             )
         }
@@ -272,7 +274,7 @@ fun TextChannelScreen(
                     val host = if (showInViewer(event.origin, openViewer)) viewerSnackbarHostState else snackbarHostState
                     // Not awaited: the next event must not wait until this message is gone.
                     launch {
-                        host.showSnackbar(message = context.getString(event.text), withDismissAction = true)
+                        host.showSnackbar(message = resources.getString(event.text), withDismissAction = true)
                     }
                 }
             }

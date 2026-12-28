@@ -55,13 +55,13 @@ class MessageApiUploadTest {
         assertEquals(HttpMethod.Post, method)
         assertEquals("/api/messages/channel/c1/upload", path)
         assertTrue(contentType.orEmpty(), contentType.orEmpty().startsWith("multipart/form-data"))
-        assertTrue(body, body.contains("name=file"))
+        assertTrue(body, body.contains("name=\"file\""))
         assertTrue(body, body.contains("filename=\"cat.jpg\""))
         assertTrue(body, body.contains("Content-Type: image/jpeg"))
         // The part content, between the blank line after the headers and the next boundary.
-        val filePart = body.substringAfter("name=file").substringAfter("\r\n\r\n").substringBefore("\r\n--")
+        val filePart = body.substringAfter("name=\"file\"").substringAfter("\r\n\r\n").substringBefore("\r\n--")
         assertEquals("PHOTO", filePart)
-        assertTrue(body, body.contains("name=content"))
+        assertTrue(body, body.contains("name=\"content\""))
         assertTrue(body, body.contains("look"))
     }
 
@@ -77,7 +77,7 @@ class MessageApiUploadTest {
         MessageApiImpl(client.activeClient())
             .uploadMessageWithFile("c1", "a.png", "image/png", null, { byteArrayOf(1).inputStream() }, null)
 
-        assertTrue(body, !body.contains("name=content"))
+        assertTrue(body, !body.contains("name=\"content\""))
     }
 
     @Test
