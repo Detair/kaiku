@@ -19,9 +19,16 @@ storage:
     wal:
       path: /var/tempo/wal
 
-compactor:
+# Tempo 3 replaced the compactor with a scheduler and a worker; both need the
+# same retention.
+backend_scheduler:
+  provider:
+    compaction:
+      compaction:
+        block_retention: 720h  # 30 days
+backend_worker:
   compaction:
-    block_retention: 720h  # 30 days
+    block_retention: 720h
 
 metrics_generator:
   storage:
