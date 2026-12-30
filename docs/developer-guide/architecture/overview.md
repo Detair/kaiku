@@ -133,7 +133,7 @@ flowchart TD
 │  • JWT Generation/Validation (EdDSA/RS256)                            │
 │  • Session Management (Valkey)                                        │
 │  • OIDC Provider Integration (JIT Provisioning)                       │
-│  • MFA: TOTP + Backup Codes (Argon2id hashed)                        │
+│  • MFA: TOTP; recovery codes (keyed hash)                             │
 │                                                                       │
 │  Token Strategy:                                                      │
 │  ────────────────                                                     │

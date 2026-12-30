@@ -86,8 +86,14 @@ name and server name, whole and per word of at least 4 characters, case-insensit
 400 `PASSWORD_REJECTED {reason: length|breached|context}`. Hashed with Argon2id.
 
 **Recovery codes:** 10 codes of 13 characters from the RFC 4648 base32 alphabet (65 bits each),
-shown `ABCDE-FGHIJ-KLM`, Argon2-hashed, one generation per set. Verification always runs all 10
-hash checks (dummy-padded, also for malformed input) so timing does not reveal anything.
+shown `ABCDE-FGHIJ-KLM`, one generation per set, stored as an HMAC-SHA256 under `AUTH_HMAC_KEY`
+over the account id and the code. A check is one indexed lookup, the same for a known and an unknown
+name; input that cannot be a code by its form is refused without it.
+
+**Password checks at a time.** All password and bot-token hashing runs in a fixed number of places
+(`AUTH_KDF_CONCURRENCY`, default 4, 19 MiB each); starting an account request uses at most half of
+them. When all are taken, up to four callers per place wait at most 2 s; any other gets 503
+`SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name, and no try is counted.
 
 **Credential states and generations.** A password and a TOTP secret are `active`, `throttled` or
 `compromised` (the entry and exit table is in the
@@ -491,7 +497,7 @@ sequenceDiagram
     participant P as Key phone
     PC->>S: POST /auth/login {username, password, client_challenge?}
     alt wrong password, unknown user, no or disabled password, no second step
-        S-->>PC: 401 INVALID_CREDENTIALS (same text, status and Argon2 work)
+        S-->>PC: 401 INVALID_CREDENTIALS (same text, status and work)
     else active key device with may_approve
         S-->>PC: 202 {status: confirmation_required, attempt (password, qr, totp_available)}
         P->>S: claim + answer as in 7.2 (the phone says "after someone entered your password")
@@ -1134,12 +1140,12 @@ stateDiagram-v2
     ready --> void
 ```
 
-**Start** `POST /auth/account-requests` (public, `AUTH_FLOW`):
+**Start** `POST /auth/account-requests` (public, `AUTH_REQUEST_START`):
 
 - recovery: `{username, purpose: recovery, recovery_code, second: password|totp|oidc, lost:
   none|all_key_devices}`. Order: `lost` validated → start budget (3 per delay period) → recovery
-  code checked first (always 10 Argon2 checks; invalid → the unknown-user answer, nothing counted
-  per account) → the code is consumed and the start counted → the second factor (password `active`;
+  code checked first (one lookup of its keyed hash; invalid → the unknown-user answer, nothing
+  counted per account) → the code is consumed and the start counted → the second factor (password `active`;
   TOTP in any state; or a fresh OIDC code with `auth_time` ≤ 300 s, re-checked at redemption and
   after the locks) → failure: 401 `REQUEST_FACTOR_INVALID {recovery_codes_left}`;
 - bootstrap (needs `bootstrap_open`): `{username, purpose: bootstrap, first: password|oidc,
@@ -1676,7 +1682,8 @@ Coordinator and maintainer decisions recorded in the implementation notes:
   (`SESSION_REUSED`). The user signs in again. A longer retry window would weaken reuse detection.
 - **`kaiku` rename:** a pre-existing account named `kaiku` is renamed by the migration rather than
   failing the upgrade.
-- **Rate-limit code:** the v1.0 categories (`ApprovalLogin`, `AuthFlow`, `AuthPasskey`) answer 429
+- **Rate-limit code:** the v1.0 categories (`ApprovalLogin`, `AuthFlow`, `AuthRequestStart`,
+  `AuthPasskey`) answer 429
   `TOO_MANY_ATTEMPTS` with `Retry-After`; older categories keep `RATE_LIMITED`.
 - **Desktop passkey `sign_in` takes an optional `username`** (C29 amendment), so a shared PC does
   not sign in another account's passkey by mistake.

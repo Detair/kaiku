@@ -104,6 +104,12 @@ Because the Heavy Lifting (Voice Encoding/Decoding) is handled client-side via W
 - **RAM**: 1GB (Signaling is incredibly efficient)
 - **Bandwidth**: Dependent on TURN relay usage.
 
+**Memory for sign-in:** checking a password needs 19 MiB for a moment. The server runs a fixed number
+of these checks at a time, so they use at most `AUTH_KDF_CONCURRENCY × 19 MiB` (76 MiB with the
+default of 4), however many people sign in at once. The image also sets `MALLOC_MMAP_THRESHOLD_`, so
+other large blocks go back to the system right after use; set it yourself if you run the server
+without the image.
+
 ---
 
 ## <span style="color: #88C0D0;">Deployment Scenarios</span>

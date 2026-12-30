@@ -333,7 +333,7 @@ Upgrades to WebSocket on successful authentication. The server:
 
 1. Parses the `bot_user_id` from the token.
 2. Looks up `bot_applications` by `bot_user_id` (indexed query).
-3. Verifies the token hash with Argon2id (constant-time).
+3. Verifies the token hash with Argon2id (constant-time), in one of the server's fixed number of places for password checks (`AUTH_KDF_CONCURRENCY`). When all are taken: `503` `SERVICE_UNAVAILABLE` with `Retry-After`; it does not count as a failed sign-in.
 4. Subscribes to the Redis pubsub channel `bot:{bot_user_id}`.
 
 ### Inbound Events (Server to Bot)
