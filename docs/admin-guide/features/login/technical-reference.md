@@ -226,9 +226,9 @@ The client class comes from `X-Kaiku-Client: desktop|android`; anything else is 
 
 - `gen` = the row's and the token matches → rotate in place (`gen + 1`, new `jti`, sliding expiry
   capped at the absolute cap). The `sid` stays stable for the whole sign-in;
-- `gen` = the row's − 1, presented within **10 s** of that rotation, and no retry in the last
-  **24 h** → the **identical** successor again (a lost response; re-signed from the stored
-  `jti`/`iat`);
+- `gen` = the row's − 1, presented within **120 s** of that rotation → the **identical**
+  successor again (a lost response; re-signed from the stored `jti`/`iat`), as often as it is
+  asked for. The apps retry a refresh without an answer well inside this window;
 - any other earlier `gen` → reuse: the session ends (`refresh_reuse`) with a `session_ended_reuse`
   notice → 401 `SESSION_REUSED`;
 - anything unrecognised (a higher `gen`, a forged token) → 401 `INVALID_TOKEN`, nothing changes;
@@ -1614,7 +1614,7 @@ Residual risks (spec B.6, as implemented):
    nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
-10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same
+10. **Refresh retry window:** a refresh token used within 120 s of its rotation yields the same
     successor; the session ends as soon as either holder presents a token the other spent.
 11. **All notification addresses live on this server;** a server that is down notifies nobody (and
     completes nothing).
@@ -1703,7 +1703,7 @@ Known gaps between spec and clients (rc.3):
 | Access JWT | 900 s | `JWT_ACCESS_EXPIRY` |
 | Refresh inactivity | 7 d | `JWT_REFRESH_EXPIRY` |
 | Absolute cap | web 30 d, desktop/Android 90 d | `auth/client_class.rs` |
-| Refresh retry window / budget | 10 s / once per 24 h | `auth/refresh.rs` |
+| Refresh retry window | 120 s | `auth/refresh.rs` |
 | Live sessions per account | 50 (1–1000) | `MAX_SESSIONS_PER_USER` |
 | Session re-check on sockets | ≤ 60 s | `config.rs` |
 | Denylist TTL | access lifetime + 60 s | `auth/revocation.rs` |

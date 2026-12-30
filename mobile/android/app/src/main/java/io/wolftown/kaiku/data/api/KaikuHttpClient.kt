@@ -19,8 +19,11 @@ import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.domain.model.AuthResponse
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import okhttp3.ConnectionSpec
 import java.util.logging.Logger
@@ -65,6 +68,9 @@ class KaikuHttpClient @Inject constructor(
         /** C27 client-class header and the Android value. */
         const val CLIENT_HEADER = "X-Kaiku-Client"
         const val CLIENT_ANDROID = "android"
+
+        /** Pause before a refresh without a usable answer is sent once more. */
+        internal const val REFRESH_REPEAT_MS = 1_000L
 
         /**
          * Attribute key to mark requests that skip the auth interceptor: no stored
@@ -344,7 +350,20 @@ class KaikuHttpClient @Inject constructor(
     private suspend fun refreshLocked(): Outcome {
         val refreshToken = tokenStorage.getRefreshToken()
             ?: return endSessionIfStill(null, Outcome.NO_SESSION)
-        return performRefresh(refreshToken)
+        // The server spends the refresh token as soon as it answers, so a
+        // caller that goes away (screen left, worker stopped) must not lose
+        // the new one: the refresh finishes and is stored regardless.
+        return withContext(NonCancellable) {
+            val outcome = performRefresh(refreshToken)
+            if (outcome != Outcome.NETWORK_ERROR || tokenStorage.getRefreshToken() != refreshToken) {
+                outcome
+            } else {
+                // The answer may have been lost on the way: the server repeats
+                // it for the same token for two minutes, so ask again at once.
+                delay(REFRESH_REPEAT_MS)
+                if (tokenStorage.getRefreshToken() == refreshToken) performRefresh(refreshToken) else changedSession()
+            }
+        }
     }
 
     /**

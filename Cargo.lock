@@ -10654,6 +10654,7 @@ dependencies = [
  "chrono",
  "cpal 0.17.1",
  "dbus-secret-service-keyring-store",
+ "dirs",
  "futures",
  "getrandom 0.4.4",
  "hmac 0.13.0",

@@ -139,7 +139,64 @@ async fn lost_response_retry_gets_the_same_successor(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn second_retry_within_24h_is_reuse(pool: PgPool) {
+async fn every_lost_response_can_be_retried(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, username) = password_user(&pool).await;
+    let first = login(&app, &username).await;
+    let sid = sid_of(&first);
+    let mut current = s(&first, "refresh_token");
+    // Several rotations, each with its response lost more than once.
+    for _ in 0..3 {
+        let next = s(&refresh(&app, &current).await.1, "refresh_token");
+        for _ in 0..3 {
+            let (status, again) = refresh(&app, &current).await;
+            assert_eq!(status, 200, "{again}");
+            assert_eq!(s(&again, "refresh_token"), next, "identical successor");
+        }
+        current = next;
+    }
+    assert!(end_reason(&pool, sid).await.is_none());
+}
+
+/// The apps notice a lost response by a timeout and ask again well after 10 s.
+#[sqlx::test]
+async fn predecessor_is_accepted_for_two_minutes(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, username) = password_user(&pool).await;
+    let first = login(&app, &username).await;
+    let t0 = s(&first, "refresh_token");
+    let t1 = s(&refresh(&app, &t0).await.1, "refresh_token");
+    // The successor is rebuilt from its issue time, so the stored time and
+    // hash move together: this is t1 as issued 100 s ago.
+    let sid = sid_of(&first);
+    let c = claims(&t1);
+    let iat = c["iat"].as_i64().unwrap() - 100;
+    let aged = vc_server::auth::jwt::encode_refresh(
+        c["sub"].as_str().unwrap().parse().unwrap(),
+        sid,
+        1,
+        c["jti"].as_str().unwrap().parse().unwrap(),
+        iat,
+        iat + app.config.jwt_refresh_expiry,
+        &app.config.jwt_private_key,
+    )
+    .unwrap();
+    sqlx::query(
+        "UPDATE sessions SET refresh_issued_at = to_timestamp($2), token_hash = $3 WHERE id = $1",
+    )
+    .bind(sid)
+    .bind(iat as f64)
+    .bind(vc_server::auth::hash_token(&aged))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = refresh(&app, &t0).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(s(&body, "refresh_token"), aged, "identical successor");
+}
+
+#[sqlx::test]
+async fn reuse_ends_the_session_with_a_notice(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let server = spawn_test_server(app.router.clone()).await;
     let (user, username) = password_user(&pool).await;
@@ -151,11 +208,10 @@ async fn second_retry_within_24h_is_reuse(pool: PgPool) {
 
     let (_, r1) = refresh(&app, &t0).await;
     let t1 = s(&r1, "refresh_token");
-    assert_eq!(refresh(&app, &t0).await.0, 200, "first retry");
     let (_, r2) = refresh(&app, &t1).await;
     assert!(r2["refresh_token"].is_string());
-    // t1 is now the predecessor, within 10 s, but the 24 h retry is spent.
-    let (status, body) = refresh(&app, &t1).await;
+    // t0 is two rotations old: not a lost response, whoever holds it.
+    let (status, body) = refresh(&app, &t0).await;
     assert_eq!(status, 401, "{body}");
     assert_eq!(body["error"], "SESSION_REUSED");
     assert_eq!(
@@ -180,7 +236,7 @@ async fn second_retry_within_24h_is_reuse(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn predecessor_after_10s_is_reuse(pool: PgPool) {
+async fn predecessor_after_the_window_is_reuse(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let (_, username) = password_user(&pool).await;
     let first = login(&app, &username).await;
@@ -188,7 +244,7 @@ async fn predecessor_after_10s_is_reuse(pool: PgPool) {
     let t0 = s(&first, "refresh_token");
     assert_eq!(refresh(&app, &t0).await.0, 200);
     sqlx::query(
-        "UPDATE sessions SET refresh_issued_at = refresh_issued_at - INTERVAL '11 seconds'
+        "UPDATE sessions SET refresh_issued_at = refresh_issued_at - INTERVAL '121 seconds'
           WHERE id = $1",
     )
     .bind(sid)

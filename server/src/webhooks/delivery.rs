@@ -218,8 +218,9 @@ pub async fn spawn_delivery_worker(
     }
 }
 
-/// Process a single webhook delivery.
-async fn process_delivery(
+/// Process a single webhook delivery: one attempt, its log entry, and a retry
+/// or dead letter if it failed.
+pub async fn process_delivery(
     db: &PgPool,
     redis: &Client,
     _client: &reqwest::Client,
@@ -231,11 +232,18 @@ async fn process_delivery(
     let verified = match ssrf::verify_resolved_ip(&item.url).await {
         Ok(v) => v,
         Err(e) => {
+            // A name that does not resolve right now is no attack: retry it
+            // like any other failed attempt. Only a refused target is final.
+            let (transient, message) = match &e {
+                ssrf::SsrfError::Resolution(m) => (true, m.clone()),
+                ssrf::SsrfError::Blocked(m) => (false, format!("SSRF blocked: {m}")),
+            };
             warn!(
                 webhook_id = %item.webhook_id,
                 url = %item.url,
                 error = %e,
-                "Webhook delivery blocked by SSRF protection"
+                transient,
+                "Webhook delivery target refused or not resolvable"
             );
             if let Err(log_err) = queries::log_delivery(
                 db,
@@ -245,14 +253,17 @@ async fn process_delivery(
                 None,
                 false,
                 item.attempt as i32,
-                Some(&format!("SSRF blocked: {e}")),
+                Some(&message),
                 Some(0),
             )
             .await
             {
-                error!("Failed to log SSRF-blocked delivery: {}", log_err);
+                error!("Failed to log undeliverable webhook: {}", log_err);
             }
             // Do NOT retry SSRF-blocked deliveries — the URL itself is the problem
+            if transient {
+                handle_retry(db, redis, item, &message).await;
+            }
             return;
         }
     };

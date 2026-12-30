@@ -87,8 +87,16 @@ class RealtimeConnectionManager internal constructor(
          */
         const val FOREGROUND_PONG_TIMEOUT_MS = 10_000L
 
-        /** Retry delay for the proactive refresh after a network error. */
-        internal const val REFRESH_RETRY_MS = 30_000L
+        /**
+         * Retry delay for the proactive refresh after a network error. Short: if only the
+         * answer was lost, the server repeats it for two minutes and then takes the old
+         * token for a stolen one.
+         */
+        internal const val REFRESH_RETRY_MS = 5_000L
+
+        /** After this many failures in a row the retries slow down to [REFRESH_SLOW_RETRY_MS]. */
+        internal const val REFRESH_QUICK_RETRIES = 20
+        internal const val REFRESH_SLOW_RETRY_MS = 30_000L
 
         /** Lower bound between proactive refreshes, so a short-lived token cannot cause a hot loop. */
         internal const val MIN_REFRESH_DELAY_MS = 10_000L
@@ -139,6 +147,7 @@ class RealtimeConnectionManager internal constructor(
     private var connectTimeoutGeneration = 0
     private var refreshJob: Job? = null
     private var refreshGeneration = 0
+    private var refreshFailures = 0
 
     /**
      * Session id closed by [closeForLogout]. While it is still the current
@@ -663,10 +672,14 @@ class RealtimeConnectionManager internal constructor(
         refreshJob = null
         if (!isLoggedIn()) return
         when (refresher.ensureFresh(REFRESH_LEAD_MS)) {
-            RefreshResult.SUCCESS -> scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
+            RefreshResult.SUCCESS -> {
+                refreshFailures = 0
+                scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
+            }
             RefreshResult.NETWORK_ERROR -> {
                 cancelTokenRefresh()
-                launchRefresh(REFRESH_RETRY_MS)
+                refreshFailures++
+                launchRefresh(if (refreshFailures <= REFRESH_QUICK_RETRIES) REFRESH_RETRY_MS else REFRESH_SLOW_RETRY_MS)
             }
             RefreshResult.AUTH_REJECTED, RefreshResult.NO_SESSION -> stopAfterSessionEnded()
         }

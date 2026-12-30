@@ -36,6 +36,10 @@ tauri-plugin-updater = "2"
 # Needed for relaunch() after an update is installed
 tauri-plugin-process = "2"
 
+# The user's data directory before Tauri runs (src/instance.rs); already in the
+# tree via tauri (MIT/Apache-2.0).
+dirs = "7"
+
 # Async
 tokio.workspace = true
 futures.workspace = true

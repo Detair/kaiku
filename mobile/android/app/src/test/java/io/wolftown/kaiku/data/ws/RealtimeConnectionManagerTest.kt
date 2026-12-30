@@ -684,6 +684,18 @@ class RealtimeConnectionManagerTest {
     }
 
     @Test
+    fun `a refresh without an answer is repeated while the server still repeats it`() = runManagerTest { h ->
+        h.tokens.expiresAt = 70_000L
+        connected(h)
+        h.refresher.ensureResult = RefreshResult.NETWORK_ERROR
+        advanceTimeBy(RealtimeConnectionManager.MIN_REFRESH_DELAY_MS + 1)
+        val afterFirst = h.refresher.ensureCalls
+
+        advanceTimeBy(30_000)
+        assertTrue("retries in 30 s: ${h.refresher.ensureCalls - afterFirst}", h.refresher.ensureCalls - afterFirst >= 5)
+    }
+
+    @Test
     fun `socket opened while the close runs is closed too`() = runManagerTest { h ->
         h.authState.setLoggedIn("user-1")
         val sessionId = (h.authState.session.value as AuthSession.LoggedIn).sessionId

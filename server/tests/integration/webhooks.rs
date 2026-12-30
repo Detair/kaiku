@@ -329,3 +329,85 @@ async fn delivery_log_initially_empty(pool: PgPool) {
     let json = body_to_json(resp).await;
     assert_eq!(json.as_array().unwrap().len(), 0);
 }
+
+// ============================================================================
+// Delivery log
+// ============================================================================
+
+/// One delivery attempt to `url`; answers its log entries as the API shows them.
+async fn deliver_once(
+    pool: PgPool,
+    url: &str,
+    attempt: u32,
+) -> (TestApp, uuid::Uuid, Vec<serde_json::Value>) {
+    let app = webhook_test_app(pool.clone()).await;
+    let (user_id, _) = create_test_user(&app.pool).await;
+    let (app_id, _, _) = create_bot_application(&app.pool, user_id).await;
+    let token = generate_access_token(&app.config, user_id);
+    let webhook_id = create_test_webhook(&app.pool, app_id, url, &["message.created"]).await;
+    let item = vc_server::webhooks::types::WebhookDeliveryItem {
+        webhook_id,
+        url: url.to_string(),
+        event_type: vc_server::webhooks::events::BotEventType::MessageCreated,
+        event_id: uuid::Uuid::new_v4(),
+        event_time: chrono::Utc::now(),
+        payload: serde_json::json!({}),
+        attempt,
+    };
+    let redis = vc_server::db::create_redis_client(&app.config.redis_url)
+        .await
+        .unwrap();
+    vc_server::webhooks::delivery::process_delivery(
+        &app.pool,
+        &redis,
+        &reqwest::Client::new(),
+        item,
+        None,
+    )
+    .await;
+
+    let req = TestApp::request(
+        Method::GET,
+        &format!("/api/applications/{app_id}/webhooks/{webhook_id}/deliveries"),
+    )
+    .header("Authorization", format!("Bearer {token}"))
+    .body(Body::empty())
+    .unwrap();
+    let resp = app.oneshot(req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let entries = body_to_json(resp).await.as_array().unwrap().clone();
+    (app, webhook_id, entries)
+}
+
+async fn dead_letters(pool: &PgPool, webhook_id: uuid::Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM webhook_dead_letters
+          WHERE webhook_id = $1 AND event_type = 'message.created'",
+    )
+    .bind(webhook_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn blocked_delivery_is_in_the_log(pool: PgPool) {
+    let (app, webhook_id, entries) = deliver_once(pool, "http://127.0.0.1:9/hook", 5).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["success"], false);
+    assert_eq!(entries[0]["event_type"], "message.created");
+    let message = entries[0]["error_message"].as_str().unwrap();
+    assert!(message.starts_with("SSRF blocked"), "{message}");
+    // A blocked target is final: neither a retry nor a dead letter.
+    assert_eq!(dead_letters(&app.pool, webhook_id).await, 0);
+}
+
+#[sqlx::test]
+async fn unresolvable_host_is_logged_and_dead_lettered_after_the_last_attempt(pool: PgPool) {
+    let (app, webhook_id, entries) =
+        deliver_once(pool, "http://no-such-host.invalid/hook", 5).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let message = entries[0]["error_message"].as_str().unwrap();
+    assert!(message.starts_with("DNS resolution"), "{message}");
+    assert_eq!(dead_letters(&app.pool, webhook_id).await, 1);
+}

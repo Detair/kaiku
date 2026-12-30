@@ -265,6 +265,49 @@ export function setBrowserToken(serverUrl: string, accessToken: string, expiresI
   browserState.tokenServerUrl = base;
   browserState.accessToken = accessToken;
   browserState.tokenExpiresAt = Date.now() + expiresIn * 1000;
+  // A new sign-in: the cookie is this session's, not a signed-out one's.
+  setLogoutPending(false);
+  setSessionHint(true);
+}
+
+/** localStorage: signed out here, but the server has not confirmed it yet. */
+const LOGOUT_PENDING_KEY = "kaiku:logout-pending";
+/** localStorage: this browser had a session when it last heard from the server. */
+const SESSION_HINT_KEY = "kaiku:had-session";
+
+function setFlag(key: string, on: boolean): void {
+  try {
+    if (on) localStorage.setItem(key, "1");
+    else localStorage.removeItem(key);
+  } catch {
+    // Storage blocked: only this page knows.
+  }
+}
+
+function hasFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Browser: mark a sign-out the server still has to confirm (`pendingLogout.ts`). */
+export function setLogoutPending(pending: boolean): void {
+  setFlag(LOGOUT_PENDING_KEY, pending);
+}
+
+export function isLogoutPending(): boolean {
+  return hasFlag(LOGOUT_PENDING_KEY);
+}
+
+/** Browser: remember whether there is a session to come back to. */
+export function setSessionHint(present: boolean): void {
+  setFlag(SESSION_HINT_KEY, present);
+}
+
+export function hasSessionHint(): boolean {
+  return hasFlag(SESSION_HINT_KEY);
 }
 
 const SESSION_RESTORE_BLOCK_KEY = "kaiku:skip-session-restore";
@@ -345,6 +388,7 @@ export function clearBrowserTokens() {
   browserState.accessToken = null;
   browserState.tokenServerUrl = null;
   browserState.tokenExpiresAt = null;
+  refreshFailures = 0;
 }
 
 // ============================================================================
@@ -476,14 +520,23 @@ async function registerNativeAuthEvents(): Promise<void> {
   nativeAuthEventsInitialized = true;
 }
 
-/** Wait after a transient refresh failure (offline, 5xx) before retrying. */
-const REFRESH_RETRY_MS = 30_000;
+/**
+ * Wait after a transient refresh failure (offline, 5xx, no answer) before
+ * retrying. Short: if only the answer was lost, the server repeats it for two
+ * minutes and then takes the old token for a stolen one.
+ */
+const REFRESH_RETRY_MS = 5_000;
+/** After this many failures in a row the retries slow down. */
+const REFRESH_QUICK_RETRIES = 20;
+const REFRESH_SLOW_RETRY_MS = 30_000;
+/** How long one refresh waits for its answer. */
+export const REFRESH_TIMEOUT_MS = 10_000;
 
 /**
  * Schedule automatic token refresh before expiration (browser mode).
  * Refreshes 1 minute before the token expires. Only a rejected refresh
  * (401/403, tokens cleared) ends the session; transient failures keep the
- * tokens and retry after 30 s.
+ * tokens and retry after a few seconds.
  */
 export function scheduleTokenRefresh() {
   // Clear any existing timer
@@ -518,11 +571,23 @@ async function runScheduledRefresh(): Promise<void> {
     window.dispatchEvent(new CustomEvent("kaiku:session-expired"));
     return;
   }
-  console.warn("[Auth] Scheduled token refresh failed — retrying in 30s");
+  if (browserState.refreshTimer === null) scheduleRefreshRetry();
+}
+
+let refreshFailures = 0;
+
+/**
+ * Ask again soon after a refresh without a usable answer, whoever asked: the
+ * server may have rotated the token already.
+ */
+function scheduleRefreshRetry(): void {
+  refreshFailures += 1;
+  const delay = refreshFailures <= REFRESH_QUICK_RETRIES ? REFRESH_RETRY_MS : REFRESH_SLOW_RETRY_MS;
+  console.warn(`[Auth] Token refresh failed — retrying in ${delay / 1000}s`);
   if (browserState.refreshTimer) clearTimeout(browserState.refreshTimer);
   browserState.refreshTimer = setTimeout(() => {
     void runScheduledRefresh();
-  }, REFRESH_RETRY_MS);
+  }, delay);
 }
 
 /**
@@ -537,6 +602,20 @@ async function runScheduledRefresh(): Promise<void> {
  * "Token refresh failed: 401" and a bounce to /login on reload).
  */
 let refreshInFlight: Promise<boolean> | null = null;
+
+/** Browser: the last refresh got no usable answer (as opposed to a refusal). */
+let refreshUnanswered = false;
+
+/** Whether the last browser refresh failed without the server refusing it. */
+export function wasRefreshUnanswered(): boolean {
+  return refreshUnanswered;
+}
+
+function refreshWithoutAnswer(): false {
+  refreshUnanswered = true;
+  if (browserState.accessToken !== null) scheduleRefreshRetry();
+  return false;
+}
 
 export function refreshAccessToken(): Promise<boolean> {
   if (refreshInFlight) {
@@ -554,7 +633,7 @@ export function refreshAccessToken(): Promise<boolean> {
  * Without `navigator.locks` (old browsers, the desktop app) the in-tab single
  * flight is all there is.
  */
-function withRefreshLock(run: () => Promise<boolean>): Promise<boolean> {
+export function withRefreshLock(run: () => Promise<boolean>): Promise<boolean> {
   const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
   if (isTauri() || !locks?.request) return run();
   // A refused lock request (no permission, aborted) must not reject: callers
@@ -598,6 +677,9 @@ async function doRefreshNative(): Promise<boolean> {
 
 async function doRefreshAccessToken(): Promise<boolean> {
   if (isTauri()) return doRefreshNative();
+  refreshUnanswered = false;
+  // Signed out here: the cookie only waits for the server to end its session.
+  if (browserState.accessToken === null && isLogoutPending()) return false;
   try {
     console.log("[Auth] Refreshing access token...");
 
@@ -608,6 +690,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
     const response = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       credentials: "include",
+      signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -628,14 +711,18 @@ async function doRefreshAccessToken(): Promise<boolean> {
       }
       if (response.status === 401 || response.status === 403) {
         clearBrowserTokens();
+        setSessionHint(false);
+        return false;
       }
-      return false;
+      return refreshWithoutAnswer();
     }
 
     let data: AuthResponse;
     try {
       data = await response.json();
     } catch (parseError) {
+      // The connection broke inside the answer: as good as no answer.
+      if (!(parseError instanceof SyntaxError)) throw parseError;
       console.error(
         "[Auth] Token refresh returned invalid JSON:",
         parseError,
@@ -655,6 +742,8 @@ async function doRefreshAccessToken(): Promise<boolean> {
     browserState.accessToken = data.access_token;
     browserState.tokenServerUrl = baseUrl;
     browserState.tokenExpiresAt = Date.now() + data.expires_in * 1000;
+    refreshFailures = 0;
+    setSessionHint(true);
 
     console.log("[Auth] Token refreshed successfully");
 
@@ -664,7 +753,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
     return true;
   } catch (error) {
     console.error("[Auth] Token refresh error:", error);
-    return false;
+    return refreshWithoutAnswer();
   }
 }
 

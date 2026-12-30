@@ -6,8 +6,8 @@
 //!
 //! - `gen` = the row's and the token is the stored one → rotate in place (`gen + 1`, new `jti`,
 //!   sliding expiry capped at the absolute cap);
-//! - `gen` = the row's − 1, presented ≤ 10 s after that rotation, and no retry in the last 24 h →
-//!   the **identical** successor again (a lost response), re-signed from the stored `jti`/`iat`;
+//! - `gen` = the row's − 1, presented ≤ 120 s after that rotation → the **identical** successor
+//!   again (a lost response), re-signed from the stored `jti`/`iat`, as often as it is asked for;
 //! - any other earlier `gen` → reuse: the session ends (`refresh_reuse`) with a notice → 401
 //!   `SESSION_REUSED`;
 //! - anything unrecognised → 401 `INVALID_TOKEN` and nothing changes.
@@ -40,9 +40,12 @@ use crate::api::AppState;
 use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
 
 /// The predecessor may be presented again this long after its rotation.
-pub const RETRY_WINDOW_SECS: i64 = 10;
-/// At most one lost-response retry per session in this period.
-pub const RETRY_BUDGET_HOURS: i64 = 24;
+///
+/// Longer than the apps need to notice a lost response (a request timeout)
+/// and ask again a few times. Every retry gets the same successor, so a
+/// second holder of the token never gets a line of its own: as soon as one of
+/// the two moves on, the other presents an old token and the session ends.
+pub const RETRY_WINDOW_SECS: i64 = 120;
 
 /// What a refresh did.
 #[derive(Debug)]
@@ -75,11 +78,10 @@ struct Row {
     refresh_generation: i64,
     refresh_jti: Option<Uuid>,
     refresh_issued_at: Option<DateTime<Utc>>,
-    refresh_retry_at: Option<DateTime<Utc>>,
 }
 
 const ROW_COLUMNS: &str = "id, user_id, token_hash, assurance, expires_at, absolute_expires_at,
-    ended_at, refresh_generation, refresh_jti, refresh_issued_at, refresh_retry_at";
+    ended_at, refresh_generation, refresh_jti, refresh_issued_at";
 
 /// Rotate `raw` (see the module docs).
 #[tracing::instrument(skip_all)]
@@ -179,10 +181,7 @@ pub async fn rotate(
             let fresh = row
                 .refresh_issued_at
                 .is_some_and(|t| now - t <= Duration::seconds(RETRY_WINDOW_SECS));
-            let budget = row
-                .refresh_retry_at
-                .is_none_or(|t| now - t >= Duration::hours(RETRY_BUDGET_HOURS));
-            if fresh && budget {
+            if fresh {
                 let issued = retry(&mut tx, ctx, &row, user_id, assurance, now).await?;
                 tx.commit().await?;
                 return Ok(RefreshOutcome::Retried(issued));
@@ -236,7 +235,7 @@ pub async fn rotate(
 }
 
 /// The identical successor again: re-sign the stored `jti`/`iat` of the
-/// current generation, spend the 24 h retry budget.
+/// current generation. `refresh_retry_at` records the last retry.
 async fn retry(
     conn: &mut sqlx::PgConnection,
     ctx: &AuthCtx<'_>,
