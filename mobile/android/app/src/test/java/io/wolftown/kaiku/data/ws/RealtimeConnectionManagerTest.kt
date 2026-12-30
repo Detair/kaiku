@@ -149,6 +149,7 @@ class RealtimeConnectionManagerTest {
         var ensureGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var forceResult = RefreshResult.SUCCESS
         var ensureCalls = 0
+        override val refreshOwed = MutableStateFlow(false)
         var forceCalls = 0
 
         override suspend fun ensureFresh(minValidityMs: Long): RefreshResult {
@@ -681,6 +682,30 @@ class RealtimeConnectionManagerTest {
         assertTrue(closing.isCompleted)
         advanceTimeBy(fiveMinutes)
         assertEquals(connectsBefore, h.socket.connects.size) // no reconnect for the closed session
+    }
+
+    @Test
+    fun `a refresh without an answer is repeated while the server still repeats it`() = runManagerTest { h ->
+        h.tokens.expiresAt = 70_000L
+        connected(h)
+        h.refresher.ensureResult = RefreshResult.NETWORK_ERROR
+        advanceTimeBy(RealtimeConnectionManager.MIN_REFRESH_DELAY_MS + 1)
+        val afterFirst = h.refresher.ensureCalls
+
+        advanceTimeBy(30_000)
+        assertTrue("retries in 30 s: ${h.refresher.ensureCalls - afterFirst}", h.refresher.ensureCalls - afterFirst >= 5)
+    }
+
+    @Test
+    fun `a refresh another request left unanswered is repeated long before the expiry`() = runManagerTest { h ->
+        connected(h)
+        val before = h.refresher.ensureCalls
+        h.refresher.ensureResult = RefreshResult.NETWORK_ERROR
+
+        h.refresher.refreshOwed.value = true
+        advanceTimeBy(30_000)
+
+        assertTrue("retries in 30 s: ${h.refresher.ensureCalls - before}", h.refresher.ensureCalls - before >= 5)
     }
 
     @Test

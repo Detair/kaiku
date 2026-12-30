@@ -234,9 +234,11 @@ The client class comes from `X-Kaiku-Client: desktop|android`; anything else is 
 
 - `gen` = the row's and the token matches → rotate in place (`gen + 1`, new `jti`, sliding expiry
   capped at the absolute cap). The `sid` stays stable for the whole sign-in;
-- `gen` = the row's − 1, presented within **10 s** of that rotation, and no retry in the last
-  **24 h** → the **identical** successor again (a lost response; re-signed from the stored
-  `jti`/`iat`);
+- `gen` = the row's − 1, presented within **120 s** of that rotation → the **identical**
+  successor again (a lost response; re-signed from the stored `jti`/`iat`), as often as it is
+  asked for. The apps retry a refresh without an answer well inside this window. At most **5**
+  consecutive generations may need this (`refresh_retry_streak`); one more is reuse, because two
+  holders in step present the spent token every single time, and lost responses do not;
 - any other earlier `gen` → reuse: the session ends (`refresh_reuse`) with a `session_ended_reuse`
   notice → 401 `SESSION_REUSED`;
 - anything unrecognised (a higher `gen`, a forged token) → 401 `INVALID_TOKEN`, nothing changes;
@@ -1622,8 +1624,9 @@ Residual risks (spec B.6, as implemented):
    nothing names what was added through them either.
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
-10. **Refresh retry window:** a refresh token stolen within 10 s of its rotation yields the same
-    successor; the session ends as soon as either holder presents a token the other spent.
+10. **Refresh retry window:** a refresh token used within 120 s of its rotation yields the same
+    successor. Two holders who always refresh within 120 s of each other are recognised after 5
+    generations (about 75 minutes), everyone else as soon as one presents an older token.
 11. **All notification addresses live on this server;** a server that is down notifies nobody (and
     completes nothing).
 12. **Documented deviations:** session lifetimes beyond NIST §2.2.3's 24 h / 1 h (a stolen session is
@@ -1679,9 +1682,10 @@ Coordinator and maintainer decisions recorded in the implementation notes:
   never stays live and no other account is adopted. Fable, Codex and Argon accepted this
   availability limit for v1.0. Preventing it would need sign-ins serialised across all methods.
 - **Refresh across tabs.** All tabs share one HttpOnly refresh cookie, and the client serialises
-  refreshes with a Web Lock. In a browser without Web Locks, or when a refresh response is lost
-  more than once within 24 h, presenting the spent token again counts as reuse and ends the session
-  (`SESSION_REUSED`). The user signs in again. A longer retry window would weaken reuse detection.
+  refreshes with a Web Lock. In a browser without Web Locks, or when a lost refresh
+  response is asked for again only after more than 120 s (a laptop put to sleep in that moment),
+  presenting the spent token again counts as reuse and ends the session (`SESSION_REUSED`). The
+  user signs in again. A longer retry window would weaken reuse detection.
 - **`kaiku` rename:** a pre-existing account named `kaiku` is renamed by the migration rather than
   failing the upgrade.
 - **Rate-limit code:** the v1.0 categories (`ApprovalLogin`, `AuthFlow`, `AuthRequestStart`,
@@ -1712,7 +1716,7 @@ Known gaps between spec and clients (rc.3):
 | Access JWT | 900 s | `JWT_ACCESS_EXPIRY` |
 | Refresh inactivity | 7 d | `JWT_REFRESH_EXPIRY` |
 | Absolute cap | web 30 d, desktop/Android 90 d | `auth/client_class.rs` |
-| Refresh retry window / budget | 10 s / once per 24 h | `auth/refresh.rs` |
+| Refresh retry window | 120 s | `auth/refresh.rs` |
 | Live sessions per account | 50 (1–1000) | `MAX_SESSIONS_PER_USER` |
 | Session re-check on sockets | ≤ 60 s | `config.rs` |
 | Denylist TTL | access lifetime + 60 s | `auth/revocation.rs` |

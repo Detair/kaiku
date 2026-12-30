@@ -943,7 +943,9 @@ export async function logout(): Promise<void> {
   } catch (err) {
     console.error("[Auth] Logout failed:", err);
     resetE2EEState();
-    const error = errorText(err, "auth.logout.failed");
+    // By name: this browser is signed out, the server follows (pendingLogout.ts).
+    const pending = err instanceof Error && err.name === "LogoutPendingError";
+    const error = pending ? t("auth.logout.pending") : errorText(err, "auth.logout.failed");
     setAuthState({
       user: null,
       isLoading: false,

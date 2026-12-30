@@ -188,6 +188,20 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: Raise the PostgreSQL connection limit
+        # Every sqlx test opens its own pool. The default of 100 connections
+        # sometimes runs out ("sorry, too many clients already").
+        run: |
+          docker exec "$PG" psql -U postgres -c "ALTER SYSTEM SET max_connections = 400"
+          docker restart "$PG"
+          for _ in $(seq 30); do
+            docker exec "$PG" pg_isready -h 127.0.0.1 -U postgres && exit 0
+            sleep 1
+          done
+          exit 1
+        env:
+          PG: ${{ job.services.postgres.id }}
+
       - name: Run migrations
         run: sqlx migrate run --source server/migrations
 

@@ -43,7 +43,7 @@
 - **Lifetimes:** access 900 s (`JWT_ACCESS_EXPIRY`); refresh 604800 s (`JWT_REFRESH_EXPIRY`), sliding on every rotation and capped by the session's absolute limit (web 30 d, desktop and Android 90 d).
 - **Claims** (`jwt::Claims`): `sub`, `exp`, `iat`, `typ` (`access` | `refresh`), `sid`; access tokens add `assurance` (display only); refresh tokens add `jti` and `gen`.
 - **An access token is not enough:** `require_auth` validates it (`jwt::validate_access_token`) and then the `sessions` row (`session_check::check_claims`, see "Session check" below).
-- **Refresh** (`refresh.rs`): rotates the row in place (`sid` stays, `gen` + 1). Presenting an older token ends the session (`SESSION_REUSED`); one retry of the previous token within 10 s (at most once per 24 h) gets the identical successor.
+- **Refresh** (`refresh.rs`): rotates the row in place (`sid` stays, `gen` + 1). Presenting an older token ends the session (`SESSION_REUSED`); the previous token presented again within 120 s (a lost response) gets the identical successor, in at most 5 consecutive generations (`refresh_retry_streak`); one more is reuse.
 - **Storage, server:** only the SHA-256 of the refresh token (`helpers::hash_token`).
 - **Storage, web:** access token in memory; refresh token in the cookie `__Secure-kaiku_refresh` (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/auth`; no prefix without `COOKIE_SECURE`).
 - **Native clients** (no `Origin` header, or a Tauri origin) get the refresh token in the response body; the desktop app keeps it in the OS keyring.

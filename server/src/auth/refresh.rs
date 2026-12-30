@@ -6,8 +6,9 @@
 //!
 //! - `gen` = the row's and the token is the stored one → rotate in place (`gen + 1`, new `jti`,
 //!   sliding expiry capped at the absolute cap);
-//! - `gen` = the row's − 1, presented ≤ 10 s after that rotation, and no retry in the last 24 h →
-//!   the **identical** successor again (a lost response), re-signed from the stored `jti`/`iat`;
+//! - `gen` = the row's − 1, presented ≤ 120 s after that rotation → the **identical** successor
+//!   again (a lost response), re-signed from the stored `jti`/`iat`, as often as it is asked for,
+//!   but in at most 5 consecutive generations; the next one is reuse;
 //! - any other earlier `gen` → reuse: the session ends (`refresh_reuse`) with a notice → 401
 //!   `SESSION_REUSED`;
 //! - anything unrecognised → 401 `INVALID_TOKEN` and nothing changes.
@@ -40,9 +41,18 @@ use crate::api::AppState;
 use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
 
 /// The predecessor may be presented again this long after its rotation.
-pub const RETRY_WINDOW_SECS: i64 = 10;
-/// At most one lost-response retry per session in this period.
-pub const RETRY_BUDGET_HOURS: i64 = 24;
+///
+/// Longer than the apps need to notice a lost response (a request timeout)
+/// and ask again a few times. Every retry gets the same successor, so a
+/// second holder of the token never gets a line of its own.
+pub const RETRY_WINDOW_SECS: i64 = 120;
+
+/// So many consecutive generations may need a retry; the next one is reuse.
+///
+/// Two holders who refresh within the window of each other stay on the same
+/// generation, and one of them presents the predecessor every single time.
+/// Lost responses do not come in such an unbroken run.
+pub const MAX_RETRY_STREAK: i32 = 5;
 
 /// What a refresh did.
 #[derive(Debug)]
@@ -76,10 +86,12 @@ struct Row {
     refresh_jti: Option<Uuid>,
     refresh_issued_at: Option<DateTime<Utc>>,
     refresh_retry_at: Option<DateTime<Utc>>,
+    refresh_retry_streak: i32,
 }
 
 const ROW_COLUMNS: &str = "id, user_id, token_hash, assurance, expires_at, absolute_expires_at,
-    ended_at, refresh_generation, refresh_jti, refresh_issued_at, refresh_retry_at";
+    ended_at, refresh_generation, refresh_jti, refresh_issued_at,
+    refresh_retry_at, refresh_retry_streak";
 
 /// Rotate `raw` (see the module docs).
 #[tracing::instrument(skip_all)]
@@ -179,10 +191,10 @@ pub async fn rotate(
             let fresh = row
                 .refresh_issued_at
                 .is_some_and(|t| now - t <= Duration::seconds(RETRY_WINDOW_SECS));
-            let budget = row
-                .refresh_retry_at
-                .is_none_or(|t| now - t >= Duration::hours(RETRY_BUDGET_HOURS));
-            if fresh && budget {
+            // Only the first retry of a generation adds to the streak.
+            let streak_left =
+                row.refresh_retry_at.is_some() || row.refresh_retry_streak < MAX_RETRY_STREAK;
+            if fresh && streak_left {
                 let issued = retry(&mut tx, ctx, &row, user_id, assurance, now).await?;
                 tx.commit().await?;
                 return Ok(RefreshOutcome::Retried(issued));
@@ -210,6 +222,9 @@ pub async fn rotate(
         "UPDATE sessions
             SET token_hash = $2, refresh_generation = $3, refresh_jti = $4,
                 refresh_issued_at = to_timestamp($5), expires_at = $6, last_used_at = NOW(),
+                refresh_retry_streak =
+                    CASE WHEN refresh_retry_at IS NULL THEN 0 ELSE refresh_retry_streak END,
+                refresh_retry_at = NULL,
                 ip_address = $7::inet, user_agent = $8
           WHERE id = $1",
     )
@@ -236,7 +251,8 @@ pub async fn rotate(
 }
 
 /// The identical successor again: re-sign the stored `jti`/`iat` of the
-/// current generation, spend the 24 h retry budget.
+/// current generation. `refresh_retry_at` records this generation's last retry,
+/// `refresh_retry_streak` counts the generations in a row that had one.
 async fn retry(
     conn: &mut sqlx::PgConnection,
     ctx: &AuthCtx<'_>,
@@ -266,11 +282,17 @@ async fn retry(
         tracing::warn!(session_id = %row.id, "Refresh retry could not reproduce the successor");
         return Err(AuthError::InvalidToken);
     }
-    sqlx::query("UPDATE sessions SET refresh_retry_at = $2, last_used_at = NOW() WHERE id = $1")
-        .bind(row.id)
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "UPDATE sessions
+            SET refresh_retry_streak =
+                    refresh_retry_streak + CASE WHEN refresh_retry_at IS NULL THEN 1 ELSE 0 END,
+                refresh_retry_at = $2, last_used_at = NOW()
+          WHERE id = $1",
+    )
+    .bind(row.id)
+    .bind(now)
+    .execute(&mut *conn)
+    .await?;
     let access_token = super::jwt::encode_access(
         user_id,
         row.id,

@@ -331,6 +331,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- You stay signed in when the connection drops at the wrong moment. If the answer to a session renewal got lost (dead spot, network change, server restart), the apps asked again too late, and the server ended the session with "a session was used twice". The apps now ask again within seconds and the server answers for two minutes. Reloading the page while the server restarts no longer shows the sign-in form either.
+- Desktop app: starting Kaiku a second time shows the window that is already open. Before, a second copy ran and both were signed out.
+- Signing out in the browser while the server can't be reached stays signed out: the account no longer comes back when the page is opened again, and Kaiku ends the session on the server as soon as it answers.
+- "Session ended" in one browser tab no longer signs out a new sign-in made in another tab.
+- Webhooks: the delivery log shows deliveries again, also blocked and failed ones, and deliveries that failed for good are kept. Nothing was written there before. A host name that can't be resolved for a moment is retried instead of dropping the event.
 - Browser: voice activity no longer cuts off normal speech. It now measures how loud you are; the default sensitivity opens below speaking volume and stays closed for background noise. It also no longer cuts words while the page is in the background, for example behind a game. If you had turned the sensitivity down to be heard, check the setting once.
 - Desktop app: opening a received file works. It opens in your system's browser.
 - Browser: direct calls had no sound there. The call button is gone in the browser, and an incoming call says to answer in the desktop or phone app.

@@ -73,6 +73,7 @@ vi.mock("@/stores/auth", () => ({
 
 vi.mock("@/lib/tauri/common", () => ({
   isTauri: () => false,
+  isLogoutPending: () => false,
 }));
 
 vi.mock("@/stores/settings", () => ({

@@ -586,8 +586,8 @@ active at once; an existing account gets an `admin` request (SM3), and the new p
   {reason|null}`. `GET /auth/reauth/methods` → `{passkey: bool, device: bool}`; C24 and its
   2026-10-25 amendment are superseded (K18). Removed (404): `/auth/qr/create`, `/auth/qr/redeem`,
   `/auth/forgot-password`, `/auth/reset-password`, `/auth/reauth/oidc/authorize/{provider_id}`.
-- Refresh (B.4): rotates in place; the immediate predecessor presented within 10 s gets the same
-  successor (once per session per 24 h); any other reuse ends the session → 401 `SESSION_REUSED`
+- Refresh (B.4): rotates in place; the immediate predecessor presented within 120 s gets the same
+  successor (amended 2026-12-30, was 10 s and once per 24 h; at most 5 consecutive generations); any other reuse ends the session → 401 `SESSION_REUSED`
   (notice); inactivity (7 d) or the absolute cap (browser 30 d, desktop and Android 90 d) → 401
   `SESSION_EXPIRED` (a key device then uses device-key sign-in); unknown → 401 `INVALID_TOKEN`; ended
   → 401 (C25). Clients serialise refreshes (Web Locks, one Rust task, one Android flight). At most 50

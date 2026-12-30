@@ -109,6 +109,43 @@ describe("token refresh failure handling", () => {
     }
   });
 
+  it("a refresh without an answer is repeated soon, whoever asked for it", async () => {
+    vi.useFakeTimers();
+    common.browserState.tokenExpiresAt = Date.now() + 900_000;
+    fetchMock.mockRejectedValueOnce(new TypeError("network changed"));
+
+    expect(await common.refreshAccessToken()).toBe(false);
+    fetchMock.mockResolvedValue(respond(200, { access_token: "new-token", expires_in: 900 }));
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(common.browserState.accessToken).toBe("new-token");
+  });
+
+  it("an answer that breaks off keeps the session", async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: vi.fn().mockRejectedValue(new TypeError("connection lost")),
+    });
+
+    expect(await common.refreshAccessToken()).toBe(false);
+    expect(common.browserState.accessToken).toBe("old-token");
+  });
+
+  it("retries slow down when the server stays away", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(respond(503));
+    await common.refreshAccessToken();
+    await vi.advanceTimersByTimeAsync(20 * 5_000);
+    const quick = fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(quick).toBe(21);
+    expect(fetchMock).toHaveBeenCalledTimes(quick);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fetchMock).toHaveBeenCalledTimes(quick + 1);
+  });
+
   it("a scheduled refresh that hits a 503 keeps the session and retries", async () => {
     vi.useFakeTimers();
     const expired = vi.fn();
@@ -123,9 +160,10 @@ describe("token refresh failure handling", () => {
       expect(expired).not.toHaveBeenCalled();
       expect(common.browserState.accessToken).toBe("old-token");
 
-      // Retried 30 s later; a 401 then ends the session.
+      // Retried 5 s later (the server repeats a lost answer for two
+      // minutes); a 401 then ends the session.
       fetchMock.mockResolvedValue(respond(401));
-      await vi.advanceTimersByTimeAsync(29_000);
+      await vi.advanceTimersByTimeAsync(4_000);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1_000);
       expect(fetchMock).toHaveBeenCalledTimes(2);

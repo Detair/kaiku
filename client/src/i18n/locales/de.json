@@ -282,6 +282,7 @@
   "auth.login.usernamePlaceholder": "",
   "auth.login.usernameRequired": "",
   "auth.logout.failed": "",
+  "auth.logout.pending": "In diesem Browser bist du abgemeldet, aber der Server war nicht erreichbar. Kaiku schließt die Abmeldung ab, sobald er wieder antwortet.",
   "auth.notFound.body": "",
   "auth.notFound.heading": "",
   "auth.notFound.title": "",

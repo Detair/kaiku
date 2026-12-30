@@ -8,6 +8,7 @@ mod audio;
 mod capture;
 mod commands;
 mod crypto;
+mod instance;
 mod keystore;
 mod network;
 mod presence;
@@ -37,6 +38,15 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     appimage::prefer_system_wayland();
 
+    // Before a window opens or anything touches the stored login: a second
+    // start shows the window of the running app and ends.
+    let context = tauri::generate_context!();
+    let directory = instance::directory(&context.config().identifier);
+    let mut running = match instance::claim(directory.as_deref()) {
+        instance::Start::First(running) => running,
+        instance::Start::Second => return,
+    };
+
     // Initialize Sentry only when DSN is configured
     let _sentry_guard = std::env::var("SENTRY_DSN_CLIENT")
         .ok()
@@ -62,7 +72,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .setup(|app| {
+        .setup(move |app| {
             // Initialize logging
             tracing_subscriber::fmt()
                 .with_env_filter(
@@ -85,6 +95,15 @@ pub fn run() {
             if let Err(err) = keystore::use_native_store() {
                 tracing::error!(error = %err, "keyring native-store init failed; auth refresh-token persistence will not work this session");
             }
+
+            let handle = app.handle().clone();
+            running.on_second_start(move || {
+                let app = handle.clone();
+                // Windows are changed on the main thread.
+                let _ = handle.run_on_main_thread(move || tray::show_main_window(&app));
+            });
+            // Holds the instance lock until the process ends.
+            app.manage(running);
 
             // Store app state
             let state = AppState::new();
@@ -246,7 +265,7 @@ pub fn run() {
             commands::clipboard::update_clipboard_settings,
             commands::clipboard::get_clipboard_settings,
         ])
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|app, event| {
             // macOS: clicking the Dock icon while the window is hidden shows it.

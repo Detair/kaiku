@@ -28,11 +28,28 @@ import {
   NATIVE_SESSION_EXPIRED,
   refreshAccessToken,
   setNativeAuthInfo,
+  hasSessionHint,
+  setSessionHint,
   setSessionRestoreBlocked,
+  wasRefreshUnanswered,
   validateFileSize,
   type SessionRestoreResult,
+  wasSessionRefused,
+  addPendingLogout,
+  currentSessionId,
+  UNKNOWN_SESSION,
 } from "./common";
+import {
+  holdLogout,
+  isLogoutUnconfirmed,
+  LOGOUT_WAIT_MS,
+  LogoutPendingError,
+  settlePendingLogout,
+} from "./pendingLogout";
 import { getBrowserWebSocket, wsSend } from "./websocket";
+
+// A sign-out from an earlier visit that the server has not heard of yet.
+void settlePendingLogout();
 
 type InvokeFn = typeof import("@tauri-apps/api/core").invoke;
 
@@ -255,41 +272,29 @@ export async function logout(): Promise<void> {
     return;
   }
 
-  let logoutError: unknown = null;
-
-  try {
-    await httpRequest("POST", "/auth/logout");
-  } catch (error) {
-    const isAuthError =
-      error instanceof HttpError &&
-      (error.status === 401 || error.status === 403);
-
-    if (isAuthError) {
-      const refreshed = await refreshAccessToken();
-      if (refreshed) {
-        try {
-          await httpRequest("POST", "/auth/logout");
-        } catch (retryError) {
-          logoutError = retryError;
-        }
-      } else {
-        logoutError = error;
-      }
-    } else {
-      logoutError = error;
-    }
+  const token = browserState.accessToken;
+  // The server ended this tab's session itself: nothing left to sign out.
+  if (token === null && wasSessionRefused()) {
+    clearBrowserTokens();
+    return;
   }
 
+  // Signed out here at once, whatever the server does. The marker comes first:
+  // a page closed while the request hangs stays signed out.
+  const sessionId = currentSessionId() ?? UNKNOWN_SESSION;
+  const base = (browserState.tokenServerUrl ?? browserState.serverUrl).replace(/\/+$/, "");
+  addPendingLogout(sessionId);
   clearBrowserTokens();
   setSessionRestoreBlocked(true);
+  setSessionHint(false);
 
-  if (logoutError) {
-    const message =
-      logoutError instanceof Error
-        ? logoutError.message
-        : String(logoutError ?? "unknown error");
-    throw new Error(`Server logout failed: ${message}`);
-  }
+  if (token !== null) holdLogout(sessionId, base, token);
+  // A slow server does not keep the user waiting; the sign-out goes on.
+  await Promise.race([
+    settlePendingLogout(),
+    new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_WAIT_MS)),
+  ]);
+  if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
 }
 
 /** `GET /auth/me` body; carries the C4 forced-change flag. */
@@ -315,9 +320,13 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
   // Browser mode - check if we have a token
   if (!browserState.accessToken) {
     // Try to refresh via HttpOnly cookie
+    const hadSession = hasSessionHint();
     const refreshed = await refreshAccessToken();
     if (!refreshed) {
-      return { user: null, error_reason: null };
+      // No answer is no refusal: keep the session and try again instead of
+      // showing the sign-in form while the server restarts.
+      const unreachable = hadSession && wasRefreshUnanswered();
+      return { user: null, error_reason: unreachable ? "network_error" : null };
     }
   }
 
@@ -377,6 +386,10 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
       clearBrowserTokens();
     } else {
       console.warn("[Auth] Non-auth error, keeping tokens for retry");
+      // The session lives, only its profile did not arrive: try again.
+      if (!(error instanceof HttpError) || error.status >= 500) {
+        return { user: null, error_reason: "network_error" };
+      }
     }
 
     return { user: null, error_reason: null };
