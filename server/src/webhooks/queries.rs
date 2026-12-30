@@ -208,7 +208,7 @@ pub async fn log_delivery(
         r"
         INSERT INTO webhook_delivery_log
             (webhook_id, event_type, event_id, response_status, success, attempt, error_message, latency_ms)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        VALUES ($1, $2::webhook_event_type, $3, $4, $5, $6, $7, $8)
         ",
     )
     .bind(webhook_id)
@@ -241,7 +241,7 @@ pub async fn insert_dead_letter(
         r"
         INSERT INTO webhook_dead_letters
             (webhook_id, event_type, event_id, payload, attempts, last_error, event_time)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        VALUES ($1, $2::webhook_event_type, $3, $4, $5, $6, $7)
         ",
     )
     .bind(webhook_id)

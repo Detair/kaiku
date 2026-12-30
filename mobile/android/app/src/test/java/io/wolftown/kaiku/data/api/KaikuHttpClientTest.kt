@@ -12,6 +12,7 @@ import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.testutil.InMemorySharedPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -659,6 +660,73 @@ class KaikuHttpClientTest {
         assertEquals(RefreshResult.NO_SESSION, client.forceRefresh())
         assertNull(storage.getAccessToken())
         assertNull(storage.getRefreshToken())
+    }
+
+    @Test
+    fun `a lost refresh answer is asked for again at once with the same token`() = runTest {
+        val storage = realStorage()
+        val before = storage.getRefreshToken()
+        val sent = mutableListOf<String>()
+
+        val mockEngine = MockEngine { request ->
+            sent += String(request.body.toByteArray())
+            if (sent.size == 1) throw IOException("connection reset") else refreshOk()
+        }
+
+        val client = KaikuHttpClient.forTesting(storage, authState, mockEngine)
+
+        assertEquals(RefreshResult.SUCCESS, client.forceRefresh())
+        assertEquals(2, sent.size)
+        assertEquals(sent[0], sent[1])
+        assertNotEquals(before, storage.getRefreshToken())
+        verify(exactly = 0) { authState.setLoggedOut() }
+    }
+
+    @Test
+    fun `an unanswered refresh is owed although the access token is still valid`() = runTest {
+        val storage = realStorage()
+        storage.saveTokens("valid-token", "valid-refresh-token", 900, "user-123")
+        var online = false
+        var calls = 0
+
+        val mockEngine = MockEngine {
+            calls++
+            if (online) refreshOk() else throw IOException("connection reset")
+        }
+
+        val client = KaikuHttpClient.forTesting(storage, authState, mockEngine)
+
+        assertEquals(RefreshResult.NETWORK_ERROR, client.forceRefresh())
+        assertTrue(client.refreshOwed.value)
+        online = true
+        assertEquals(RefreshResult.SUCCESS, client.ensureFresh())
+        assertEquals(3, calls)
+        assertFalse(client.refreshOwed.value)
+        assertEquals(RefreshResult.SUCCESS, client.ensureFresh())
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun `a refresh is stored although its caller went away`() = runTest {
+        val storage = realStorage()
+        val before = storage.getRefreshToken()
+        val arrived = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+
+        val mockEngine = MockEngine {
+            arrived.complete(Unit)
+            answer.await()
+            refreshOk()
+        }
+
+        val client = KaikuHttpClient.forTesting(storage, authState, mockEngine)
+        val caller = launch { client.forceRefresh() }
+        arrived.await()
+        caller.cancel()
+        answer.complete(Unit)
+        caller.join()
+
+        assertNotEquals(before, storage.getRefreshToken())
     }
 
     @Test

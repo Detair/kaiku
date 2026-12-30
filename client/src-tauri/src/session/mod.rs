@@ -10,7 +10,7 @@ pub mod attempts;
 pub mod pre_session;
 pub mod store;
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +30,9 @@ use crate::{AuthState, User, UserStatus};
 /// `network_error`. An answer that arrives later is still committed by the
 /// rotation task, so a slow start costs a retry, never the login.
 const RESTORE_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long one refresh waits for its answer. The server repeats a lost
+/// answer for two minutes, so give up early and ask again.
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 
 // ============================================================================
 // Wire and result types
@@ -387,6 +390,10 @@ pub struct SessionInner {
     refresh_lock: Mutex<()>,
     /// Wakes the refresh scheduler when the session changes.
     changed: Notify,
+    /// A refresh got no usable answer: the server may have rotated the token
+    /// already, so the scheduler asks again at once instead of waiting for
+    /// the access token to run out.
+    refresh_owed: AtomicBool,
     /// Bumped whenever a different session starts or the session ends, so a
     /// slow operation can tell that the session it started with is gone.
     generation: AtomicU64,
@@ -442,6 +449,7 @@ impl SessionInner {
         if new_identity {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
+        self.refresh_owed.store(false, Ordering::SeqCst);
         self.changed.notify_one();
     }
 
@@ -483,6 +491,7 @@ impl SessionInner {
         let response = self
             .http
             .post(format!("{base}/auth/refresh"))
+            .timeout(REFRESH_TIMEOUT)
             .json(&json!({ "refresh_token": refresh_token }))
             .send()
             .await
@@ -530,7 +539,13 @@ impl SessionInner {
                 }
                 return Err(SessionError::Expired);
             }
-            Err(RefreshError::Other(e)) => return Err(e),
+            Err(RefreshError::Other(e)) => {
+                if matches!(kind, Rotation::Refresh) {
+                    self.refresh_owed.store(true, Ordering::SeqCst);
+                    self.changed.notify_one();
+                }
+                return Err(e);
+            }
         };
 
         let session = Session::from_tokens(&current.server_url, &tokens, current.user);
@@ -564,6 +579,7 @@ impl SessionManager {
                 session: StdRwLock::new(None),
                 refresh_lock: Mutex::new(()),
                 changed: Notify::new(),
+                refresh_owed: AtomicBool::new(false),
                 generation: AtomicU64::new(0),
                 events: broadcast::channel(16).0,
                 rotation: Arc::new(Mutex::new(())),
@@ -1139,8 +1155,13 @@ pub struct SchedulerTiming {
     pub lead: Duration,
     /// Never wake more often than this.
     pub min_delay: Duration,
-    /// Wait after a transient failure (offline, 5xx).
+    /// Wait after a transient failure (offline, 5xx). Short, so a refresh
+    /// whose answer was lost is repeated while the server still repeats it.
     pub retry_delay: Duration,
+    /// After this many failures in a row, wait `slow_retry_delay` instead.
+    pub quick_retries: u32,
+    /// Wait between attempts once the server has been away for a while.
+    pub slow_retry_delay: Duration,
     /// Re-check at least this often. Monotonic timers stop during system
     /// sleep, so long sleeps would miss the expiry after a wake-up.
     pub max_sleep: Duration,
@@ -1151,7 +1172,9 @@ impl Default for SchedulerTiming {
         Self {
             lead: Duration::from_mins(1),
             min_delay: Duration::from_secs(5),
-            retry_delay: Duration::from_secs(30),
+            retry_delay: Duration::from_secs(5),
+            quick_retries: 20,
+            slow_retry_delay: Duration::from_secs(30),
             max_sleep: Duration::from_mins(1),
         }
     }
@@ -1180,17 +1203,24 @@ fn add_ms(now: u64, d: Duration) -> u64 {
 
 /// Keep the access token fresh while signed in. Only a rejected refresh
 /// token (`Expired`) ends the session; network errors and 5xx keep the stored
-/// token and retry after `retry_delay`. Results reach the webview through
-/// [`SessionManager::subscribe`], like refreshes from any other path.
+/// token and retry after `retry_delay` (later `slow_retry_delay`). Results reach the webview
+/// through [`SessionManager::subscribe`], like refreshes from any other path.
 pub async fn run_refresh_loop(mgr: Arc<SessionManager>, timing: SchedulerTiming) {
     let mut hold_until: Option<u64> = None;
+    let mut failures: u32 = 0;
     loop {
         let Some(info) = mgr.auth_info() else {
             hold_until = None;
+            failures = 0;
             mgr.changed.notified().await;
             continue;
         };
-        if let Some(wait) = next_wake(info.expires_at_ms, hold_until, now_ms(), &timing) {
+        let due_ms = if mgr.refresh_owed.load(Ordering::SeqCst) {
+            0
+        } else {
+            info.expires_at_ms
+        };
+        if let Some(wait) = next_wake(due_ms, hold_until, now_ms(), &timing) {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = mgr.changed.notified() => {}
@@ -1198,11 +1228,20 @@ pub async fn run_refresh_loop(mgr: Arc<SessionManager>, timing: SchedulerTiming)
             continue;
         }
         match mgr.refresh().await {
-            Ok(_) => hold_until = Some(add_ms(now_ms(), timing.min_delay)),
+            Ok(_) => {
+                failures = 0;
+                hold_until = Some(add_ms(now_ms(), timing.min_delay));
+            }
             Err(SessionError::Expired) => hold_until = None,
             Err(e) => {
                 warn!(error = %e, "Token refresh failed; keeping the session and retrying");
-                hold_until = Some(add_ms(now_ms(), timing.retry_delay));
+                failures = failures.saturating_add(1);
+                let delay = if failures <= timing.quick_retries {
+                    timing.retry_delay
+                } else {
+                    timing.slow_retry_delay
+                };
+                hold_until = Some(add_ms(now_ms(), delay));
             }
         }
     }
@@ -2160,6 +2199,8 @@ mod tests {
             lead: std::time::Duration::from_mins(1),
             min_delay: std::time::Duration::from_millis(10),
             retry_delay: std::time::Duration::from_millis(50),
+            quick_retries: 20,
+            slow_retry_delay: std::time::Duration::from_millis(50),
             max_sleep: std::time::Duration::from_millis(50),
         }
     }
@@ -2217,6 +2258,41 @@ mod tests {
             SessionEvent::TokenRefreshed(info) => assert_eq!(info.access_token, "at-2"),
             SessionEvent::Expired(_) => panic!("a 503 must not end the session"),
         }
+        assert_eq!(store.get().unwrap().refresh_token, "rt-2");
+    }
+
+    /// The token still has 15 minutes: without the owed refresh nobody would
+    /// ask again before the server stops repeating the lost answer.
+    #[tokio::test]
+    async fn scheduler_repeats_a_refresh_that_failed_elsewhere() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryTokenStore::new());
+        let m = Arc::new(logged_in(&server, &store).await);
+        Mock::given(method("POST"))
+            .and(path("/auth/refresh"))
+            .respond_with(ResponseTemplate::new(502))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tokens("at-2", "rt-2")))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let task = tokio::spawn(run_refresh_loop(m.clone(), fast_timing()));
+        let mut rx = m.subscribe();
+
+        assert!(m.refresh().await.is_err());
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        // Settled: no further refresh until the new token is due.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        task.abort();
+
+        assert!(matches!(event, SessionEvent::TokenRefreshed(info) if info.access_token == "at-2"));
         assert_eq!(store.get().unwrap().refresh_token, "rt-2");
     }
 
