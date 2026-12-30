@@ -110,7 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server and channel settings: rename and delete a channel, rename or delete your server (owner), leave a server (everyone else). Each asks first and names what it removes.
 
 ### Changed
-- **Recovery codes created before this version no longer work;** create new ones under Settings. They are now stored bound to the server's `AUTH_HMAC_KEY` (derived from the JWT signing key when it is unset), so replacing that key ends them as well.
+- **Recovery codes created before this version no longer work;** create new ones under Settings. They are now stored bound to the server's `AUTH_HMAC_KEY` (derived from the JWT signing key when it is unset), so replacing that key ends them as well. An account recovery that was started with a recovery code before the upgrade has to be started again.
 - The server checks a fixed number of passwords and bot tokens at a time, so signing in needs a fixed amount of memory (76 MiB by default) however many people sign in at once. `AUTH_KDF_CONCURRENCY` (1 to 64, default 4) sets the number. When the server is busy, it answers `503` with `Retry-After` and the app can simply try again.
 - Starting an account recovery or "Secure my account" is limited to 5 tries per minute and address (`RATE_LIMIT_AUTH_REQUEST_START`).
 - The compose file passes more settings from `.env` to the server: `S3_PUBLIC_URL`, `S3_PRESIGN_EXPIRY`, `MAX_UPLOAD_SIZE`, `MAX_AVATAR_SIZE`, `MAX_EMOJI_SIZE`, `SMTP_*`, `KAIKU_OPTIONAL_FEATURES` and `MIN_CLIENT_VERSION_*`. Values you set there earlier without effect now take effect; check your `.env` before updating.

@@ -299,3 +299,88 @@ async fn bootstrap_reminder_every_30_days(pool: PgPool) {
     vc_server::auth::timers::run_once(&app.state).await.unwrap();
     assert_eq!(count().await, 2);
 }
+
+/// The migration that stores recovery codes as a keyed hash.
+const KEYED_CODES: i64 = 20_261_230_000_000;
+
+/// The old codes are gone, and a request started with one ends when it is
+/// finished; one that used no code goes on.
+#[sqlx::test(migrations = false)]
+async fn requests_started_with_an_old_recovery_code_end(pool: PgPool) {
+    use vc_server::auth::account_requests::core;
+    apply_until(&pool, KEYED_CODES).await;
+    let with_code = user(&pool, "with_code", true, true).await;
+    let without = user(&pool, "without_code", true, true).await;
+    for u in [with_code, without] {
+        sqlx::query(
+            "INSERT INTO recovery_codes (id, user_id, generation, code_hash)
+             SELECT gen_random_uuid(), id, recovery_codes_generation, 'old' FROM users
+              WHERE id = $1",
+        )
+        .bind(u)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let password = json!({"factor": "password", "generation": 1});
+    let mut requests = Vec::new();
+    for (u, factors) in [
+        (
+            with_code,
+            json!([{"factor": "recovery_codes", "generation": 1}, password]),
+        ),
+        (without, json!([password])),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO account_requests (id, user_id, kind, purpose, factors, state,
+                                           ready_at, expires_at)
+             VALUES (gen_random_uuid(), $1, 'self', 'recovery', $2, 'ready',
+                     NOW() - INTERVAL '1 hour', NOW() + INTERVAL '1 hour')
+             RETURNING id",
+        )
+        .bind(u)
+        .bind(factors)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        requests.push(id);
+    }
+    apply_from(&pool, KEYED_CODES).await;
+
+    let app = TestApp::with_pool(pool.clone()).await;
+    let ctx = vc_server::auth::ctx::AuthCtx::from(&app.state);
+    let codes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM recovery_codes")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(codes, 0);
+    // Somebody could still cancel them, so only the generations decide.
+    let (admin, _) = super::account_requests::admin_with_device(&app).await;
+    sqlx::query("UPDATE account_requests SET cancellers = $1")
+        .bind(json!([{"route": "admin", "id": admin}]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut states = Vec::new();
+    for id in requests {
+        let mut tx = pool.begin().await.unwrap();
+        let row = core::get(&mut tx, id).await.unwrap().unwrap();
+        core::complete_locked_tx(&mut tx, &ctx, &row).await.unwrap();
+        states.push(core::get(&mut tx, id).await.unwrap().unwrap().state);
+        tx.commit().await.unwrap();
+    }
+    assert_eq!(states, ["void", "completed"]);
+
+    // A new set works as usual.
+    let mut tx = pool.begin().await.unwrap();
+    vc_server::auth::recovery_codes::replace_tx(&mut tx, &ctx, with_code)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        vc_server::auth::recovery_codes::left(&pool, with_code)
+            .await
+            .unwrap(),
+        10
+    );
+}
