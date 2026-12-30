@@ -1,14 +1,18 @@
 //! Password hashing and checking (Argon2id): the only place that runs it.
 //!
 //! Every hash works in a block of memory (19 MiB with the default
-//! parameters). [`hash`] and [`verify`] therefore go through one process-wide
-//! [`Gate`]:
+//! parameters). All of it therefore goes through one process-wide gate:
 //!
 //! - at most `AUTH_KDF_CONCURRENCY` jobs run at a time (default [`DEFAULT_CONCURRENCY`]), each in
 //!   one of as many reusable buffers, so the memory for password work is fixed;
 //! - work of [`Lane::RequestStart`] takes at most half of the places, so sign-in keeps the rest;
 //! - when every place is taken, a few callers wait for up to [`MAX_WAIT`]; any other gets
 //!   [`KdfError::Busy`] (503 `SERVICE_UNAVAILABLE` with `Retry-After`, the same for every account).
+//!
+//! [`hash`], [`verify`] and [`verify_account`] take a place and run the job. A
+//! caller that counts tries per account takes the place first ([`admit`]),
+//! then counts the try and runs the job in its [`Place`]: a busy answer has
+//! then counted nothing.
 //!
 //! The jobs run on the blocking thread pool, never on an async worker.
 //! [`hash_password`] and [`verify_password`] skip the gate and block the
@@ -136,10 +140,68 @@ struct Gate {
     stats: Mutex<Stats>,
 }
 
-/// The place (and, for [`Lane::RequestStart`], the share) a job holds.
-struct Place {
+/// A free place, held for one job.
+///
+/// Dropped unused, it is free again at once. Once the job runs, the place
+/// belongs to the job and stays taken until the job is done, even when the
+/// caller goes away.
+#[must_use]
+pub struct Place {
+    gate: Arc<Gate>,
+    lane: Lane,
+    /// The part of the places [`Lane::RequestStart`] may hold.
     _share: Option<OwnedSemaphorePermit>,
     _slot: OwnedSemaphorePermit,
+}
+
+impl Place {
+    /// [`hash`] in this place.
+    pub async fn hash(self, secret: &str) -> Result<String, KdfError> {
+        let secret = secret.to_owned();
+        Ok(self.run(move |buffer| hash_in(buffer, &secret)).await??)
+    }
+
+    /// [`verify`] in this place.
+    pub async fn verify(self, secret: &str, stored: &str) -> Result<bool, KdfError> {
+        let (secret, stored) = (secret.to_owned(), stored.to_owned());
+        Ok(self
+            .run(move |buffer| verify_in(buffer, &secret, &stored))
+            .await??)
+    }
+
+    /// [`verify_account`] in this place.
+    pub async fn verify_account(
+        self,
+        password: &str,
+        stored: Option<&str>,
+    ) -> Result<bool, KdfError> {
+        let password = password.to_owned();
+        let stored = stored.map(str::to_owned);
+        self.run(move |buffer| {
+            let hash = stored.as_deref().unwrap_or(&DUMMY_PASSWORD_HASH);
+            let ok = verify_in(buffer, &password, hash).unwrap_or(false);
+            stored.is_some() && ok
+        })
+        .await
+    }
+
+    /// Run `job` on the blocking pool; the place goes with it.
+    async fn run<T, F>(self, job: F) -> Result<T, KdfError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Buffer) -> T + Send + 'static,
+    {
+        Ok(tokio::task::spawn_blocking(move || {
+            // Dropped in reverse order: the place is given back last.
+            let place = self;
+            let _running = place.gate.start(place.lane);
+            let mut buffer = lock(&place.gate.buffers).pop().unwrap_or_default();
+            let out = job(&mut buffer);
+            lock(&place.gate.buffers).push(buffer);
+            out
+        })
+        .await?)
+    }
 }
 
 /// One waiting caller; leaves the queue on drop.
@@ -193,30 +255,8 @@ impl Gate {
         }
     }
 
-    /// Run `job` in a free place on the blocking pool. The place belongs to
-    /// the job, so it stays taken until the job is done even when the caller
-    /// goes away.
-    async fn run<T, F>(self: &Arc<Self>, lane: Lane, job: F) -> Result<T, KdfError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&mut Buffer) -> T + Send + 'static,
-    {
-        let place = self.admit(lane).await?;
-        let gate = Arc::clone(self);
-        Ok(tokio::task::spawn_blocking(move || {
-            // Dropped in reverse order: the place is given back last.
-            let _place = place;
-            let _running = gate.start(lane);
-            let mut buffer = lock(&gate.buffers).pop().unwrap_or_default();
-            let out = job(&mut buffer);
-            lock(&gate.buffers).push(buffer);
-            out
-        })
-        .await?)
-    }
-
     /// A free place at once, else a bounded wait for one.
-    async fn admit(&self, lane: Lane) -> Result<Place, KdfError> {
+    async fn admit(self: &Arc<Self>, lane: Lane) -> Result<Place, KdfError> {
         if let Some(place) = self.try_admit(lane) {
             return Ok(place);
         }
@@ -233,6 +273,8 @@ impl Gate {
         };
         match tokio::time::timeout(self.max_wait, place).await {
             Ok((share, Ok(slot))) => Ok(Place {
+                gate: Arc::clone(self),
+                lane,
                 _share: share.transpose().map_err(|_| KdfError::Busy)?,
                 _slot: slot,
             }),
@@ -241,7 +283,7 @@ impl Gate {
         }
     }
 
-    fn try_admit(&self, lane: Lane) -> Option<Place> {
+    fn try_admit(self: &Arc<Self>, lane: Lane) -> Option<Place> {
         let share = match lane {
             Lane::Interactive => None,
             Lane::RequestStart => Some(
@@ -252,6 +294,8 @@ impl Gate {
         };
         let slot = Arc::clone(&self.slots).try_acquire_owned().ok()?;
         Some(Place {
+            gate: Arc::clone(self),
+            lane,
             _share: share,
             _slot: slot,
         })
@@ -313,6 +357,12 @@ pub fn configure(concurrency: usize) {
 pub mod test_hooks {
     use super::{gate, lock, Arc, OwnedSemaphorePermit, Stats};
 
+    /// Callers waiting for a place now.
+    #[must_use]
+    pub fn waiting() -> usize {
+        lock(&gate().waiting).total
+    }
+
     /// The job counters of this process.
     #[must_use]
     pub fn stats() -> Stats {
@@ -331,43 +381,34 @@ pub mod test_hooks {
     }
 }
 
+/// Take a place for one job: at once when one is free, else after a bounded
+/// wait, else [`KdfError::Busy`].
+pub async fn admit(lane: Lane) -> Result<Place, KdfError> {
+    gate().admit(lane).await
+}
+
 /// Hash `secret` with a fresh salt; the PHC string to store.
 pub async fn hash(lane: Lane, secret: &str) -> Result<String, KdfError> {
-    let secret = secret.to_owned();
-    Ok(gate()
-        .run(lane, move |buffer| hash_in(buffer, &secret))
-        .await??)
+    admit(lane).await?.hash(secret).await
 }
 
 /// Whether `secret` matches the stored PHC string. [`KdfError::Hash`] when
 /// that is not a PHC string at all.
 pub async fn verify(lane: Lane, secret: &str, stored: &str) -> Result<bool, KdfError> {
-    let (secret, stored) = (secret.to_owned(), stored.to_owned());
-    Ok(gate()
-        .run(lane, move |buffer| verify_in(buffer, &secret, &stored))
-        .await??)
+    admit(lane).await?.verify(secret, stored).await
 }
 
 /// Whether `password` is the account's.
 ///
-/// Without a stored hash (an unknown
-/// user, no local password) the same work runs against the dummy hash and
-/// the answer is `false`; its plaintext is public, so a match with it never
-/// counts.
+/// Without a stored hash (an unknown user, no local password) the same work
+/// runs against the dummy hash and the answer is `false`; its plaintext is
+/// public, so a match with it never counts.
 pub async fn verify_account(
     lane: Lane,
     password: &str,
     stored: Option<&str>,
 ) -> Result<bool, KdfError> {
-    let password = password.to_owned();
-    let stored = stored.map(str::to_owned);
-    gate()
-        .run(lane, move |buffer| {
-            let hash = stored.as_deref().unwrap_or(&DUMMY_PASSWORD_HASH);
-            let ok = verify_in(buffer, &password, hash).unwrap_or(false);
-            stored.is_some() && ok
-        })
-        .await
+    admit(lane).await?.verify_account(password, stored).await
 }
 
 /// Hash a password on this thread, outside the gate. Only for the host CLI,
@@ -460,6 +501,17 @@ mod tests {
     use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 
     use super::*;
+
+    impl Gate {
+        /// Take a place and run `job` in it.
+        async fn run<T, F>(self: &Arc<Self>, lane: Lane, job: F) -> Result<T, KdfError>
+        where
+            T: Send + 'static,
+            F: FnOnce(&mut Buffer) -> T + Send + 'static,
+        {
+            self.admit(lane).await?.run(job).await
+        }
+    }
 
     fn gate_of(places: usize, max_wait: Duration) -> Arc<Gate> {
         Arc::new(Gate::new(places, max_wait))
@@ -709,6 +761,55 @@ mod tests {
         })
         .await
         .expect("the place is free again");
+    }
+
+    #[tokio::test]
+    async fn an_unused_place_is_free_again() {
+        let gate = gate_of(4, Duration::from_millis(20));
+        let free = |gate: &Gate| {
+            (
+                gate.slots.available_permits(),
+                gate.request_start_share.available_permits(),
+            )
+        };
+        let place = gate.admit(Lane::RequestStart).await.unwrap();
+        assert_eq!(free(&gate), (3, 1));
+        drop(place);
+        assert_eq!(free(&gate), (4, 2));
+
+        // A caller that goes away between taking the place and the job.
+        for lane in [Lane::RequestStart, Lane::Interactive] {
+            let (admitted, on_admit) = tokio::sync::oneshot::channel();
+            let caller = tokio::spawn({
+                let gate = Arc::clone(&gate);
+                async move {
+                    let place = gate.admit(lane).await;
+                    let _ = admitted.send(());
+                    std::future::pending::<()>().await;
+                    drop(place);
+                }
+            });
+            on_admit.await.unwrap();
+            assert_eq!(gate.slots.available_permits(), 3);
+            caller.abort();
+            assert!(caller.await.unwrap_err().is_cancelled());
+            assert_eq!(free(&gate), (4, 2));
+        }
+
+        // A caller that goes away while it waits.
+        let held = gate_of(1, Duration::from_secs(30));
+        let place = held.admit(Lane::Interactive).await.unwrap();
+        let caller = tokio::spawn({
+            let gate = Arc::clone(&held);
+            async move { gate.admit(Lane::RequestStart).await.map(drop) }
+        });
+        queued(&held, 1).await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert_eq!(lock(&held.waiting).total, 0);
+        drop(place);
+        assert_eq!(free(&held), (1, 1));
+        assert_eq!(lock(&gate.stats).started, 0);
     }
 
     #[tokio::test]

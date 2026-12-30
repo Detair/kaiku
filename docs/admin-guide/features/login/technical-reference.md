@@ -93,7 +93,9 @@ name; input that cannot be a code by its form is refused without it.
 **Password checks at a time.** All password and bot-token hashing runs in a fixed number of places
 (`AUTH_KDF_CONCURRENCY`, default 4, 19 MiB each); starting an account request uses at most half of
 them. When all are taken, up to four callers per place wait at most 2 s; any other gets 503
-`SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name, and no try is counted.
+`SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name. A route
+that counts tries takes the place before it counts, so a busy answer changes no counter; a recovery with
+a password takes it before it looks at the name or the code.
 
 **Credential states and generations.** A password and a TOTP secret are `active`, `throttled` or
 `compromised` (the entry and exit table is in the

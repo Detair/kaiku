@@ -57,7 +57,8 @@ Argon2::default()  // Argon2id with the crate's default parameters (19 MiB, t=2,
 ```
 
 - **Requests** use `kdf::hash`, `kdf::verify` or `kdf::verify_account` (dummy hash when the account has none) with a `Lane`: `Interactive` may use every place (`AUTH_KDF_CONCURRENCY`, default 4), `RequestStart` (starting an account request) at most half. The job runs on the blocking pool in one of as many reused buffers as there are places.
-- **Busy:** at most 4 callers per place wait (request starts fill at most half of that queue), each at most 2 s; beyond that `KdfError::Busy` → `AuthError::Busy`, 503 `SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name. A try reserved before it (`AccountLimiter`) is given back, and nothing counts as a failed sign-in.
+- **Busy:** at most 4 callers per place wait (request starts fill at most half of that queue), each at most 2 s; beyond that `KdfError::Busy` → `AuthError::Busy`, 503 `SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name; nothing counts as a failed sign-in.
+- **Place before count:** a route with a per-account counter goes delay check + place (`login::admit_password`) → reserve → check in that `Place`, so a busy answer or a caller that leaves while waiting never touches the counter. `start_recovery` with a password takes the place before the user lookup and the account locks, so busy says nothing about the name or the code. `give_back` is only for a store, database or task error after the reserve.
 - **Blocking variants** `hash_password` / `verify_password` skip the gate: only for the host CLI, the dummy hash and tests. `scripts/check_ci_guardrails.py` refuses them and `Argon2` in any other file under `server/src`.
 
 **Timing Attacks**: compare only through `kdf`; never implement custom comparison. Logins for unknown names verify against `DUMMY_PASSWORD_HASH`.

@@ -6,7 +6,9 @@
 //! nothing per account) → the valid code is consumed and the start counted →
 //! the second factor (password `active`, TOTP in any state, or a fresh OIDC
 //! sign-in); a failed second factor → 401 `REQUEST_FACTOR_INVALID
-//! {recovery_codes_left}`.
+//! {recovery_codes_left}`. A start with a password takes a place for its
+//! check (`auth::kdf`) before all of this, so a busy answer depends on neither
+//! the name nor the code, and nothing is consumed or counted.
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -47,6 +49,23 @@ pub async fn start_recovery(
                 "lost: none or all_key_devices".into(),
             ))
         }
+    };
+    // What cannot be a code by its form needs neither a place nor a lookup.
+    if !crate::auth::recovery_codes::is_well_formed(code) {
+        return Err(neutral());
+    }
+    // The place for a password check before any lookup and before the account
+    // locks below; held until the check (dropped on every earlier answer).
+    let place = match &body.second {
+        Some(StartFactor::Password { .. }) => Some(
+            crate::auth::login::admit_password(
+                ctx.redis,
+                &crate::ratelimit::account::CounterKey::password(&body.username),
+                kdf::Lane::RequestStart,
+            )
+            .await?,
+        ),
+        _ => None,
     };
     let user = crate::db::find_user_by_username(&state.db, &body.username)
         .await?
@@ -108,18 +127,16 @@ pub async fn start_recovery(
         generation: st.recovery_codes_generation,
     }];
     let mut oidc = false;
-    let ok = match &body.second {
-        Some(StartFactor::Password { password }) => {
+    let ok = match (&body.second, place) {
+        (Some(StartFactor::Password { password }), Some(place)) => {
             let key = crate::ratelimit::account::CounterKey::password(&user.username);
             let reserved = crate::auth::login::reserve_password(ctx.redis, &key).await?;
             let hash = st.has_password.then(|| hash_now.clone()).flatten();
-            let checked =
-                kdf::verify_account(kdf::Lane::RequestStart, password, hash.as_deref()).await;
-            let valid = match checked {
+            let valid = match place.verify_account(password, hash.as_deref()).await {
                 Ok(valid) => valid,
                 Err(e) => {
-                    // Nothing was checked: the try goes back, and the
-                    // rollback keeps the code unused and the start uncounted.
+                    // The check failed on the server: the try goes back, and
+                    // the rollback keeps the code unused and the start uncounted.
                     let _ = crate::ratelimit::account::AccountLimiter::new(ctx.redis)
                         .give_back(&key, &reserved)
                         .await;
@@ -148,7 +165,7 @@ pub async fn start_recovery(
             });
             valid && st.password.state == FactorState::Active
         }
-        Some(StartFactor::Totp { code }) => match &secret_now {
+        (Some(StartFactor::Totp { code }), _) => match &secret_now {
             // Any state (B.1: a throttled or compromised TOTP still proves
             // possession for a delayed request); the replay store applies.
             Some(secret) => {
@@ -181,10 +198,13 @@ pub async fn start_recovery(
             }
             None => false,
         },
-        Some(StartFactor::Oidc {
-            oidc_code,
-            verifier,
-        }) => {
+        (
+            Some(StartFactor::Oidc {
+                oidc_code,
+                verifier,
+            }),
+            _,
+        ) => {
             oidc = true;
             // A store error answers 503; the transaction is not committed,
             // so the recovery code stays unused and no start is counted.
@@ -193,7 +213,7 @@ pub async fn start_recovery(
                 f => f.is_ok_and(|f| f.user_id == user.id),
             }
         }
-        None => false,
+        _ => false,
     };
     if !ok {
         let left = crate::auth::recovery_codes::left_conn(&mut tx, user.id).await?;

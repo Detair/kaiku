@@ -135,13 +135,14 @@ async fn events(pool: &PgPool, user: Uuid, t: &str) -> i64 {
 }
 
 /// `(checked, refused)`: answers with `checked_code`, and 429
-/// `TOO_MANY_ATTEMPTS` with `Retry-After`; panics on anything else.
+/// `TOO_MANY_ATTEMPTS` or the busy 503 (no place for a password check, so
+/// nothing was counted), both with `Retry-After`; panics on anything else.
 fn tally(answers: &[Answer], checked_status: u16, checked_code: &str) -> (usize, usize) {
     let (mut checked, mut refused) = (0, 0);
     for (s, b, retry) in answers {
         match (*s, b["error"].as_str()) {
             (s, Some(c)) if s == checked_status && c == checked_code => checked += 1,
-            (429, Some("TOO_MANY_ATTEMPTS")) => {
+            (429, Some("TOO_MANY_ATTEMPTS")) | (503, Some("SERVICE_UNAVAILABLE")) => {
                 let secs: u64 = retry.as_deref().expect("Retry-After").parse().unwrap();
                 assert!(secs >= 1, "{secs}");
                 refused += 1;
@@ -386,11 +387,14 @@ async fn bootstrap_totp_burst(_: PgPoolOptions, db: PgConnectOptions) {
     for t in tries {
         let (s, b, _) = t.await.unwrap();
         // The code's refusals are the neutral answer; parallel password
-        // tries are reserved too, so beyond five in flight they wait.
+        // tries are reserved too, so beyond five in flight they wait, and
+        // beyond the places for a password check the server is busy.
         assert!(
             matches!(
                 (s, b["error"].as_str()),
-                (401, Some("INVALID_CREDENTIALS")) | (429, Some("TOO_MANY_ATTEMPTS"))
+                (401, Some("INVALID_CREDENTIALS"))
+                    | (429, Some("TOO_MANY_ATTEMPTS"))
+                    | (503, Some("SERVICE_UNAVAILABLE"))
             ),
             "{s}: {b}"
         );
@@ -976,6 +980,7 @@ async fn recovery_password_burst(_: PgPoolOptions, db: PgConnectOptions) {
                 (s, b["error"].as_str()),
                 (401, Some("REQUEST_FACTOR_INVALID" | "INVALID_CREDENTIALS"))
                     | (429, Some("TOO_MANY_ATTEMPTS"))
+                    | (503, Some("SERVICE_UNAVAILABLE"))
             ),
             "{s}: {b}"
         );

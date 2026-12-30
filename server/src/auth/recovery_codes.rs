@@ -65,6 +65,13 @@ fn canonical(code: &str) -> Option<String> {
     (raw.len() == CODE_CHARS && raw.bytes().all(|b| ALPHABET.contains(&b))).then_some(raw)
 }
 
+/// Whether `code` can be a code by its form (it says nothing about any
+/// account).
+#[must_use]
+pub fn is_well_formed(code: &str) -> bool {
+    canonical(code).is_some()
+}
+
 /// Generate a set for `user_id`: the display forms and their stored hashes.
 #[must_use]
 pub fn generate(key: &[u8; 32], user_id: Uuid) -> (Vec<String>, Vec<[u8; 32]>) {

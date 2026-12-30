@@ -166,6 +166,17 @@ async fn start_bootstrap(
     use crate::ratelimit::account::{AccountLimiter, CounterKey};
     let neutral = || AuthError::InvalidCredentials;
     let password_key = CounterKey::password(&body.username);
+    // A place for the password check first, before anything is counted or
+    // looked up, so a busy answer is the same for every name. A start without
+    // a first factor spends the same work; a fresh OIDC sign-in needs none.
+    let place = match body.first {
+        Some(StartFactor::Password { .. }) => Some(
+            crate::auth::login::admit_password(ctx.redis, &password_key, kdf::Lane::RequestStart)
+                .await?,
+        ),
+        Some(StartFactor::Oidc { .. }) => None,
+        _ => Some(kdf::admit(kdf::Lane::RequestStart).await?),
+    };
     // B.5: a password try is reserved before it is checked.
     let reserved = match body.first {
         Some(StartFactor::Password { .. }) => {
@@ -205,15 +216,15 @@ async fn start_bootstrap(
     // Codex r3: an OIDC factor keeps its sign-in time, re-checked after the
     // account-lock wait.
     let mut oidc_time: Option<chrono::DateTime<chrono::Utc>> = None;
-    let (first_ok, oidc) = match &body.first {
-        Some(StartFactor::Password { password }) => {
-            let checked =
-                kdf::verify_account(kdf::Lane::RequestStart, password, verified_hash.as_deref())
-                    .await;
-            let ok = match checked {
+    let (first_ok, oidc) = match (&body.first, place) {
+        (Some(StartFactor::Password { password }), Some(place)) => {
+            let ok = match place
+                .verify_account(password, verified_hash.as_deref())
+                .await
+            {
                 Ok(ok) => ok,
                 Err(e) => {
-                    // Nothing was checked: the try goes back, for every name.
+                    // The check failed on the server: the try goes back.
                     if let Some(r) = &reserved {
                         let _ = AccountLimiter::new(ctx.redis)
                             .give_back(&password_key, r)
@@ -256,10 +267,13 @@ async fn start_bootstrap(
             }
             (ok, false)
         }
-        Some(StartFactor::Oidc {
-            oidc_code,
-            verifier,
-        }) => {
+        (
+            Some(StartFactor::Oidc {
+                oidc_code,
+                verifier,
+            }),
+            _,
+        ) => {
             let f = super::recovery::redeem_oidc_code(ctx, oidc_code, verifier.as_deref()).await;
             // A store error is not a wrong sign-in: 503 for every name.
             if matches!(f, Err(AuthError::ServiceUnavailable)) {
@@ -273,8 +287,10 @@ async fn start_bootstrap(
                 true,
             )
         }
-        _ => {
-            kdf::verify_account(kdf::Lane::RequestStart, "", None).await?;
+        (_, place) => {
+            if let Some(place) = place {
+                place.verify_account("", None).await?;
+            }
             (false, false)
         }
     };

@@ -98,9 +98,11 @@ pub async fn login(
         super::login_attempts::handlers::binding(&headers, body.client_challenge.as_deref())?;
 
     // B.5: the per-account counter (unknown usernames count alike, DC15)
-    // reserves this try before the password is checked.
+    // reserves this try before the password is checked, and only once a
+    // place for the check is free: a busy answer has counted nothing.
     let counter = crate::ratelimit::account::CounterKey::password(&body.username);
     let limiter = crate::ratelimit::account::AccountLimiter::new(&state.redis);
+    let place = admit_password(&state.redis, &counter, kdf::Lane::Interactive).await?;
     let reserved = reserve_password(&state.redis, &counter).await?;
 
     // Always one password check (a dummy hash for unknown users, the system
@@ -115,15 +117,14 @@ pub async fn login(
         }
     };
     let stored_hash = user_opt.as_ref().and_then(|u| u.password_hash.as_deref());
-    let password_valid =
-        match kdf::verify_account(kdf::Lane::Interactive, &body.password, stored_hash).await {
-            Ok(valid) => valid,
-            Err(e) => {
-                // Nothing was checked: the try goes back, for every name.
-                let _ = limiter.give_back(&counter, &reserved).await;
-                return Err(e.into());
-            }
-        };
+    let password_valid = match place.verify_account(&body.password, stored_hash).await {
+        Ok(valid) => valid,
+        Err(e) => {
+            // The check failed on the server: the try goes back.
+            let _ = limiter.give_back(&counter, &reserved).await;
+            return Err(e.into());
+        }
+    };
 
     let typed_account = user_opt.as_ref().filter(|u| !u.is_system).map(|u| u.id);
     let user = match user_opt {
@@ -222,6 +223,32 @@ pub async fn password_next_step(
     .await?
     .unwrap_or(false);
     Ok(same.then_some((step, generation)))
+}
+
+/// Take a place for one password check of the name behind `counter`, before
+/// its try is reserved ([`reserve_password`]).
+///
+/// 429 `TOO_MANY_ATTEMPTS` while the name's delay runs (so it does not wait
+/// for a place), 503 when Valkey fails or every place stays taken. Nothing is
+/// counted here, so none of these answers changes the counter.
+pub async fn admit_password(
+    redis: &fred::clients::Client,
+    counter: &crate::ratelimit::account::CounterKey,
+    lane: kdf::Lane,
+) -> AuthResult<kdf::Place> {
+    match crate::ratelimit::account::AccountLimiter::new(redis)
+        .check(counter)
+        .await
+    {
+        Ok(Ok(())) => Ok(kdf::admit(lane).await?),
+        Ok(Err(d)) => {
+            tracing::warn!(retry_after = d.retry_after, "password check delayed (B.5)");
+            Err(AuthError::TooManyAttempts {
+                retry_after: d.retry_after,
+            })
+        }
+        Err(_) => Err(AuthError::ServiceUnavailable),
+    }
 }
 
 /// B.5: reserve one password try on `counter` before the password is

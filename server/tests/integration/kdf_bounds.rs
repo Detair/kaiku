@@ -9,7 +9,7 @@ use axum::http::Method;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
-use vc_server::auth::kdf::{self, test_hooks};
+use vc_server::auth::kdf::{self, test_hooks, Lane};
 use vc_server::ratelimit::account::{AccountLimiter, CounterKey};
 use vc_server::ratelimit::{RateLimitConfig, RateLimiter};
 
@@ -191,7 +191,7 @@ async fn a_busy_server_answers_every_name_alike_and_counts_no_try(pool: PgPool) 
     assert_eq!(
         (counted(&app, &known).await, counted(&app, &unknown).await),
         (0, 0),
-        "a try that was not checked goes back"
+        "a try that was not checked is not counted"
     );
     drop(all);
     for name in [&known, &unknown] {
@@ -211,13 +211,7 @@ async fn a_busy_server_leaves_the_recovery_code_unused(pool: PgPool) {
     let left = || vc_server::auth::recovery_codes::left(&pool, user);
     assert_eq!(left().await.unwrap(), 10);
     assert_eq!(counted(&app, &name).await, 0);
-    let starts: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM account_request_starts WHERE user_id = $1")
-            .bind(user)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(starts, 0);
+    assert_eq!(starts_counted(&pool, user).await, 0);
     drop(all);
     // The same code still starts a request.
     let typed = codes[0].to_lowercase();
@@ -261,6 +255,189 @@ async fn a_code_of_another_account_or_key_is_unknown(pool: PgPool) {
     assert!(find(&pool, key, user, &codes[0]).await.unwrap().is_some());
     assert_eq!(find(&pool, key, other, &codes[0]).await.unwrap(), None);
     assert_eq!(find(&pool, &[1; 32], user, &codes[0]).await.unwrap(), None);
+}
+
+async fn wait_for_waiting(n: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while test_hooks::waiting() != n {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the callers wait");
+}
+
+/// Every field of a name's password counter.
+async fn counter_fields(app: &TestApp, name: &str) -> std::collections::BTreeMap<String, String> {
+    use fred::interfaces::HashesInterface;
+    app.state
+        .redis
+        .hgetall(CounterKey::password(name).redis_key())
+        .await
+        .unwrap()
+}
+
+async fn starts_counted(pool: &PgPool, user: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM account_request_starts WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Five wrong passwords, the delay over: a busy answer starts no new delay,
+/// so the next real try is checked.
+#[sqlx::test]
+async fn a_busy_answer_leaves_count_and_delay_as_they_were(pool: PgPool) {
+    use fred::interfaces::HashesInterface;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let past = (chrono::Utc::now().timestamp() - 5).to_string();
+    for (uri, body) in [
+        ("/auth/login", login as fn(&str) -> Value),
+        (START, bootstrap),
+        (START, |name| recovery(name, "AAAAA-AAAAA-AAA")),
+    ] {
+        let name = unknown_name();
+        let _: i64 = app
+            .state
+            .redis
+            .hset(
+                CounterKey::password(&name).redis_key(),
+                vec![("count", "5"), ("next", past.as_str())],
+            )
+            .await
+            .unwrap();
+        let before = counter_fields(&app, &name).await;
+        let all = test_hooks::occupy_all().await;
+        post(&app.router, uri, &body(&name)).await.assert_busy();
+        assert_eq!(counter_fields(&app, &name).await, before, "{uri}");
+        drop(all);
+        let a = post(&app.router, uri, &body(&name)).await;
+        assert_eq!((a.status, a.error()), (401, Some("INVALID_CREDENTIALS")));
+    }
+}
+
+#[sqlx::test]
+async fn parallel_busy_tries_of_one_name_count_nothing(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    for (uri, body) in [
+        ("/auth/login", login as fn(&str) -> Value),
+        (START, bootstrap),
+    ] {
+        let name = unknown_name();
+        let body = body(&name);
+        let all = test_hooks::occupy_all().await;
+        let (a, b) = tokio::join!(post(&app.router, uri, &body), post(&app.router, uri, &body));
+        a.assert_busy();
+        b.assert_busy();
+        assert!(counter_fields(&app, &name).await.is_empty(), "{uri}");
+        drop(all);
+    }
+}
+
+#[sqlx::test]
+async fn a_caller_that_leaves_while_waiting_counts_nothing(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let started = test_hooks::stats().started;
+    for (uri, body) in [
+        ("/auth/login", login as fn(&str) -> Value),
+        (START, bootstrap),
+    ] {
+        let name = unknown_name();
+        let all = test_hooks::occupy_all().await;
+        let caller = tokio::spawn({
+            let (router, body) = (app.router.clone(), body(&name));
+            async move { post(&router, uri, &body).await }
+        });
+        wait_for_waiting(1).await;
+        caller.abort();
+        assert!(caller.await.is_err_and(|e| e.is_cancelled()));
+        assert_eq!(test_hooks::waiting(), 0);
+        assert!(counter_fields(&app, &name).await.is_empty(), "{uri}");
+        drop(all);
+        // Every place is free again.
+        drop(test_hooks::occupy_all().await);
+    }
+    assert_eq!(test_hooks::stats().started, started);
+}
+
+/// A name whose delay runs is told so at once and does not wait for a place.
+#[sqlx::test]
+async fn a_delayed_name_does_not_wait_for_a_place(pool: PgPool) {
+    use fred::interfaces::HashesInterface;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let name = unknown_name();
+    let next = (chrono::Utc::now().timestamp() + 60).to_string();
+    let _: i64 = app
+        .state
+        .redis
+        .hset(
+            CounterKey::password(&name).redis_key(),
+            vec![("count", "5"), ("next", next.as_str())],
+        )
+        .await
+        .unwrap();
+    let before = counter_fields(&app, &name).await;
+    let _all = test_hooks::occupy_all().await;
+    for (uri, body) in [
+        ("/auth/login", login(&name)),
+        (START, bootstrap(&name)),
+        (START, recovery(&name, "AAAAA-AAAAA-AAA")),
+    ] {
+        let a = post(&app.router, uri, &body).await;
+        assert_eq!((a.status, a.error()), (429, Some("TOO_MANY_ATTEMPTS")));
+        assert!(a.retry_after.is_some());
+    }
+    assert_eq!(counter_fields(&app, &name).await, before);
+}
+
+/// While the places for request starts are taken, a recovery with a password
+/// is busy for a right and a wrong code and for every name alike; other
+/// second factors need no place, and sign-in goes on.
+#[sqlx::test]
+async fn a_busy_recovery_says_nothing_about_the_code(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name, codes) = account_with_codes(&app).await;
+    let mut share = Vec::new();
+    for _ in 0..SHARE {
+        share.push(kdf::admit(Lane::RequestStart).await.unwrap());
+    }
+    let (right, wrong, unknown) = (
+        recovery(&name, &codes[0]),
+        recovery(&name, "AAAAA-AAAAA-AAA"),
+        recovery(&unknown_name(), "AAAAA-AAAAA-AAA"),
+    );
+    let (a, b, c) = tokio::join!(
+        post(&app.router, START, &right),
+        post(&app.router, START, &wrong),
+        post(&app.router, START, &unknown)
+    );
+    for answer in [&a, &b, &c] {
+        answer.assert_busy();
+        assert_eq!(answer.body, a.body);
+    }
+    let left = || vc_server::auth::recovery_codes::left(&pool, user);
+    assert_eq!(left().await.unwrap(), 10);
+    assert_eq!(starts_counted(&pool, user).await, 0);
+    assert_eq!(counted(&app, &name).await, 0);
+
+    let mut totp = wrong.clone();
+    totp["second"] = json!({"type": "totp", "code": "000000"});
+    assert_eq!(post(&app.router, START, &totp).await.status, 401);
+    assert_eq!(
+        post(&app.router, "/auth/login", &login(&name)).await.status,
+        401
+    );
+
+    drop(share);
+    // A wrong code gives its place back without a check.
+    let started = test_hooks::stats().started;
+    for _ in 0..=SHARE {
+        assert_eq!(post(&app.router, START, &wrong).await.status, 401);
+    }
+    assert_eq!(test_hooks::stats().started, started);
+    let a = post(&app.router, START, &right).await;
+    assert_eq!(a.status, 201, "{}", a.body);
 }
 
 /// The app's router with the default limits per address.
