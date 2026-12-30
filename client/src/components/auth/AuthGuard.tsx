@@ -7,6 +7,7 @@ import {
   isAuthenticated,
   retryRestoreNow,
 } from "@/stores/auth";
+import { initSoundService } from "@/lib/sound";
 import { t } from "@/i18n";
 import ForcedPasswordChange from "@/views/ForcedPasswordChange";
 
@@ -27,6 +28,11 @@ const AuthGuard: Component<AuthGuardProps> = (props) => {
   // Initialize auth on mount
   onMount(() => {
     initAuth();
+  });
+
+  // Sounds and system notifications need this once; later calls do nothing.
+  createEffect(() => {
+    if (isAuthenticated()) void initSoundService();
   });
 
   // Redirect to login if not authenticated

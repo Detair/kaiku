@@ -25,4 +25,17 @@ describe("passkeySignIn (desktop)", () => {
     });
     expect(getServerUrl()).toBe("https://chat.example.com");
   });
+
+  it("ends the session when the attempt was given up while it finished", async () => {
+    const ctl = new AbortController();
+    core.invoke.mockImplementation(async (command: string) => {
+      if (command === "passkey_sign_in") return { user: { id: "u" }, session_generation: 7 };
+      if (command === "get_auth_info") ctl.abort();
+      return null;
+    });
+    await expect(
+      passkeySignIn("https://chat.example.com", { mediation: "optional", signal: ctl.signal }),
+    ).rejects.toMatchObject({ code: "ABORTED" });
+    expect(core.invoke).toHaveBeenCalledWith("login_attempt_discard_session", { generation: 7 });
+  });
 });

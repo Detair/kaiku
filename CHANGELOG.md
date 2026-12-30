@@ -330,7 +330,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Linux AppImage: microphone and speaker work on newer distributions such as Arch, where both stopped as soon as you joined a voice channel. The app now uses the system's PipeWire library when it is new enough.
 - An incoming direct call shows wherever you are in the app, with Accept and Decline, and as a system notification while Kaiku is in the background. Before, only the ring told you unless its conversation was open. A running call stays in view the same way.
-- Direct calls: mute and deafen in the call.
+- System notifications for messages and calls show again in the desktop app, and the browser plays its message sound. Neither had been switched on at start.
+- Direct calls: mute and deafen in the call. Unmuting also undeafens, so nobody is heard who still looks deafened.
 - Icons for calls, mute, deafen and friend requests no longer show a checkerboard behind them.
 - Desktop app: the first-run setup and the server's features load right after signing in with a passkey, not only after a restart.
 - First account: the app says why an authenticator app is not enough and how to set up a passkey without a phone. An old error message no longer stays next to a finished step.

@@ -176,6 +176,17 @@ describe("voice store", () => {
     expect(voiceState.muted).toBe(false);
   });
 
+  it("unmuting while deafened also undeafens", async () => {
+    setVoiceState({ state: "disconnected", muted: true, deafened: true });
+    mockAdapter.setMute.mockResolvedValue({ ok: true });
+    mockAdapter.setDeafen.mockResolvedValue({ ok: true });
+    await toggleMute();
+    expect(mockAdapter.setDeafen).toHaveBeenLastCalledWith(false);
+    expect(mockAdapter.setMute).toHaveBeenLastCalledWith(false);
+    expect(voiceState.muted).toBe(false);
+    expect(voiceState.deafened).toBe(false);
+  });
+
   describe("isInVoice", () => {
     it("returns true when connected", () => {
       setVoiceState({ state: "connected" });

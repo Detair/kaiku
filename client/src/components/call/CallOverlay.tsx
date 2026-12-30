@@ -8,6 +8,7 @@
 
 import { Component, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import { useLocation, useNavigate } from "@solidjs/router";
 import { MessageSquare } from "lucide-solid";
 import CallBanner from "./CallBanner";
 import { MODAL_LAYER } from "@/lib/a11y/modalLayer";
@@ -17,14 +18,18 @@ import { guildsState, selectHome } from "@/stores/guilds";
 import { t } from "@/i18n";
 
 const CallOverlay: Component = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
   const channelId = () => {
     const call = callState.currentCall;
-    return "channelId" in call ? call.channelId : null;
+    return call.status === "idle" ? null : call.channelId;
   };
 
   const openConversation = (id: string) => {
     if (guildsState.activeGuildId !== null) void selectHome();
     selectDM(id);
+    // Admin and settings pages are routes of their own.
+    if (location.pathname !== "/") navigate("/");
   };
 
   return (
@@ -36,6 +41,7 @@ const CallOverlay: Component = () => {
             style={{ "z-index": MODAL_LAYER.notice }}
             aria-label={t("voice.call.overlay")}
             data-testid="call-overlay"
+            data-beside-dialog
           >
             <CallBanner channelId={id()} />
             <button

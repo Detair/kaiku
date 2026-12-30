@@ -72,13 +72,18 @@ const RegistrationBind: Component = () => {
     return at === null ? null : Math.max(0, Math.ceil((at - now()) / 60_000));
   };
 
-  const run = async (job: () => Promise<void>) => {
+  // Choosing the phone while another choice still loads drops its late result.
+  let choiceMade = 0;
+
+  const run = async (job: (current: () => boolean) => Promise<void>) => {
+    const mine = choiceMade;
+    const current = () => mine === choiceMade;
     setBusy(true);
     setError(null);
     try {
-      await job();
+      await job(current);
     } catch (err) {
-      setError(passkeyFailureText(err, "auth.bind.failed", BIND_ERRORS) || null);
+      if (current()) setError(passkeyFailureText(err, "auth.bind.failed", BIND_ERRORS) || null);
     } finally {
       setBusy(false);
     }
@@ -93,6 +98,7 @@ const RegistrationBind: Component = () => {
     });
 
   const pickPhone = () => {
+    choiceMade++;
     setError(null);
     setPicked("phone");
   };
@@ -100,8 +106,9 @@ const RegistrationBind: Component = () => {
   // The TOTP step opens only once its secret is there: a failed start keeps
   // the choices on screen (Argon review 10 #5).
   const useTotp = () =>
-    run(async () => {
+    run(async (current) => {
       const setup = await startRegistrationTotp();
+      if (!current()) return;
       setTotp(setup);
       setPicked("totp");
     });

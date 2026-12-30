@@ -97,6 +97,19 @@ describe("RegistrationBind review round (Argon review 10 #5)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("a late refusal does not show up beside the phone set-up", async () => {
+    const { HttpError } = await import("@/lib/tauri/common");
+    let refuse: (err: unknown) => void = () => {};
+    api.startRegistrationTotp.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Use an authenticator app" }));
+    fireEvent.click(screen.getByRole("button", { name: "Use the Kaiku app on your phone" }));
+    refuse(new HttpError(403, "x", "TOTP_UNAVAILABLE"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByTestId("issuer-panel")).toBeTruthy();
+  });
+
   it("the desktop app says how to get a passkey without a phone", async () => {
     tauriMode.on = true;
     mount();

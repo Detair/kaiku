@@ -31,7 +31,6 @@ import {
 import { handlePreferencesUpdated } from "../preferences";
 import { notifyIncomingCall } from "@/lib/sound";
 import {
-  callState,
   receiveIncomingCall,
   connectOnFirstJoin,
   callEndedExternally,
@@ -587,17 +586,14 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
         break;
       }
       console.log("[WebSocket] Incoming call from:", event.initiator_name);
-      receiveIncomingCall(
+      const rings = receiveIncomingCall(
         event.channel_id,
         event.initiator,
         event.initiator_name,
         event.call_id,
       );
-      if (
-        callState.currentCall.status === "incoming_ringing" &&
-        callState.currentCall.channelId === event.channel_id
-      ) {
-        void notifyIncomingCall(event.channel_id, event.initiator_name);
+      if (rings) {
+        void notifyIncomingCall(event.channel_id, event.initiator, event.initiator_name);
       }
       break;
     }

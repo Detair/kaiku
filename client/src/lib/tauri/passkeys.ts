@@ -21,6 +21,7 @@ import {
   setSessionRestoreBlocked,
   type AuthResult,
 } from "./common";
+import { discardAdoptedSession } from "./loginAttempts";
 import type { User } from "../types";
 import type { StepUpAction, StepUpGrant } from "../types/login";
 import {
@@ -233,6 +234,7 @@ export async function passkeySignIn(
     const raw = typeof o.username === "function" ? o.username() : o.username;
     return raw?.trim() || null;
   };
+  const live = () => !o.signal.aborted && (o.isCurrent?.() ?? true);
   if (isTauri()) {
     const result = await invokeCancellable(
       (attemptId) =>
@@ -241,10 +243,14 @@ export async function passkeySignIn(
     );
     // The server address of the new session: requests made right after the
     // sign-in (first-run setup, server features) go nowhere without it.
-    await loadNativeAuthInfo();
+    if (live()) await loadNativeAuthInfo();
+    if (!live()) {
+      // Given up meanwhile: Rust already holds the session, so end it.
+      await discardAdoptedSession(result);
+      throw new PasskeyError("ABORTED");
+    }
     return result;
   }
-  const live = () => !o.signal.aborted && (o.isCurrent?.() ?? true);
   const start = await passkeyPost<CeremonyStart>(
     serverUrl,
     "/auth/passkeys/login/start",
