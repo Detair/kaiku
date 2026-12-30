@@ -328,6 +328,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Linux AppImage: microphone and speaker work on newer distributions such as Arch, where both stopped as soon as you joined a voice channel. The app now uses the system's PipeWire library when it is new enough.
+- An incoming direct call shows wherever you are in the app, with Accept and Decline, and as a system notification while Kaiku is in the background. Before, only the ring told you unless its conversation was open. A running call stays in view the same way.
+- Direct calls: mute and deafen in the call.
+- Icons for calls, mute, deafen and friend requests no longer show a checkerboard behind them.
+- Desktop app: the first-run setup and the server's features load right after signing in with a passkey, not only after a restart.
+- First account: the app says why an authenticator app is not enough and how to set up a passkey without a phone. An old error message no longer stays next to a finished step.
+- Desktop app on Linux with the locale `C.UTF-8`: dates show again, and the admin pages load.
 - Browser: voice activity no longer cuts off normal speech. It now measures how loud you are; the default sensitivity opens below speaking volume and stays closed for background noise. It also no longer cuts words while the page is in the background, for example behind a game. If you had turned the sensitivity down to be heard, check the setting once.
 - Desktop app: opening a received file works. It opens in your system's browser.
 - Browser: direct calls had no sound there. The call button is gone in the browser, and an incoming call says to answer in the desktop or phone app.

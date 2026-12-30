@@ -15,6 +15,7 @@ import {
   httpRequest,
   HttpError,
   isTauri,
+  loadNativeAuthInfo,
   scheduleTokenRefresh,
   setBrowserToken,
   setSessionRestoreBlocked,
@@ -233,11 +234,15 @@ export async function passkeySignIn(
     return raw?.trim() || null;
   };
   if (isTauri()) {
-    return invokeCancellable(
+    const result = await invokeCancellable(
       (attemptId) =>
         invoke<AuthResult>("passkey_sign_in", { serverUrl, username: hint(), attemptId }),
       o.signal,
     );
+    // The server address of the new session: requests made right after the
+    // sign-in (first-run setup, server features) go nowhere without it.
+    await loadNativeAuthInfo();
+    return result;
   }
   const live = () => !o.signal.aborted && (o.isCurrent?.() ?? true);
   const start = await passkeyPost<CeremonyStart>(

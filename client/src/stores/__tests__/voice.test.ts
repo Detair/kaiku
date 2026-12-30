@@ -166,6 +166,16 @@ describe("voice store", () => {
     });
   });
 
+  it("mute shows without a channel session listening (direct call)", async () => {
+    setVoiceState({ state: "disconnected", muted: false });
+    mockAdapter.setMute.mockResolvedValue({ ok: true });
+    await toggleMute();
+    expect(voiceState.muted).toBe(true);
+    await toggleMute();
+    expect(mockAdapter.setMute).toHaveBeenLastCalledWith(false);
+    expect(voiceState.muted).toBe(false);
+  });
+
   describe("isInVoice", () => {
     it("returns true when connected", () => {
       setVoiceState({ state: "connected" });

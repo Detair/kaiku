@@ -92,6 +92,11 @@ const RegistrationBind: Component = () => {
       setDone("passkey");
     });
 
+  const pickPhone = () => {
+    setError(null);
+    setPicked("phone");
+  };
+
   // The TOTP step opens only once its secret is there: a failed start keeps
   // the choices on screen (Argon review 10 #5).
   const useTotp = () =>
@@ -173,9 +178,12 @@ const RegistrationBind: Component = () => {
                 {t("auth.bind.passkey")}
               </button>
             </Show>
-            <button type="button" class={choice} onClick={() => setPicked("phone")}>
+            <button type="button" class={choice} onClick={pickPhone} aria-describedby={desktop ? "bind-no-phone" : undefined}>
               {t("auth.bind.phone")}
             </button>
+            <Show when={desktop}>
+              <p id="bind-no-phone" class="px-1 text-sm text-text-secondary">{t("auth.bind.noPhoneHint")}</p>
+            </Show>
             <button type="button" class={choice} disabled={busy()} onClick={() => void useTotp()}>
               {t("auth.bind.totp")}
             </button>

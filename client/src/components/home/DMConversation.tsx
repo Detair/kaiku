@@ -27,6 +27,7 @@ import MessageInput from "@/components/messages/MessageInput";
 import TypingIndicator from "@/components/messages/TypingIndicator";
 import { showToast } from "@/components/ui/Toast";
 import { CallBanner } from "@/components/call";
+import { setShownConversation } from "@/stores/callOverlay";
 import { callState, startOutgoingCall, abortOutgoingCall, isInCallForChannel } from "@/stores/call";
 import {
   uploadDMAvatar,
@@ -78,6 +79,10 @@ function createWindowActive(): () => boolean {
 
 const DMConversation: Component = () => {
   const dm = () => getSelectedDM();
+
+  // The call banner lives here: only without it does a call float over the app.
+  createEffect(() => setShownConversation(dm()?.id ?? null));
+  onCleanup(() => setShownConversation(null));
 
   // N1: this view only exists while Home shows this conversation. Mark it
   // read on opening and on each new message, while the window is active.

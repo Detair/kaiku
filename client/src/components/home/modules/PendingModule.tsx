@@ -7,7 +7,7 @@
  */
 
 import { Component, Show, For } from "solid-js";
-import { UserPlus } from "lucide-solid";
+import { Check, UserPlus, X } from "lucide-solid";
 import { t } from "@/i18n";
 import {
   friendsState,
@@ -90,14 +90,14 @@ const PendingModule: Component = () => {
                           class="p-1 rounded-full bg-white/5 hover:bg-status-success/20 transition-colors flex items-center justify-center w-8 h-8"
                           title={t("home.pending.accept")}
                         >
-                          <div style={{ "background-image": "var(--icon-accept)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-80 hover:opacity-100" />
+                          <Check class="w-5 h-5 text-status-success" aria-hidden="true" />
                         </button>
                         <button
                           onClick={() => handleDecline(request)}
                           class="p-1 rounded-full bg-white/5 hover:bg-status-error/20 transition-colors flex items-center justify-center w-8 h-8"
                           title={t("home.pending.decline")}
                         >
-                          <div style={{ "background-image": "var(--icon-decline)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-80 hover:opacity-100" />
+                          <X class="w-5 h-5 text-status-error" aria-hidden="true" />
                         </button>
                       </>
                     }

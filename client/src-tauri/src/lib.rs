@@ -9,6 +9,8 @@ mod capture;
 mod commands;
 mod crypto;
 mod keystore;
+#[cfg(target_os = "linux")]
+mod locale;
 mod network;
 mod presence;
 mod session;
@@ -35,7 +37,10 @@ use webrtc::WebRtcClient;
 /// Run the Tauri application.
 pub fn run() {
     #[cfg(target_os = "linux")]
-    appimage::prefer_system_wayland();
+    {
+        locale::avoid_c_locale();
+        appimage::prefer_system_libraries();
+    }
 
     // Initialize Sentry only when DSN is configured
     let _sentry_guard = std::env::var("SENTRY_DSN_CLIENT")

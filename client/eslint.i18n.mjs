@@ -28,6 +28,7 @@ export const I18N_GUARDED_FILES = [
   "src/stores/{messages,channels}.ts",
   "src/components/voice/{VoiceControls,VoicePanel,VoiceParticipants,VoiceTile,VoiceTileGrid,VoiceChannelView,QualityIndicator,QualityTooltip,MicTestPanel,MicrophoneTest,AudioDeviceSettings}.tsx",
   "src/components/call/CallBanner.tsx",
+  "src/components/call/CallOverlay.tsx",
   "src/stores/voice.ts",
   "src/components/settings/{SettingsModal,AccountSettings,AppearanceSettings,AudioSettings,VoiceSettings,NotificationSettings,SessionsSection,SessionList}.tsx",
   "src/components/ui/{Toast,PasswordInput}.tsx",

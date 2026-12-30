@@ -29,7 +29,9 @@ import {
   updateSecurityNotice,
 } from "../messages";
 import { handlePreferencesUpdated } from "../preferences";
+import { notifyIncomingCall } from "@/lib/sound";
 import {
+  callState,
   receiveIncomingCall,
   connectOnFirstJoin,
   callEndedExternally,
@@ -591,6 +593,12 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
         event.initiator_name,
         event.call_id,
       );
+      if (
+        callState.currentCall.status === "incoming_ringing" &&
+        callState.currentCall.channelId === event.channel_id
+      ) {
+        void notifyIncomingCall(event.channel_id, event.initiator_name);
+      }
       break;
     }
 

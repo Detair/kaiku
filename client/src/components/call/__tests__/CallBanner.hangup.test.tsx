@@ -27,6 +27,11 @@ vi.mock("@/stores/call", () => ({
     });
   }),
 }));
+vi.mock("@/stores/voice", () => ({
+  voiceState: { muted: false, deafened: false },
+  toggleMute: vi.fn(),
+  toggleDeafen: vi.fn(),
+}));
 vi.mock("@/lib/tauri/common", () => ({ isTauri: vi.fn(() => false) }));
 vi.mock("@/lib/tauri", () => ({
   declineDMCall: vi.fn(),

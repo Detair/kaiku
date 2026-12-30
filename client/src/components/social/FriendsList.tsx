@@ -5,7 +5,7 @@
  */
 
 import { Component, createEffect, createSignal, createUniqueId, For, onMount, Show } from "solid-js";
-import { Users, Search, UserPlus, MessageSquare } from "lucide-solid";
+import { Check, MessageSquare, Search, UserPlus, Users, X } from "lucide-solid";
 import { t, plural } from "@/i18n";
 import type { MessageKey } from "@/i18n";
 import { showToast } from "@/components/ui/Toast";
@@ -458,7 +458,7 @@ const FriendItem: Component<FriendItemProps> = (props) => {
                   title={t("home.pending.accept")}
                   aria-label={t("home.pending.accept")}
                 >
-                  <div style={{ "background-image": "var(--icon-accept)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-80 hover:opacity-100" />
+                  <Check class="w-5 h-5 text-status-success" aria-hidden="true" />
                 </button>
                 <button
                   onClick={() => props.onReject(props.friend.friendship_id)}
@@ -466,7 +466,7 @@ const FriendItem: Component<FriendItemProps> = (props) => {
                   title={t("home.pending.decline")}
                   aria-label={t("home.pending.decline")}
                 >
-                  <div style={{ "background-image": "var(--icon-decline)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-80 hover:opacity-100" />
+                  <X class="w-5 h-5 text-status-error" aria-hidden="true" />
                 </button>
               </>
             }

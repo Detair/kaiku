@@ -84,4 +84,22 @@ describe("RegistrationBind review round (Argon review 10 #5)", () => {
     expect(screen.getByRole("button", { name: "Use an authenticator app" })).toBeTruthy();
     expect(screen.queryByText("Loading...")).toBeNull();
   });
+
+  it("says why the authenticator app is refused, and forgets it once a phone is chosen", async () => {
+    const { HttpError } = await import("@/lib/tauri/common");
+    api.startRegistrationTotp.mockRejectedValue(new HttpError(403, "x", "TOTP_UNAVAILABLE"));
+    mount();
+    fireEvent.click(await screen.findByRole("button", { name: "Use an authenticator app" }));
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "An authenticator app is not enough for this account. Choose another way to sign in.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use the Kaiku app on your phone" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("the desktop app says how to get a passkey without a phone", async () => {
+    tauriMode.on = true;
+    mount();
+    expect(await screen.findByText(/No phone\? Choose this too/)).toBeTruthy();
+  });
 });

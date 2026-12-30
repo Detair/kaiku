@@ -58,6 +58,7 @@ const OnboardingWizard = lazyWindow(() => import("./components/OnboardingWizard"
 const BlockConfirmModal = lazyWindow(
   () => import("./components/modals/BlockConfirmModal"),
 );
+const CallOverlay = lazy(() => import("./components/call/CallOverlay"));
 const ReportModal = lazyWindow(() => import("./components/modals/ReportModal"));
 
 // Context menu callbacks
@@ -68,6 +69,7 @@ import { initDrafts } from "./stores/drafts";
 import { initTrayBadge } from "./lib/trayBadge";
 import { initUpdater } from "./lib/updater";
 import { initTrayVoiceSync } from "./stores/voice";
+import { callNeedsOverlay } from "./stores/callOverlay";
 import SkipLink from "./components/layout/SkipLink";
 
 // Global modal state
@@ -120,6 +122,11 @@ const Layout: Component<ParentProps> = (props) => {
       <SessionExpiredModal />
       <SessionDialogsSlot />
       <ContextMenuContainer />
+      <Show when={callNeedsOverlay()}>
+        <Suspense>
+          <CallOverlay />
+        </Suspense>
+      </Show>
 
       <Show when={blockTarget()}>
         {(target) => (
