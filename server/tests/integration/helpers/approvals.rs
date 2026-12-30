@@ -2,6 +2,7 @@
 
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
+use p256::elliptic_curve::Generate as _;
 use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -12,7 +13,7 @@ use vc_server::config::Config;
 /// SPKI DER of an uncompressed P-256 public key (Android `getEncoded()`).
 pub fn spki_der(key: &SigningKey) -> Vec<u8> {
     let mut der = hex::decode("3059301306072a8648ce3d020106082a8648ce3d030107034200").unwrap();
-    der.extend_from_slice(key.verifying_key().to_encoded_point(false).as_bytes());
+    der.extend_from_slice(key.verifying_key().to_sec1_point(false).as_bytes());
     der
 }
 
@@ -34,7 +35,7 @@ pub struct KeyDeviceFixture {
 impl KeyDeviceFixture {
     /// Insert a device in `state` (`pending`, `active` or `revoked`).
     pub async fn insert(pool: &PgPool, config: &Config, user_id: Uuid, state: &str) -> Self {
-        let signing_key = SigningKey::random(&mut rand::rngs::OsRng);
+        let signing_key = SigningKey::generate();
         let der = spki_der(&signing_key);
         let row_id = Uuid::new_v4();
         let device_id = Uuid::new_v4();

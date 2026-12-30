@@ -137,7 +137,7 @@ async fn password_totp_pc(
     user: Uuid,
     name: &str,
     password: &str,
-    totp: &totp_rs::TOTP,
+    totp: &totp_rs::Totp,
 ) -> Value {
     let resp = f4_sign_in(app, user, name, password, totp, DESKTOP).await;
     let status = resp.status().as_u16();
@@ -237,24 +237,13 @@ async fn forget_totp_step(app: &TestApp, user: Uuid) {
         .await;
 }
 
-fn totp_of(secret: &str, name: &str) -> totp_rs::TOTP {
-    totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(secret.to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        name.into(),
-    )
-    .unwrap()
+fn totp_of(secret: &str, name: &str) -> totp_rs::Totp {
+    crate::helpers::login::totp_of(secret, name)
 }
 
 /// A password + TOTP account with a passkey and a full passkey session
 /// (the session that changes factors) → `(user, name, totp, sid, token)`.
-async fn factor_account(app: &TestApp) -> (Uuid, String, totp_rs::TOTP, Uuid, String) {
+async fn factor_account(app: &TestApp) -> (Uuid, String, totp_rs::Totp, Uuid, String) {
     let (user, name) = password_user(&app.pool, PASSWORD).await;
     let totp = enable_totp(&app.pool, &app.config, user, &name).await;
     let passkey = insert_passkey(&app.pool, user).await;
@@ -756,7 +745,7 @@ async fn totp_after_phone_claim_records_no_approver(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{auth}");
@@ -1259,7 +1248,7 @@ async fn totp_renew_ends_totp_sessions(pool: PgPool) {
         Method::POST,
         "/auth/mfa/verify",
         &pk_token,
-        Some(json!({"code": renewed.generate_current().unwrap()})),
+        Some(json!({"code": renewed.generate_current().to_string()})),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -1321,7 +1310,7 @@ async fn oidc_totp_sign_in_records_and_ends_with_its_totp(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &Secret::Verifier(verifier),
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{auth}");
@@ -1351,7 +1340,7 @@ async fn oidc_totp_sign_in_records_and_ends_with_its_totp(pool: PgPool) {
         Method::POST,
         "/auth/mfa/verify",
         &pk_token,
-        Some(json!({"code": renewed.generate_current().unwrap()})),
+        Some(json!({"code": renewed.generate_current().to_string()})),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -1513,7 +1502,7 @@ async fn part2_with_the_ended_totp_ends_the_acting_session(pool: PgPool) {
         &app,
         acting["access_token"].as_str().unwrap(),
         event,
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -1673,7 +1662,7 @@ async fn part2_with_a_totp_that_stays_still_ends_a_password_session(pool: PgPool
         &app,
         acting["access_token"].as_str().unwrap(),
         event,
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -1715,7 +1704,7 @@ async fn unfinished_password_event(app: &TestApp, user: Uuid, name: &str, passwo
 }
 
 /// An OIDC + TOTP sign-in through the TOTP step (no password used).
-async fn oidc_totp_pc(app: &TestApp, user: Uuid, totp: &totp_rs::TOTP) -> Value {
+async fn oidc_totp_pc(app: &TestApp, user: Uuid, totp: &totp_rs::Totp) -> Value {
     use vc_server::auth::login_attempts::core::{
         create_tx, AttemptKind, CollectionBinding, NewAttempt,
     };
@@ -1745,7 +1734,7 @@ async fn oidc_totp_pc(app: &TestApp, user: Uuid, totp: &totp_rs::TOTP) -> Value 
         app,
         &format!("/auth/login-attempts/{id}/totp"),
         &Secret::Verifier(verifier),
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{auth}");
@@ -1780,7 +1769,7 @@ async fn part2_with_a_totp_ends_every_session_of_the_blocked_password(pool: PgPo
         &app,
         token,
         event,
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");
@@ -1848,7 +1837,7 @@ async fn part2_with_a_totp_keeps_a_session_that_used_none_of_the_blocked_factors
         &app,
         acting["access_token"].as_str().unwrap(),
         event,
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");
@@ -1923,7 +1912,7 @@ async fn part2_cancel_follows_the_same_rule(pool: PgPool) {
         &app,
         acting["access_token"].as_str().unwrap(),
         &id,
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!((s, r["state"].as_str()), (200, Some("cancelled")), "{r}");
@@ -2180,7 +2169,7 @@ async fn report_answer_names_every_ended_session(pool: PgPool) {
         let event = unfinished_password_event(&app, user, &name, PASSWORD).await;
         forget_totp_step(&app, user).await;
         let factor = if proof == "totp" {
-            json!({"type": "totp", "code": totp.generate_current().unwrap()})
+            json!({"type": "totp", "code": totp.generate_current().to_string()})
         } else {
             json!({"type": "recovery_code", "code": codes[0]})
         };

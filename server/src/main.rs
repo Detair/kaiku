@@ -38,8 +38,9 @@ fn main() -> Result<()> {
 async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> {
     // Initialize rustls crypto provider (required for WebRTC)
     // This must happen before any TLS/WebRTC operations
-    let _ =
-        rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider());
+    let _ = rustls::crypto::CryptoProvider::install_default(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    );
 
     // Load configuration (must happen before observability init so we have the
     // OTLP endpoint, service name, and log-level filter available).

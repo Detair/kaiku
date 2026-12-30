@@ -122,7 +122,7 @@ pub async fn ws_send_custom_status(
 async fn send_event(state: &State<'_, AppState>, event: ClientEvent) -> Result<(), String> {
     let ws = state.websocket.read().await;
     match &*ws {
-        Some(manager) => manager.send(event).await,
+        Some(manager) => manager.send(event),
         None => Err("WebSocket not connected".to_string()),
     }
 }

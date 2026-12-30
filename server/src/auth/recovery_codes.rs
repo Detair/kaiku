@@ -29,9 +29,8 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// One raw code: 13 characters, 5 bits each from the OS CSPRNG.
 fn raw_code() -> String {
-    use rand::RngCore;
     let mut bytes = [0u8; CODE_CHARS];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    crate::util::fill_os_random(&mut bytes);
     bytes
         .iter()
         .map(|b| char::from(ALPHABET[usize::from(b & 0x1f)]))

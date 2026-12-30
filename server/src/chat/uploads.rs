@@ -901,7 +901,7 @@ pub async fn download(
         (axum::http::header::CONTENT_TYPE, content_type.clone()),
         (
             axum::http::header::CONTENT_DISPOSITION,
-            format!("{disposition}; filename=\"{display_filename}\""),
+            content_disposition(disposition, &display_filename),
         ),
         (
             axum::http::header::CACHE_CONTROL,
@@ -1203,6 +1203,34 @@ async fn announce_upload(
         .await
 }
 
+/// `Content-Disposition` for a download. Header values are ASCII only, so a
+/// name with other letters is sent percent-encoded (`filename*`, RFC 6266),
+/// next to a plain fallback.
+fn content_disposition(disposition: &str, filename: &str) -> String {
+    use std::fmt::Write as _;
+
+    let plain: String = filename
+        .chars()
+        .map(|c| match c {
+            '"' | '\\' => '_',
+            ' '..='~' => c,
+            _ => '_',
+        })
+        .collect();
+    let mut value = format!("{disposition}; filename=\"{plain}\"");
+    if plain != filename {
+        value.push_str("; filename*=UTF-8''");
+        for b in filename.bytes() {
+            if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
+                value.push(char::from(b));
+            } else {
+                let _ = write!(value, "%{b:02X}");
+            }
+        }
+    }
+    value
+}
+
 /// Sanitize a filename to prevent path traversal and other issues.
 fn sanitize_filename(filename: &str) -> String {
     // Extract just the filename part (no directory components)
@@ -1221,6 +1249,23 @@ fn sanitize_filename(filename: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_disposition_is_a_valid_header_for_any_name() {
+        assert_eq!(
+            content_disposition("inline", "cat.jpg"),
+            "inline; filename=\"cat.jpg\""
+        );
+        assert_eq!(
+            content_disposition("attachment", "Müller_写真.pdf"),
+            "attachment; filename=\"M_ller___.pdf\"; \
+             filename*=UTF-8''M%C3%BCller_%E5%86%99%E7%9C%9F.pdf"
+        );
+        for name in ["Müller.pdf", "a\"b\\c.txt", "x\r\ny", ""] {
+            let value = content_disposition("inline", name);
+            assert!(axum::http::HeaderValue::from_str(&value).is_ok(), "{value}");
+        }
+    }
 
     #[test]
     fn test_sanitize_filename() {

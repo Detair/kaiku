@@ -144,7 +144,8 @@ impl LocalKeyStore {
     /// hashes in the database so the communication graph is not exposed
     /// in plaintext on disk.
     fn keyed_hash(&self, domain: &str, value: &str) -> String {
-        let mut mac = match <Hmac<Sha256> as Mac>::new_from_slice(self.encryption_key.as_ref()) {
+        let mut mac = match <Hmac<Sha256> as KeyInit>::new_from_slice(self.encryption_key.as_ref())
+        {
             Ok(mac) => mac,
             Err(_) => unreachable!("HMAC-SHA256 accepts keys of any length"),
         };
@@ -505,12 +506,12 @@ impl LocalKeyStore {
         };
 
         let mut nonce_bytes = [0u8; 12];
-        getrandom::getrandom(&mut nonce_bytes).map_err(|e| {
+        getrandom::fill(&mut nonce_bytes).map_err(|e| {
             vc_crypto::CryptoError::InvalidKey(format!("Nonce generation failed: {e}"))
         })?;
 
-        let nonce = Nonce::from_slice(&nonce_bytes);
-        let ciphertext = cipher.encrypt(nonce, plaintext.as_bytes()).map_err(|e| {
+        let nonce = Nonce::from(nonce_bytes);
+        let ciphertext = cipher.encrypt(&nonce, plaintext.as_bytes()).map_err(|e| {
             vc_crypto::CryptoError::InvalidKey(format!("Metadata encryption failed: {e}"))
         })?;
 
@@ -536,7 +537,8 @@ impl LocalKeyStore {
     }
 
     fn derive_metadata_encryption_key(&self) -> [u8; 32] {
-        let mut mac = match <Hmac<Sha256> as Mac>::new_from_slice(self.encryption_key.as_ref()) {
+        let mut mac = match <Hmac<Sha256> as KeyInit>::new_from_slice(self.encryption_key.as_ref())
+        {
             Ok(mac) => mac,
             Err(_) => unreachable!("HMAC-SHA256 accepts keys of any length"),
         };
@@ -552,7 +554,7 @@ impl LocalKeyStore {
 
         if encrypted.len() > 12 {
             let (nonce_bytes, ciphertext) = encrypted.split_at(12);
-            let nonce = Nonce::from_slice(nonce_bytes);
+            let nonce = <&Nonce<_>>::try_from(nonce_bytes).ok()?;
 
             if let Ok(plaintext) = cipher.decrypt(nonce, ciphertext) {
                 if let Ok(decoded) = String::from_utf8(plaintext) {

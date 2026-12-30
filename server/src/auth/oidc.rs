@@ -4,16 +4,18 @@
 //! Client secrets are encrypted at rest using AES-256-GCM.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::LazyLock;
 
 use base64::Engine as _;
 use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
 use openidconnect::{
-    AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
-    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, Scope,
+    AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
+    EndpointMaybeSet, EndpointNotSet, EndpointSet, HttpClientError, HttpRequest, HttpResponse,
+    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
 };
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use sqlx::PgPool;
@@ -338,7 +340,7 @@ pub fn handoff_key(code: &str) -> String {
 
 /// A fresh hand-off code: 32 random bytes, unpadded base64url.
 pub fn new_handoff_code() -> String {
-    let bytes: [u8; 32] = rand::thread_rng().gen();
+    let bytes: [u8; 32] = rand::rng().random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -353,17 +355,42 @@ struct CachedProvider {
 pub struct OidcProviderManager {
     providers: RwLock<HashMap<String, CachedProvider>>,
     encryption_key: Vec<u8>,
-    http_client: reqwest::Client,
+    http_client: OidcHttpClient,
+}
+
+/// Sends the `openidconnect` crate's requests with the server's `reqwest`
+/// version (the crate itself only supports an older one).
+struct OidcHttpClient(reqwest::Client);
+
+impl<'c> AsyncHttpClient<'c> for OidcHttpClient {
+    type Error = HttpClientError<reqwest::Error>;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, Self::Error>> + Send + 'c>>;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        Box::pin(async move {
+            let request = request.try_into().map_err(Box::new)?;
+            let response = self.0.execute(request).await.map_err(Box::new)?;
+            let mut builder = openidconnect::http::Response::builder()
+                .status(response.status())
+                .version(response.version());
+            for (name, value) in response.headers() {
+                builder = builder.header(name, value);
+            }
+            let body = response.bytes().await.map_err(Box::new)?.to_vec();
+            builder.body(body).map_err(HttpClientError::Http)
+        })
+    }
 }
 
 /// Build a shared reqwest client for OIDC operations.
 ///
 /// Disables redirects to prevent SSRF via authorization server responses.
-fn build_oidc_http_client() -> reqwest::Client {
-    reqwest::ClientBuilder::new()
+fn build_oidc_http_client() -> OidcHttpClient {
+    let client = reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .expect("Failed to build OIDC HTTP client")
+        .expect("Failed to build OIDC HTTP client");
+    OidcHttpClient(client)
 }
 
 impl OidcProviderManager {
@@ -897,7 +924,7 @@ pub fn generate_username_from_claims(info: &OidcUserInfo) -> String {
     }
 
     // Fallback: user_{random_6}
-    let suffix: u32 = rand::thread_rng().gen_range(100_000..999_999);
+    let suffix: u32 = rand::rng().random_range(100_000..999_999);
     format!("user_{suffix}")
 }
 
@@ -905,7 +932,7 @@ pub fn generate_username_from_claims(info: &OidcUserInfo) -> String {
 ///
 /// Truncates the base to ensure the full `_XXXX` suffix always fits within 32 chars.
 pub fn append_collision_suffix(base: &str) -> String {
-    let suffix: u16 = rand::thread_rng().gen_range(1000..9999);
+    let suffix: u16 = rand::rng().random_range(1000..9999);
     // Reserve 5 chars for "_XXXX" so the suffix is never truncated
     let max_base = 32 - 5; // 27
     let truncated_base = if base.len() > max_base {

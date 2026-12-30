@@ -15,7 +15,7 @@
 # ----------------------------------------------------------------------------
 # Build stage
 # ----------------------------------------------------------------------------
-FROM oven/bun:1.3.14-alpine AS build
+FROM oven/bun:1.4.5-alpine AS build
 
 WORKDIR /build/client
 
@@ -41,7 +41,7 @@ RUN bun run build \
 # ----------------------------------------------------------------------------
 # Runtime stage: unprivileged nginx (UID 101), port 8080
 # ----------------------------------------------------------------------------
-FROM nginxinc/nginx-unprivileged:1.30.4-alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.30.6-alpine AS runtime
 
 LABEL org.opencontainers.image.title="Kaiku Web"
 LABEL org.opencontainers.image.description="Kaiku web client (static files)"

@@ -597,12 +597,12 @@ async fn test_multibyte_endpoint_over_2048_bytes_is_rejected(pool: PgPool) {
 
 #[sqlx::test]
 async fn test_fcm_token_length_cap_is_2048(pool: PgPool) {
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:-";
     let mut rng = rand::rngs::StdRng::seed_from_u64(42);
     let mut random_token = |n: usize| -> String {
         (0..n)
-            .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+            .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
             .collect()
     };
 

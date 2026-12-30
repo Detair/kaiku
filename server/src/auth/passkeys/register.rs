@@ -115,7 +115,7 @@ pub async fn begin(
     let exclude = queries::list_live(&state.db, user_id)
         .await?
         .into_iter()
-        .map(|r| r.credential_id.into())
+        .map(|r| r.credential_id)
         .collect();
     let (ccr, st) = rp
         .start_registration(handle, &username, &display_name, exclude)

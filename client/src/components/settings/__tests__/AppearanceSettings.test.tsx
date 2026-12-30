@@ -1,6 +1,16 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, fireEvent, cleanup } from "@solidjs/testing-library";
 
+// A device set to dark, read once when the theme store is imported.
+vi.hoisted(() => {
+  window.matchMedia = ((media: string) => ({
+    media,
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  })) as unknown as typeof window.matchMedia;
+});
+
 const state = vi.hoisted(() => ({ set: null as null | ((v: Record<string, unknown>) => void) }));
 
 vi.mock("@/stores/preferences", async () => {

@@ -16,7 +16,7 @@ version = "1.0.0-rc.6"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yourorg/voicechat"
-rust-version = "1.95"
+rust-version = "1.100"
 authors = ["Kaiku Contributors"]
 description = "Self-hosted voice and text chat platform"
 keywords = ["voip", "chat", "webrtc", "e2ee"]
@@ -33,10 +33,10 @@ axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 axum-extra = { version = "0.12", features = ["cookie", "query"] }
 time = "0.3"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["catch-panic", "cors", "trace", "compression-gzip", "request-id", "util"] }
+tower-http = { version = "0.7", features = ["catch-panic", "cors", "trace", "compression-gzip", "request-id", "util"] }
 
 # WebSocket
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 # WebRTC
 webrtc = "0.17"
@@ -56,30 +56,31 @@ serde_json = "1"
 serde_urlencoded = "0.7"
 
 # Auth
-jsonwebtoken = { version = "10", features = ["rust_crypto"] }
-argon2 = "0.5"
-totp-rs = { version = "5", features = ["gen_secret", "qr", "otpauth"] }
-openidconnect = "4"
-# Passkeys (WebAuthn L3, C29; MPL-2.0, used unmodified). Pinned exactly: 0.5.5
-# until 0.6.2 is 14 days old and advisory-free (LP spike A, 14-day rule).
-webauthn-rs = { version = "=0.5.5", features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
-webauthn-authenticator-rs = { version = "=0.5.5", features = ["softpasskey"] }
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+argon2 = "0.6"
+totp-rs = { version = "6", features = ["gen_secret", "qr", "otpauth"] }
+# Its built-in client needs reqwest 0.12; auth/oidc.rs brings our own.
+openidconnect = { version = "4", default-features = false }
+# Passkeys (WebAuthn L3, C29; MPL-2.0, used unmodified). Pinned exactly:
+# stored credentials are its serialised types, so a new version needs the old-data test.
+webauthn-rs = { version = "=0.6.3", features = ["conditional-ui", "danger-allow-state-serialisation", "danger-credential-internals"] }
+webauthn-authenticator-rs = { version = "=0.6.3", features = ["softpasskey"] }
 # CBOR of the attestation object (AAGUID); already in the tree via webauthn-rs-core.
 serde_cbor_2 = "0.13"
 
 # Crypto
-rustls = { version = "0.23", features = ["ring"] }
-aes-gcm = "0.10"
-hkdf = "0.12"
-sha1 = "0.10"
-sha2 = "0.10"
-hmac = "0.12"
+rustls = { version = "0.23", features = ["aws_lc_rs"] }
+aes-gcm = "0.11"
+hkdf = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
 # P-256 ECDSA verification of device signatures (C26); verify only
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
-vodozemac = { version = "0.11", features = ["experimental-session-config"] }
+p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
+vodozemac = { version = "0.12", features = ["experimental-session-config"] }
 
 # Random
-rand = "0.8"
+rand = "0.10"
 
 # Zeroize
 zeroize = { version = "1", features = ["derive"] }
@@ -91,8 +92,7 @@ thiserror = "2"
 anyhow = "1"
 bytes = "1"
 hex = "0.4"
-base64 = "0.22"
-lazy_static = "1.4"
+base64 = "0.23"
 regex = "1"
 
 # Logging
@@ -100,14 +100,13 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 
 # OpenTelemetry
-axum-tracing-opentelemetry = { version = "0.38" }
-init-tracing-opentelemetry = { version = "0.38" }
-opentelemetry = { version = "0.32", features = ["trace"] }
-opentelemetry-appender-tracing = { version = "0.32" }
-opentelemetry-otlp = { version = "0.32", features = ["tonic", "grpc-tonic", "metrics", "logs"] }
-opentelemetry_sdk = { version = "0.32", features = ["rt-tokio", "trace", "metrics", "logs"] }
-tracing-opentelemetry = { version = "0.33" }
-tracing-opentelemetry-instrumentation-sdk = { version = "0.38" }
+axum-tracing-opentelemetry = { version = "0.42" }
+opentelemetry = { version = "0.33", features = ["trace"] }
+opentelemetry-appender-tracing = { version = "0.33" }
+opentelemetry-otlp = { version = "0.33", features = ["tonic", "grpc-tonic", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33", features = ["rt-tokio", "trace", "metrics", "logs"] }
+tracing-opentelemetry = { version = "0.34" }
+tracing-opentelemetry-instrumentation-sdk = { version = "0.42" }
 
 # S3
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client"] }
@@ -116,11 +115,8 @@ aws-smithy-async = { version = "1", features = ["rt-tokio"] }
 aws-smithy-types = { version = "1", features = ["rt-tokio"] }
 
 # API Docs
-utoipa = { version = "5", features = ["axum_extras", "chrono", "uuid"] }
-utoipa-swagger-ui = { version = "9", features = ["axum"] }
-
-# Markdown
-pulldown-cmark = "0.13"
+utoipa = { version = "6", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-swagger-ui = { version = "10", features = ["axum"] }
 
 # Bitflags
 bitflags = { version = "2.4", features = ["serde"] }
@@ -129,11 +125,11 @@ bitflags = { version = "2.4", features = ["serde"] }
 lettre = { version = "0.11", default-features = false, features = ["tokio1-native-tls", "smtp-transport", "builder"] }
 
 # Validation
-validator = { version = "0.20", features = ["derive"] }
+validator = { version = "0.21", features = ["derive"] }
 
 # MIME type detection
 mime_guess = "2"
-infer = "0.19"
+infer = "0.22"
 
 # Image processing
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

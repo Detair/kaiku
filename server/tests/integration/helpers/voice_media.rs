@@ -103,8 +103,9 @@ impl Drop for SimParticipant {
 /// DTLS needs a process-wide rustls provider (the server binary installs
 /// the same one at start).
 pub fn install_crypto_provider() {
-    let _ =
-        rustls::crypto::CryptoProvider::install_default(rustls::crypto::ring::default_provider());
+    let _ = rustls::crypto::CryptoProvider::install_default(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    );
 }
 
 fn api() -> webrtc::api::API {

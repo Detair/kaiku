@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use axum::http::Method;
+use p256::elliptic_curve::Generate as _;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -2112,19 +2113,8 @@ async fn contact_and_identity_set_through_the_tree_are_named(pool: PgPool) {
     );
 }
 
-fn totp_for(secret: &str, name: &str) -> totp_rs::TOTP {
-    totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(secret.to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        name.into(),
-    )
-    .unwrap()
+fn totp_for(secret: &str, name: &str) -> totp_rs::Totp {
+    crate::helpers::login::totp_of(secret, name)
 }
 
 /// Password, authenticator app and recovery codes set through a phone of
@@ -2172,7 +2162,7 @@ async fn factors_set_through_it_are_named_while_in_force(pool: PgPool) {
         Method::POST,
         "/auth/mfa/verify",
         &b.access_token,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");
@@ -2348,7 +2338,7 @@ async fn totp_through(app: &TestApp, by: &KeyDeviceFixture, name: &str) {
         Method::POST,
         "/auth/mfa/verify",
         &by.access_token,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");
@@ -2458,7 +2448,7 @@ async fn self_request_finished(
         let resp = req(
             Method::POST,
             "/auth/account-requests/current/totp/verify",
-            json!({"code": totp.generate_current().unwrap()}),
+            json!({"code": totp.generate_current().to_string()}),
         )
         .await;
         assert_eq!(resp.status().as_u16(), 200);
@@ -3235,7 +3225,7 @@ async fn a_reused_install_id_inherits_nothing(pool: PgPool) {
     )
     .await;
     let reused = Phone {
-        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        key: p256::ecdsa::SigningKey::generate(),
         device_id: r.device_id,
     };
     let b = claim_and_answer_phone(&app, &o, &issued, reused, "Owner phone").await;
@@ -3425,7 +3415,7 @@ async fn replaced_keys_and_the_parent_of_each_entry_are_named(pool: PgPool) {
             )
             .await;
             let other_key = Phone {
-                key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+                key: p256::ecdsa::SigningKey::generate(),
                 device_id: k1.device_id,
             };
             claim_and_answer_phone(&app, &o, &issued, other_key, "Phone 2").await
@@ -3604,7 +3594,7 @@ async fn command_line_prints_every_named_line(pool: PgPool) {
         Method::POST,
         "/auth/mfa/verify",
         &atoken,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");
@@ -3715,7 +3705,7 @@ async fn what_was_set_through_an_earlier_key_names_that_key(pool: PgPool) {
     )
     .await;
     let other_key = Phone {
-        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        key: p256::ecdsa::SigningKey::generate(),
         device_id: k1.device_id,
     };
     let k2 = claim_and_answer_phone(&app, &o, &issued, other_key, "Phone 2").await;
@@ -3741,7 +3731,7 @@ async fn what_was_set_through_an_earlier_key_names_that_key(pool: PgPool) {
         Method::POST,
         "/auth/mfa/verify",
         &k2.access_token,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{r}");

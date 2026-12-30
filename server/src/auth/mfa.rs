@@ -3,7 +3,7 @@
 use axum::extract::State;
 use axum::Json;
 use fred::prelude::*;
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::Secret;
 use uuid::Uuid;
 
 use super::ctx::AuthCtx;
@@ -81,8 +81,8 @@ pub async fn mfa_setup(
     }
 
     // Generate a new TOTP secret (20 bytes = 160 bits, standard for TOTP)
-    let secret = Secret::default();
-    let secret_str = secret.to_encoded().to_string();
+    let secret = Secret::generate();
+    let secret_str = secret.to_base32();
 
     // Encrypt the secret before storing
     let encrypted_secret = encrypt_mfa_secret(&secret_str, &key_bytes)
@@ -104,21 +104,13 @@ pub async fn mfa_setup(
         .map_err(|e| AuthError::Internal(format!("Failed to store pending MFA secret: {e}")))?;
 
     // Create TOTP instance for QR code
-    let totp = TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret
-            .to_bytes()
-            .map_err(|_| AuthError::Internal("Invalid TOTP secret encoding".into()))?,
-        Some("Kaiku".to_string()),
-        auth_user.username.clone(),
-    )
-    .map_err(|e| AuthError::Internal(format!("Failed to create TOTP: {e}")))?;
+    let totp = super::reauth::kaiku_totp(secret, &auth_user.username)
+        .map_err(|e| AuthError::Internal(format!("Failed to create TOTP: {e}")))?;
 
     // Generate QR code URI (otpauth://)
-    let qr_code_url = totp.get_url();
+    let qr_code_url = totp
+        .to_url()
+        .map_err(|e| AuthError::Internal(format!("Failed to create TOTP URL: {e}")))?;
 
     Ok(Json(MfaSetupResponse {
         secret: secret_str,

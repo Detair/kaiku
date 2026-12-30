@@ -41,7 +41,7 @@ impl RecoveryKey {
     /// Generate a new random recovery key using the system CSPRNG.
     pub fn generate() -> Self {
         let mut bytes = [0u8; 32];
-        getrandom::getrandom(&mut bytes).expect("Failed to generate random bytes");
+        getrandom::fill(&mut bytes).expect("Failed to generate random bytes");
         Self(bytes)
     }
 
@@ -144,21 +144,21 @@ impl EncryptedBackup {
     /// encryption fails (which should never happen with valid inputs).
     pub fn create(recovery_key: &RecoveryKey, data: &[u8]) -> Self {
         let mut salt = [0u8; 16];
-        getrandom::getrandom(&mut salt).expect("Failed to generate salt");
+        getrandom::fill(&mut salt).expect("Failed to generate salt");
 
         let mut nonce_bytes = [0u8; 12];
-        getrandom::getrandom(&mut nonce_bytes).expect("Failed to generate nonce");
+        getrandom::fill(&mut nonce_bytes).expect("Failed to generate nonce");
 
         let backup_key = recovery_key.derive_backup_key(&salt);
         let cipher = Aes256Gcm::new_from_slice(backup_key.as_ref()).expect("Invalid key length");
-        let nonce = Nonce::from_slice(&nonce_bytes);
+        let nonce = Nonce::from(nonce_bytes);
 
         // Prepend magic bytes for verification
         let mut plaintext = BACKUP_MAGIC.to_vec();
         plaintext.extend_from_slice(data);
 
         let ciphertext = cipher
-            .encrypt(nonce, plaintext.as_slice())
+            .encrypt(&nonce, plaintext.as_slice())
             .expect("Encryption failed");
 
         Self {
@@ -181,10 +181,10 @@ impl EncryptedBackup {
         let backup_key = recovery_key.derive_backup_key(&self.salt);
         let cipher = Aes256Gcm::new_from_slice(backup_key.as_ref())
             .map_err(|_| CryptoError::InvalidKey("Invalid backup key".into()))?;
-        let nonce = Nonce::from_slice(&self.nonce);
+        let nonce = Nonce::from(self.nonce);
 
         let plaintext = cipher
-            .decrypt(nonce, self.ciphertext.as_slice())
+            .decrypt(&nonce, self.ciphertext.as_slice())
             .map_err(|_| {
                 CryptoError::DecryptionFailed(
                     "Backup decryption failed - wrong recovery key?".into(),

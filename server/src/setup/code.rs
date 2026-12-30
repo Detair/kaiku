@@ -17,8 +17,6 @@
 use std::io::Write;
 
 use chrono::{DateTime, Duration, Utc};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -45,7 +43,7 @@ impl SetupCode {
     #[must_use]
     pub fn random() -> Self {
         let mut bytes = [0u8; LEN];
-        OsRng.fill_bytes(&mut bytes);
+        crate::util::fill_os_random(&mut bytes);
         // 256 is a multiple of 32: every character is equally likely.
         let code = bytes
             .iter()

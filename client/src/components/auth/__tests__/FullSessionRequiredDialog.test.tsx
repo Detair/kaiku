@@ -13,6 +13,8 @@ vi.mock("@/stores/websocket", async (orig) => ({
   disconnect: vi.fn(async () => {
     order.push("ws-stop");
   }),
+  // No real socket: an unreachable host can keep the handshake open for seconds.
+  connect: vi.fn(async () => {}),
 }));
 
 const passkeySignIn = vi.hoisted(() => vi.fn());

@@ -8,9 +8,7 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hmac::{Hmac, Mac};
-use rand::rngs::OsRng;
-use rand::RngCore;
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -22,11 +20,11 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 pub struct Secret256([u8; 32]);
 
 impl Secret256 {
-    /// A fresh secret from `OsRng`.
+    /// A fresh secret from the operating system's CSPRNG.
     #[must_use]
     pub fn random() -> Self {
         let mut bytes = [0u8; 32];
-        OsRng.fill_bytes(&mut bytes);
+        crate::util::fill_os_random(&mut bytes);
         Self(bytes)
     }
 
@@ -99,7 +97,8 @@ impl SecretPurpose {
 /// HMAC-SHA256(key, `"kaiku-secret-v1/" ‖ purpose label ‖ 0x00 ‖ secret`).
 #[must_use]
 pub fn keyed_hash(key: &[u8; 32], purpose: SecretPurpose, secret: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(b"kaiku-secret-v1/");
     mac.update(purpose.label().as_bytes());
     mac.update(&[0x00]);
@@ -134,7 +133,7 @@ pub fn random_digits(n: usize) -> String {
     let mut out = String::with_capacity(n);
     let mut buf = [0u8; 16];
     while out.len() < n {
-        OsRng.fill_bytes(&mut buf);
+        crate::util::fill_os_random(&mut buf);
         for &b in &buf {
             // 250 = 25 * 10: bytes 250..=255 would bias the low digits.
             if b < 250 && out.len() < n {

@@ -3,8 +3,8 @@
 //! Central `OpenAPI` definition using utoipa. Serves Swagger UI at `/api/docs`.
 
 #![expect(
-    clippy::needless_for_each,
-    reason = "triggered by utoipa OpenApi derive macro"
+    clippy::large_stack_frames,
+    reason = "the utoipa OpenApi derive macro builds the whole document in one function"
 )]
 
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};

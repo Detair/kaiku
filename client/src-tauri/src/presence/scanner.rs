@@ -6,7 +6,8 @@ use super::{GameEntry, GamesDatabase};
 
 /// Scanner for detecting running games.
 pub struct ProcessScanner {
-    system: System,
+    /// `None` where the platform gives no process list: no game is found then.
+    system: Option<System>,
     pub games_db: GamesDatabase,
 }
 
@@ -16,7 +17,9 @@ impl ProcessScanner {
         Self {
             system: System::new_with_specifics(
                 RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()),
-            ),
+            )
+            .inspect_err(|e| tracing::warn!(error = %e, "No process list, games are not detected"))
+            .ok(),
             games_db: GamesDatabase::load(),
         }
     }
@@ -25,9 +28,10 @@ impl ProcessScanner {
     /// Returns the first matching game found.
     /// Uses `match_args` filtering for games that require command line argument checking.
     pub fn scan(&mut self) -> Option<GameEntry> {
-        self.system.refresh_processes(ProcessesToUpdate::All, true);
+        let system = self.system.as_mut()?;
+        system.refresh_processes(ProcessesToUpdate::All, true);
 
-        for process in self.system.processes().values() {
+        for process in system.processes().values() {
             let Some(name) = process.name().to_str() else {
                 continue;
             };
@@ -47,12 +51,15 @@ impl ProcessScanner {
     /// Scan and return all detected games (not just first).
     /// Uses `match_args` filtering for games that require command line argument checking.
     pub fn scan_all(&mut self) -> Vec<GameEntry> {
-        self.system.refresh_processes(ProcessesToUpdate::All, true);
+        let Some(system) = self.system.as_mut() else {
+            return Vec::new();
+        };
+        system.refresh_processes(ProcessesToUpdate::All, true);
 
         let mut found = Vec::new();
         let mut seen_names = std::collections::HashSet::new();
 
-        for process in self.system.processes().values() {
+        for process in system.processes().values() {
             let Some(name) = process.name().to_str() else {
                 continue;
             };

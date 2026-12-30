@@ -348,7 +348,7 @@ pub async fn pending_totp(
     user_id: Uuid,
     username: &str,
 ) -> AuthResult<TotpSetup> {
-    use totp_rs::{Algorithm, Secret, TOTP};
+    use totp_rs::Secret;
     let key = state
         .config
         .mfa_encryption_key
@@ -356,8 +356,8 @@ pub async fn pending_totp(
         .and_then(|k| hex::decode(k).ok())
         .filter(|k| k.len() == 32)
         .ok_or_else(|| AuthError::Internal("MFA encryption not configured".into()))?;
-    let secret = Secret::default();
-    let secret_str = secret.to_encoded().to_string();
+    let secret = Secret::generate();
+    let secret_str = secret.to_base32();
     let encrypted = super::mfa_crypto::encrypt_mfa_secret(&secret_str, &key)
         .map_err(|e| AuthError::Internal(format!("encrypt TOTP secret: {e}")))?;
     state
@@ -371,21 +371,14 @@ pub async fn pending_totp(
         )
         .await
         .map_err(|_| AuthError::ServiceUnavailable)?;
-    let totp = TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret
-            .to_bytes()
-            .map_err(|_| AuthError::Internal("TOTP secret".into()))?,
-        Some("Kaiku".to_string()),
-        username.to_string(),
-    )
-    .map_err(|e| AuthError::Internal(format!("TOTP: {e}")))?;
+    let totp = super::reauth::kaiku_totp(secret, username)
+        .map_err(|e| AuthError::Internal(format!("TOTP: {e}")))?;
+    let otpauth_uri = totp
+        .to_url()
+        .map_err(|e| AuthError::Internal(format!("TOTP URL: {e}")))?;
     Ok(TotpSetup {
         secret: secret_str,
-        otpauth_uri: totp.get_url(),
+        otpauth_uri,
     })
 }
 

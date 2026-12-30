@@ -39,7 +39,6 @@ connectors:
       - name: http.method
       - name: http.status_code
       - name: http.route
-      - name: service.name
     histogram:
       explicit:
         buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 200ms, 500ms, 1s, 2s, 5s]
@@ -53,11 +52,12 @@ exporters:
 
   prometheus:
     endpoint: "0.0.0.0:8889"
-    resource_to_telemetry_conversion:
-      enabled: true
+    resource_constant_labels:
+      included: ["*"]
 
-  loki:
-    endpoint: "http://loki:3100/loki/api/v1/push"
+  # Loki 3 takes OTLP directly; the collector's own loki exporter is gone.
+  otlphttp/loki:
+    endpoint: "http://loki:3100/otlp"
 
 service:
   pipelines:
@@ -74,4 +74,4 @@ service:
     logs:
       receivers: [otlp]
       processors: [resourcedetection, batch]
-      exporters: [loki]
+      exporters: [otlphttp/loki]

@@ -37,9 +37,8 @@ pub(super) fn base_url(state: &AppState, headers: &HeaderMap) -> String {
 /// 51 random bytes) so client-side `[\w-]{60,}` style regexes pass.
 fn generate_token() -> String {
     use base64::Engine;
-    use rand::RngCore;
     let mut bytes = [0u8; 51];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    crate::util::fill_os_random(&mut bytes);
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 

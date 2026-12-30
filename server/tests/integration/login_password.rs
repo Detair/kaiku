@@ -249,7 +249,7 @@ async fn phone_not_at_hand_while_claimed(pool: PgPool) {
     let id = attempt_id(&step["attempt"]);
     let (token, bytes) = qr_token(&step["attempt"]);
     let (_, c) = claim(&app, &dev, &token).await;
-    let code = totp.generate_current().unwrap();
+    let code = totp.generate_current().to_string();
     let (s, auth, _) = pc_call(
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
@@ -289,7 +289,7 @@ async fn totp_needs_active_totp_and_unchanged_generation(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!((s, body["error"].as_str()), (403, Some("TOTP_UNAVAILABLE")));
@@ -309,7 +309,7 @@ async fn totp_needs_active_totp_and_unchanged_generation(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(
@@ -324,7 +324,7 @@ async fn totp_replay_is_refused(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let (user, name) = password_user(&pool, PASSWORD).await;
     let totp = enable_totp(&pool, &app.config, user, &name).await;
-    let code = totp.generate_current().unwrap();
+    let code = totp.generate_current().to_string();
     let (_, step, secret) = login_native(&app, &name, PASSWORD).await;
     let id = attempt_id(&step["attempt"]);
     let (s, _, _) = pc_call(

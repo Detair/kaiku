@@ -83,6 +83,9 @@ beforeAll(() => {
   // A scroll container with a real size so the virtualizer renders rows.
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
   vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
+  // The virtualizer measures the container by its client box, the rows by their offset box.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
 });
 
 beforeEach(() => {

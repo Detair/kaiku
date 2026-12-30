@@ -43,7 +43,7 @@ class KaikuWebSocketTest {
         ws.disconnect()
         try {
             mockServer.shutdown()
-        } catch (_: Exception) {
+        } catch (_: AssertionError) {
             // MockWebServer may timeout waiting for the queue to drain after
             // WebSocket close handshake; this is safe to ignore in tests.
         }

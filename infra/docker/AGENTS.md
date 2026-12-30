@@ -28,7 +28,7 @@ Database initialization scripts mounted into PostgreSQL container. Run automatic
 1. **builder** — Compile Rust binary with optimizations
 2. **runtime** — Minimal runtime image with only binary and dependencies
 
-**Current structure:** see `Dockerfile` (builder `rust:1.95-bookworm`, runtime `bitnami/minideb:bookworm`, runs as UID 1001). The runtime image contains exactly `/app/vc-server` and `/app/migrations`; configuration is environment variables only (see `docs/admin-guide/configuration/environment.md`).
+**Current structure:** see `Dockerfile` (builder `rust:1.100.1-trixie`, runtime `bitnami/minideb:trixie`, runs as UID 1001). The runtime image contains exactly `/app/vc-server` and `/app/migrations`; configuration is environment variables only (see `docs/admin-guide/configuration/environment.md`).
 
 ### Published image
 
@@ -56,7 +56,7 @@ docker buildx build \
 
 ### Runtime image
 
-**Base:** `bitnami/minideb:bookworm` (minimal Debian)
+**Base:** `bitnami/minideb:trixie` (minimal Debian)
 - Includes libc and basic utilities
 - Missing: Postgres client, development tools
 
@@ -287,8 +287,8 @@ See `../../DEPLOY.md` for production deployment guide.
 **Update base images regularly:**
 ```bash
 # Pull latest base
-docker pull rust:1.95-bookworm
-docker pull bitnami/minideb:bookworm
+docker pull rust:1.100.1-trixie
+docker pull bitnami/minideb:trixie
 
 # Rebuild
 docker build -f infra/docker/Dockerfile -t kaiku-server:latest .

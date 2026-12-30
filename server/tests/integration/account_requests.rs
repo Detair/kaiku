@@ -37,7 +37,7 @@ pub(super) async fn post(
 }
 
 /// An account with a password, TOTP and `bootstrap_open`.
-pub(super) async fn bootstrap_user(app: &TestApp) -> (Uuid, String, totp_rs::TOTP) {
+pub(super) async fn bootstrap_user(app: &TestApp) -> (Uuid, String, totp_rs::Totp) {
     let (user, name) = password_user(&app.pool, PASSWORD).await;
     let totp = enable_totp(&app.pool, &app.config, user, &name).await;
     sqlx::query("UPDATE users SET bootstrap_open = true WHERE id = $1")
@@ -61,7 +61,7 @@ pub(super) async fn start_bootstrap(
     app: &TestApp,
     user: Uuid,
     name: &str,
-    totp: &totp_rs::TOTP,
+    totp: &totp_rs::Totp,
 ) -> (u16, Value) {
     use fred::interfaces::KeysInterface;
     let _: Result<(), _> = app
@@ -78,7 +78,7 @@ pub(super) async fn start_bootstrap(
             "username": name,
             "purpose": "bootstrap",
             "first": {"type": "password", "password": PASSWORD},
-            "totp_code": totp.generate_current().unwrap(),
+            "totp_code": totp.generate_current().to_string(),
         }),
     )
     .await
@@ -426,7 +426,7 @@ async fn part2_needs_no_strong_authenticator_and_a_fresh_factor(pool: PgPool) {
         &uri,
         Some(&probation),
         &[],
-        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().unwrap()}}}),
+        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().to_string()}}}),
     )
     .await;
     assert_eq!((s, e["error"].as_str()), (401, Some("INVALID_MFA")), "{e}");
@@ -606,7 +606,7 @@ async fn concurrent_starts_one_open(pool: PgPool) {
     let (user, name, totp) = bootstrap_user(&app).await;
     // One secret and one code for all: the account lock serialises the
     // starts; the replay store lets only one code through.
-    let code = totp.generate_current().unwrap();
+    let code = totp.generate_current().to_string();
     let mut tasks = Vec::new();
     for _ in 0..10 {
         let app = app.clone();

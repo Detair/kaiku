@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -42,6 +43,7 @@ fun AddPhoneScreen(
     val ui by viewModel.ui.collectAsState()
     val activity = currentFragmentActivity()
     val context = LocalContext.current
+    val resources = LocalResources.current
 
     LaunchedEffect(Unit) {
         if (viewModel.ui.value == IssuerUi.Starting) activity?.let { viewModel.start(it, mode) }
@@ -64,7 +66,7 @@ fun AddPhoneScreen(
                 }
                 KeySecondaryButton(stringResource(R.string.issuer_share_link), onClick = {
                     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, u.setupUrl)
-                    context.startActivity(Intent.createChooser(send, context.getString(R.string.issuer_share_chooser)))
+                    context.startActivity(Intent.createChooser(send, resources.getString(R.string.issuer_share_chooser)))
                 })
                 KeyBody(stringResource(R.string.issuer_waiting), secondary = true)
                 KeySecondaryButton(stringResource(R.string.common_cancel), onClick = { viewModel.cancel() })

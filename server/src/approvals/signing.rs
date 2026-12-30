@@ -200,7 +200,7 @@ pub fn parse_public_key(spki_der: &[u8]) -> Result<VerifyingKey, SignatureError>
 /// signature is normalised first, so both forms verify.
 pub fn verify(key: &VerifyingKey, message: &[u8], der_sig: &[u8]) -> Result<(), SignatureError> {
     let sig = Signature::from_der(der_sig).map_err(|_| SignatureError::BadSignature)?;
-    let sig = sig.normalize_s().unwrap_or(sig);
+    let sig = sig.normalize_s();
     key.verify(message, &sig)
         .map_err(|_| SignatureError::Invalid)
 }

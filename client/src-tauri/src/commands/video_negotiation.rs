@@ -118,7 +118,6 @@ pub fn send_offer<'a>(
             let sender = guard.as_ref().ok_or("WebSocket not connected")?;
             sender
                 .send(ClientEvent::VoicePublisherOffer { channel_id, sdp })
-                .await
                 .map(|()| mids)
         }
         .await;
