@@ -5,6 +5,7 @@
 
 use axum::body::Body;
 use axum::http::Method;
+use p256::elliptic_curve::Generate as _;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -239,7 +240,7 @@ async fn totp_step_refusals(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(
@@ -273,7 +274,7 @@ async fn totp_step_refusals(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -356,7 +357,7 @@ async fn same_install_re_enrolment_keeps_the_admin_route(pool: PgPool) {
     // The admin re-enrols the same install (a host CLI setup: the issuing
     // device itself may not, L1a ENROLLMENT_DEVICE_IN_USE).
     let same = Phone {
-        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        key: p256::ecdsa::SigningKey::generate(),
         device_id: adev.device_id,
     };
     let ctx = vc_server::auth::ctx::AuthCtx::from(&app.state);
@@ -501,7 +502,7 @@ async fn part2_refuses_a_session_past_its_absolute_cap(pool: PgPool) {
     let (sid, _) = create_probation_session_with_token(&pool, &app.config, user).await;
     let auth = super::helpers::login::auth_user(&app, sid).await;
     // The control: the same session within its cap passes part 2.
-    let code = totp.generate_current().unwrap();
+    let code = totp.generate_current().to_string();
     let ok = part2_with_cap(&app, &auth, &code, 3600.0).await;
     assert!(
         matches!(

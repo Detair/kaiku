@@ -69,6 +69,17 @@ pub fn format_file_size(bytes: usize) -> String {
     }
 }
 
+/// Fill `buf` from the operating system's CSPRNG.
+///
+/// # Panics
+/// If the operating system cannot provide random bytes.
+pub fn fill_os_random(buf: &mut [u8]) {
+    use rand::TryRng;
+    rand::rngs::SysRng
+        .try_fill_bytes(buf)
+        .expect("the operating system must provide random bytes");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

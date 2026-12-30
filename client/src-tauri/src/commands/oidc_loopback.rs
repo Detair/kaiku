@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rand::RngCore;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -58,7 +57,7 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 /// Used for the per-flow value and the login verifier.
 pub fn new_secret() -> String {
     let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    getrandom::fill(&mut bytes).expect("the operating system must provide random bytes");
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

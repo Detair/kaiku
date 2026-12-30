@@ -187,8 +187,11 @@ trait VoiceSignal {
 }
 
 impl VoiceSignal for WebSocketManager {
-    async fn send_event(&self, event: ClientEvent) -> Result<(), String> {
-        self.send(event).await
+    fn send_event(
+        &self,
+        event: ClientEvent,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        std::future::ready(self.send(event))
     }
 }
 
@@ -308,14 +311,11 @@ pub async fn join_voice(
             let channel_id = channel_id_clone.clone();
             tokio::spawn(async move {
                 if let Some(ws_manager) = ws.read().await.as_ref() {
-                    if let Err(e) = ws_manager
-                        .send(ClientEvent::VoiceIceCandidate {
-                            channel_id,
-                            candidate,
-                            pc_type: PcType::Publisher,
-                        })
-                        .await
-                    {
+                    if let Err(e) = ws_manager.send(ClientEvent::VoiceIceCandidate {
+                        channel_id,
+                        candidate,
+                        pc_type: PcType::Publisher,
+                    }) {
                         error!("Failed to send ICE candidate: {}", e);
                     }
                 }
@@ -333,14 +333,11 @@ pub async fn join_voice(
             let channel_id = channel_id_clone.clone();
             tokio::spawn(async move {
                 if let Some(ws_manager) = ws.read().await.as_ref() {
-                    if let Err(e) = ws_manager
-                        .send(ClientEvent::VoiceIceCandidate {
-                            channel_id,
-                            candidate,
-                            pc_type: PcType::Subscriber,
-                        })
-                        .await
-                    {
+                    if let Err(e) = ws_manager.send(ClientEvent::VoiceIceCandidate {
+                        channel_id,
+                        candidate,
+                        pc_type: PcType::Subscriber,
+                    }) {
                         error!("Failed to send subscriber ICE candidate: {}", e);
                     }
                 }
@@ -1052,7 +1049,7 @@ pub async fn set_mute(muted: bool, state: State<'_, AppState>) -> Result<(), Str
                     channel_id: channel_id.clone(),
                 }
             };
-            let _ = ws_manager.send(event).await;
+            let _ = ws_manager.send(event);
         }
     }
 

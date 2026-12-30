@@ -3,7 +3,7 @@
 # ============================================================================
 # Build Stage - Rust compilation
 # ============================================================================
-FROM rust:1.95-bookworm AS builder
+FROM rust:1.100.1-trixie AS builder
 
 WORKDIR /build
 
@@ -57,7 +57,7 @@ RUN cargo build --release --package vc-server
 # ============================================================================
 # Runtime Stage - Hardened minimal image (Bitnami minideb)
 # ============================================================================
-FROM bitnami/minideb:bookworm AS runtime
+FROM bitnami/minideb:trixie AS runtime
 
 LABEL org.opencontainers.image.title="Kaiku Server"
 LABEL org.opencontainers.image.description="Self-hosted voice and text chat platform"

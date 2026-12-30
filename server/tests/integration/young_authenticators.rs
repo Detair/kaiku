@@ -9,6 +9,7 @@
 use axum::body::Body;
 use axum::http::Method;
 use chrono::{DateTime, Duration, Utc};
+use p256::elliptic_curve::Generate as _;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -416,19 +417,8 @@ async fn fresh_device_totp_setup_refused_at_peek(pool: PgPool) {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    let totp = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(b["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".to_string()),
-        username,
-    )
-    .unwrap();
-    let code = totp.generate_current().unwrap();
+    let totp = crate::helpers::login::totp_of(b["secret"].as_str().unwrap(), &username);
+    let code = totp.generate_current().to_string();
     let r = send(
         &app,
         Method::POST,
@@ -963,7 +953,7 @@ async fn pop(app: &TestApp, setup_token: &str, phone: &Phone) -> (u16, Value) {
 
 fn same_install_as(d: &KeyDeviceFixture) -> Phone {
     Phone {
-        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        key: p256::ecdsa::SigningKey::generate(),
         device_id: d.device_id,
     }
 }
@@ -1352,20 +1342,9 @@ async fn totp_verify_checks_again_when_the_step_up_is_used(pool: PgPool) {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    let code = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(b["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".to_string()),
-        username,
-    )
-    .unwrap()
-    .generate_current()
-    .unwrap();
+    let code = crate::helpers::login::totp_of(b["secret"].as_str().unwrap(), &username)
+        .generate_current()
+        .to_string();
 
     // Hold the step-up row: the request passes the early check, then waits
     // where it uses the step-up (before the code is checked).
@@ -1452,20 +1431,9 @@ async fn totp_verify_refused_early_leaves_the_code_unused(pool: PgPool) {
         .fetch_one(&app.pool)
         .await
         .unwrap();
-    let code = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(b["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".to_string()),
-        username,
-    )
-    .unwrap()
-    .generate_current()
-    .unwrap();
+    let code = crate::helpers::login::totp_of(b["secret"].as_str().unwrap(), &username)
+        .generate_current()
+        .to_string();
     grant(
         &app,
         young.session_id.unwrap(),

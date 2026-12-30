@@ -4,6 +4,7 @@
 
 use axum::body::Body;
 use axum::http::Method;
+use p256::elliptic_curve::Generate as _;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -425,7 +426,7 @@ async fn stage_password_totp_and_contact(pool: PgPool) {
         Method::POST,
         "/auth/account-requests/current/totp/verify",
         Some(&r.secret),
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!((s, b["staged"]["totp"].as_bool()), (200, Some(true)), "{b}");
@@ -476,19 +477,8 @@ async fn forget_totp_step(app: &TestApp, user: Uuid) {
         .await;
 }
 
-fn totp_of(secret: &str) -> totp_rs::TOTP {
-    totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(secret.to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        "x".into(),
-    )
-    .unwrap()
+fn totp_of(secret: &str) -> totp_rs::Totp {
+    crate::helpers::login::totp_of(secret, "x")
 }
 
 /// Stage a phone (own key), a password, TOTP and a contact.
@@ -518,7 +508,7 @@ async fn stage_everything(app: &TestApp, r: &Req) -> (Phone, Uuid) {
         Method::POST,
         "/auth/account-requests/current/totp/verify",
         Some(&r.secret),
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200);
@@ -929,7 +919,7 @@ async fn a_recovery_phone_never_replaces_a_live_key(pool: PgPool) {
     assert_eq!(s, 201, "{issued}");
     let token = issued["setup_token"].as_str().unwrap();
     let same_install = Phone {
-        key: p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng),
+        key: p256::ecdsa::SigningKey::generate(),
         device_id: live.device_id,
     };
     // By setup link: refused at the proof of possession.

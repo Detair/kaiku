@@ -14,7 +14,7 @@ use super::helpers::TestApp;
 
 /// An account with a password, TOTP and fresh recovery codes, plus an admin
 /// with a key phone as the canceller.
-async fn account(app: &TestApp) -> (Uuid, String, totp_rs::TOTP, Vec<String>) {
+async fn account(app: &TestApp) -> (Uuid, String, totp_rs::Totp, Vec<String>) {
     admin_with_device(app).await;
     let (user, name) = password_user(&app.pool, PASSWORD).await;
     let totp = enable_totp(&app.pool, &app.config, user, &name).await;
@@ -125,7 +125,7 @@ async fn totp_counts_in_any_state(pool: PgPool) {
         &app,
         &name,
         &codes[0],
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
         "none",
     )
     .await;
@@ -309,7 +309,7 @@ async fn works_while_the_password_path_is_closed(pool: PgPool) {
         &app,
         &name,
         &codes[0],
-        json!({"type": "totp", "code": totp.generate_current().unwrap()}),
+        json!({"type": "totp", "code": totp.generate_current().to_string()}),
         "none",
     )
     .await;
@@ -679,7 +679,7 @@ mod oidc_factor {
             .header("x-kaiku-client", "android")
             .json(&json!({"username": name, "purpose": "bootstrap",
                           "first": {"type": "oidc", "oidc_code": oidc_code},
-                          "totp_code": totp.generate_current().unwrap()}))
+                          "totp_code": totp.generate_current().to_string()}))
             .send()
             .await
             .unwrap();
@@ -821,7 +821,7 @@ mod oidc_factor {
                 .header("x-kaiku-client", "android")
                 .json(&json!({"username": name, "purpose": "bootstrap",
                               "first": {"type": "oidc", "oidc_code": code},
-                              "totp_code": totp.generate_current().unwrap()}))
+                              "totp_code": totp.generate_current().to_string()}))
                 .send()
                 .await
                 .unwrap()

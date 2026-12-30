@@ -11,6 +11,9 @@ Budgets fail CI loudly when exceeded. They carry ~25% headroom over the
 or import graph change moved real weight into the critical path, not normal
 feature growth. Raise a budget only with a PR that explains the cost.
 
+2026-12-28: JS raised from 300 KB (main was at 299.4 KB) for the dependency
+refresh, +14 KB: mainly @tanstack/virtual-core 3.20 and marked 18.
+
 Run after `bun run build`:
     python3 scripts/check_bundle_budget.py
 """
@@ -25,7 +28,7 @@ from pathlib import Path
 DIST = Path("client/dist")
 
 # Budgets (gzipped bytes)
-INITIAL_JS_BUDGET = 300_000
+INITIAL_JS_BUDGET = 325_000
 INITIAL_CSS_BUDGET = 25_000
 LARGEST_CHUNK_BUDGET = 170_000
 

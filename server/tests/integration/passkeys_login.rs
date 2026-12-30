@@ -222,7 +222,7 @@ async fn unknown_credential_is_reported(pool: PgPool) {
     let v = rp
         .finish_registration(&serde_json::from_value(cred).unwrap(), &st)
         .unwrap();
-    let id = v.passkey.cred_id().as_ref().to_vec();
+    let id = v.passkey.cred_id().to_vec();
     let (s, b, _) = sign_in_with(
         &app.router,
         &app.pool,

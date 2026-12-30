@@ -914,7 +914,7 @@ class VoiceRepository @Inject constructor(
     }
 
     /** Gives up the service held for call [tag] if no session took it over. */
-    private fun releaseHold(tag: Long) = synchronized(serviceLock) {
+    private fun releaseHold(tag: Long): Unit = synchronized(serviceLock) {
         if (heldForCall != tag) return
         heldForCall = null
         stopHoldEvents()

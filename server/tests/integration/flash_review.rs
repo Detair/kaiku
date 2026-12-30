@@ -197,7 +197,7 @@ async fn the_dummy_hash_is_no_password(pool: PgPool) {
         &[("X-Kaiku-Client", "android")],
         json!({"username": name, "purpose": "bootstrap",
                "first": {"type": "password", "password": DUMMY_PLAINTEXT},
-               "totp_code": totp.generate_current().unwrap()}),
+               "totp_code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 401);
@@ -537,18 +537,7 @@ async fn a_ticket_expired_meanwhile_binds_no_totp(pool: PgPool) {
     )
     .await;
     assert_eq!(s, 200, "{setup}");
-    let totp = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(setup["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        "flash_expiring".into(),
-    )
-    .unwrap();
+    let totp = crate::helpers::login::totp_of(setup["secret"].as_str().unwrap(), "flash_expiring");
     let mut hold = pool.begin().await.unwrap();
     vc_server::approvals::transition::lock_accounts(&mut hold, &[user])
         .await
@@ -567,7 +556,7 @@ async fn a_ticket_expired_meanwhile_binds_no_totp(pool: PgPool) {
             Method::POST,
             "/auth/registration/totp/verify",
             &hdrs,
-            json!({"code": totp.generate_current().unwrap()}),
+            json!({"code": totp.generate_current().to_string()}),
         ),
         async {
             wait_for_lock_waiters(&pool, 1).await;
@@ -758,18 +747,8 @@ async fn a_ticket_expiring_during_the_lock_wait_binds_no_totp(pool: PgPool) {
     )
     .await;
     assert_eq!(s, 200, "{setup}");
-    let totp = totp_rs::TOTP::new(
-        totp_rs::Algorithm::SHA1,
-        6,
-        1,
-        30,
-        totp_rs::Secret::Encoded(setup["secret"].as_str().unwrap().to_string())
-            .to_bytes()
-            .unwrap(),
-        Some("Kaiku".into()),
-        "flash_natural_expiry".into(),
-    )
-    .unwrap();
+    let totp =
+        crate::helpers::login::totp_of(setup["secret"].as_str().unwrap(), "flash_natural_expiry");
     sqlx::query(
         "UPDATE registration_tickets SET expires_at = NOW() + INTERVAL '2 seconds' WHERE user_id = $1",
     )
@@ -788,7 +767,7 @@ async fn a_ticket_expiring_during_the_lock_wait_binds_no_totp(pool: PgPool) {
             Method::POST,
             "/auth/registration/totp/verify",
             &hdrs,
-            json!({"code": totp.generate_current().unwrap()}),
+            json!({"code": totp.generate_current().to_string()}),
         ),
         async {
             wait_for_lock_waiters(&pool, 1).await;

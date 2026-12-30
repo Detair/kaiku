@@ -5,8 +5,6 @@
 //! recomputes the context hash from the JSON context it displays.
 
 use chrono::{DateTime, Duration, Utc};
-use rand::rngs::OsRng;
-use rand::RngCore;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -174,7 +172,7 @@ pub async fn issue(
         ));
     }
     let mut nonce = [0u8; 32];
-    OsRng.fill_bytes(&mut nonce);
+    crate::util::fill_os_random(&mut nonce);
     let now = Utc::now();
     // Whole seconds: the signed `expires_at` is an i64 of Unix seconds.
     let expires_at =

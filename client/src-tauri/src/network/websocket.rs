@@ -175,7 +175,7 @@ pub fn install_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         // Err only when another provider was installed first: that one is used.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 
@@ -271,7 +271,7 @@ impl WebSocketManager {
 
     /// Queue an event for the server. Fails while not connected (like the
     /// browser socket), so nothing stale is sent after a reconnect.
-    pub async fn send(&self, event: ClientEvent) -> Result<(), String> {
+    pub fn send(&self, event: ClientEvent) -> Result<(), String> {
         self.queue(Outbound::Event(event))
     }
 

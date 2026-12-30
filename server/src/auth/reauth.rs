@@ -12,7 +12,7 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::Utc;
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::{Algorithm, Builder, Secret, Totp, TotpError};
 use uuid::Uuid;
 
 use super::error::{AuthError, AuthResult};
@@ -55,7 +55,7 @@ fn account_totp(
     config: &crate::config::Config,
     encrypted_secret: &str,
     username: &str,
-) -> AuthResult<TOTP> {
+) -> AuthResult<Totp> {
     let encryption_key = config
         .mfa_encryption_key
         .as_ref()
@@ -64,18 +64,25 @@ fn account_totp(
         .map_err(|_| AuthError::Internal("Invalid MFA encryption key".to_string()))?;
     let secret_str = decrypt_mfa_secret(encrypted_secret, &key_bytes)
         .map_err(|e| AuthError::Internal(format!("Failed to decrypt MFA secret: {e}")))?;
-    TOTP::new(
-        Algorithm::SHA1,
-        6,
-        0,
-        30,
-        Secret::Encoded(secret_str)
-            .to_bytes()
-            .map_err(|_| AuthError::Internal("Invalid TOTP secret encoding".into()))?,
-        Some("Kaiku".to_string()),
-        username.to_string(),
-    )
-    .map_err(|e| AuthError::Internal(format!("Failed to create TOTP: {e}")))
+    let secret = Secret::try_from_base32(&secret_str)
+        .map_err(|_| AuthError::Internal("Invalid TOTP secret encoding".into()))?;
+    kaiku_totp(secret, username)
+        .map_err(|e| AuthError::Internal(format!("Failed to create TOTP: {e}")))
+}
+
+/// The TOTP parameters every Kaiku authenticator entry uses: SHA-1, 6 digits,
+/// 30-second steps. No skew: [`accept_totp`] tries the neighbouring steps
+/// itself to know which one matched.
+pub fn kaiku_totp(secret: Secret, username: &str) -> Result<Totp, TotpError> {
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(0)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .with_issuer(Some("Kaiku"))
+        .with_account_name(username)
+        .build()
 }
 
 /// Accept a TOTP code for this user at most once.
@@ -117,7 +124,7 @@ pub async fn accept_totp_ctx(
     let current = now / 30;
     let matched = [current.saturating_sub(1), current, current + 1]
         .into_iter()
-        .find(|step| totp.check(code, step * 30));
+        .find(|step| totp.check(code, step * 30).is_some());
     let Some(step) = matched else {
         return Ok(false);
     };

@@ -18,8 +18,8 @@ kotlin {
     }
 }
 
-// Lint version = AGP version + 23.0.0 (AGP 8.7.3 -> lint 31.7.3). Update together with AGP.
-val lintVersion = "31.7.3"
+// Lint version = AGP version + 23.0.0 (AGP 9.5.3 -> lint 32.5.3). Update together with AGP.
+val lintVersion = "32.5.3"
 
 dependencies {
     compileOnly("com.android.tools.lint:lint-api:$lintVersion")

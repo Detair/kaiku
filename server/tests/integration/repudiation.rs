@@ -297,7 +297,7 @@ async fn part2_needs_no_strong_authenticator_an_older_session_and_a_fresh_factor
         &app,
         &uri,
         &token,
-        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().unwrap()}}}),
+        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().to_string()}}}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -355,7 +355,7 @@ async fn part2_never_revokes(pool: PgPool) {
         &app,
         &format!("/api/me/security-events/{id}/repudiate"),
         &token,
-        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().unwrap()}}}),
+        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().to_string()}}}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -504,7 +504,7 @@ async fn warning_before_voiding_the_own_bootstrap(pool: PgPool) {
         &app,
         &format!("/api/me/security-events/{id}/repudiate"),
         &token,
-        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().unwrap()}}}),
+        json!({"part2": {"factor": {"type": "totp", "code": totp.generate_current().to_string()}}}),
     )
     .await;
     assert_eq!(s, 200, "{b}");
@@ -543,7 +543,7 @@ async fn a_sign_in_records_the_generations_it_used(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{b}");

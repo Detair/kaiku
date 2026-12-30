@@ -528,7 +528,7 @@ async fn a_totp_renewal_starts_a_fresh_counter(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "the new TOTP is not delayed: {b}");
@@ -625,7 +625,7 @@ async fn a_delayed_success_keeps_the_renewed_generations_count(pool: PgPool) {
         &app,
         &format!("/auth/login-attempts/{id}/totp"),
         &secret,
-        json!({"code": totp.generate_current().unwrap()}),
+        json!({"code": totp.generate_current().to_string()}),
     )
     .await;
     assert_eq!(s, 200, "{b}");

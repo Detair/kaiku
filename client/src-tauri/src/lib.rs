@@ -44,19 +44,15 @@ pub fn run() {
         .map(|dsn| {
             sentry::init((
                 dsn,
-                sentry::ClientOptions {
-                    release: sentry::release_name!(),
-                    environment: Some(
-                        std::env::var("APP_ENV")
-                            .unwrap_or_else(|_| "development".to_string())
-                            .into(),
-                    ),
-                    sample_rate: 1.0,
-                    traces_sample_rate: 0.05,
-                    send_default_pii: false,
-                    auto_session_tracking: true,
-                    ..Default::default()
-                },
+                sentry::ClientOptions::new()
+                    .maybe_release(sentry::release_name!())
+                    .environment(
+                        std::env::var("APP_ENV").unwrap_or_else(|_| "development".to_string()),
+                    )
+                    .sample_rate(1.0)
+                    .traces_sample_rate(0.05)
+                    .send_default_pii(false)
+                    .auto_session_tracking(true),
             ))
         });
 

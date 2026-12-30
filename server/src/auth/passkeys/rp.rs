@@ -194,10 +194,9 @@ impl PasskeyRp {
         stored_be: bool,
     ) -> Result<AuthenticationResult, PasskeyFailure> {
         self.check_origin(cred.response.client_data_json.as_ref())?;
-        let key = webauthn_rs::prelude::DiscoverableKey::from(&without_counter(stored));
         let result = self
             .webauthn
-            .finish_discoverable_authentication(cred, state, &[key])
+            .finish_discoverable_authentication_v2(cred, state, without_counter(stored))
             .map_err(refusal)?;
         check_flags(&result, stored_be)?;
         Ok(result)
@@ -236,7 +235,7 @@ impl PasskeyRp {
 /// set to 0.
 ///
 /// B.1: "The signature counter is a signal, never an automatic lockout."
-/// webauthn-rs 0.5.5 refuses a counter that did not grow and has no switch
+/// webauthn-rs refuses a counter that did not grow and has no switch
 /// for it (`require_valid_counter_value` is fixed to `true`). With a stored
 /// counter of 0 the crate skips only that comparison; it still verifies the
 /// signature over `authenticatorData` (which carries the received counter),

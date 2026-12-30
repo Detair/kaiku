@@ -870,7 +870,7 @@ async fn context_json_round_trips_exact_utf8(pool: PgPool) {
         .header("X-Kaiku-Client", "desktop")
         .header(
             "User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0) Kaiku 🦊 Ünïcode",
+            "Mozilla/5.0 (Windows NT 10.0) Kaiku 🦊 Ünïcode".as_bytes(),
         )
         .body(Body::from(
             json!({"client_challenge": challenge}).to_string(),
@@ -894,7 +894,7 @@ async fn client_label_from_user_agent_is_bounded(pool: PgPool) {
     let ua = format!("Mozilla/5.0 \u{202e}evil\t {}", "x".repeat(2048));
     let req = peer_request(Method::POST, "/auth/login-attempts")
         .header("Content-Type", "application/json")
-        .header("User-Agent", ua)
+        .header("User-Agent", ua.as_bytes())
         .body(Body::from("{}"))
         .unwrap();
     let a = body_to_json_lenient(app.oneshot(req).await).await;

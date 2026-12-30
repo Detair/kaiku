@@ -3,7 +3,7 @@
 //! Provides AES-256-GCM encryption for MFA secrets stored in the database.
 //! This ensures that TOTP secrets are never stored in plaintext.
 
-use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng};
+use aes_gcm::aead::{Aead, Generate, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use thiserror::Error;
 
@@ -53,7 +53,7 @@ pub fn encrypt_mfa_secret(secret: &str, key: &[u8]) -> CryptoResult<String> {
         Aes256Gcm::new_from_slice(key).map_err(|e| CryptoError::EncryptionFailed(e.to_string()))?;
 
     // Generate random nonce (12 bytes for GCM)
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let nonce = Nonce::generate();
 
     // Encrypt the secret
     let ciphertext = cipher
@@ -97,7 +97,7 @@ pub fn decrypt_mfa_secret(encrypted: &str, key: &[u8]) -> CryptoResult<String> {
     }
 
     let (nonce_bytes, ciphertext) = combined.split_at(12);
-    let nonce = Nonce::from_slice(nonce_bytes);
+    let nonce = <&Nonce<_>>::try_from(nonce_bytes).map_err(|_| CryptoError::InvalidFormat)?;
 
     // Create cipher
     let cipher =

@@ -4,7 +4,7 @@
 //!
 //! This module is only compiled when the `megolm` feature is enabled.
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::{CryptoError, Result};

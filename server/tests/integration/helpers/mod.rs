@@ -32,6 +32,7 @@ use axum::body::Body;
 use axum::http::{self, Method, Request, Response};
 use axum::Router;
 use http_body_util::BodyExt;
+use p256::elliptic_curve::Generate as _;
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
@@ -832,7 +833,7 @@ pub async fn grant_step_up(pool: &PgPool, sid: Uuid, action: &str, target: &str)
     .expect("session for the grant");
     let auth_id = auth_id.expect("a full session has an authenticator");
     if kind.as_deref() == Some("key_device") {
-        let key = p256::ecdsa::SigningKey::random(&mut rand::rngs::OsRng);
+        let key = p256::ecdsa::SigningKey::generate();
         let der = approvals::spki_der(&key);
         sqlx::query(
             "INSERT INTO approval_devices

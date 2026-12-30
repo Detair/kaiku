@@ -33,8 +33,8 @@ that is expected to fail: CI runs it in the second step, and it must pass there.
 
 The Docker image is defined in `infra/docker/Dockerfile`. It uses a multi-stage build:
 
-- **Builder stage** (`rust:1.88-bookworm`) -- Compiles the server binary with dependency caching via dummy source files
-- **Runtime stage** (`bitnami/minideb:bookworm`) -- Minimal image with just the binary, migrations, and runtime deps
+- **Builder stage** (`rust:1.100.1-trixie`) -- Compiles the server binary with dependency caching via dummy source files
+- **Runtime stage** (`bitnami/minideb:trixie`) -- Minimal image with just the binary, migrations, and runtime deps
 
 The workspace has two shared crates (`shared/vc-common`, `shared/vc-crypto`), and the Dockerfile copies both manifests for the dependency caching layer.
 

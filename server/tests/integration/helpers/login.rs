@@ -201,16 +201,30 @@ pub async fn device_grant(
     tx.commit().await.unwrap();
 }
 
+/// The generator an authenticator app builds from a base32 secret.
+pub fn totp_of(secret: &str, name: &str) -> totp_rs::Totp {
+    let secret = totp_rs::Secret::try_from_base32(secret).expect("base32 secret");
+    totp_rs::Builder::new()
+        .with_algorithm(totp_rs::Algorithm::SHA1)
+        .with_digits(6)
+        .with_skew(1)
+        .with_step_duration(30)
+        .with_secret(secret)
+        .with_issuer(Some("Kaiku"))
+        .with_account_name(name)
+        .build()
+        .expect("totp")
+}
+
 /// Turn TOTP on for the user; returns the generator for its secret.
 pub async fn enable_totp(
     pool: &PgPool,
     config: &Config,
     user_id: Uuid,
     username: &str,
-) -> totp_rs::TOTP {
-    use totp_rs::{Algorithm, Secret, TOTP};
-    let secret = Secret::default();
-    let secret_str = secret.to_encoded().to_string();
+) -> totp_rs::Totp {
+    use totp_rs::Secret;
+    let secret_str = Secret::generate().to_base32();
     let key = hex::decode(config.mfa_encryption_key.as_ref().expect("mfa key")).expect("hex key");
     let encrypted =
         vc_server::auth::mfa_crypto::encrypt_mfa_secret(&secret_str, &key).expect("encrypt");
@@ -220,16 +234,7 @@ pub async fn enable_totp(
         .execute(pool)
         .await
         .expect("enable totp");
-    TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        Secret::Encoded(secret_str).to_bytes().expect("secret"),
-        Some("Kaiku".to_string()),
-        username.to_string(),
-    )
-    .expect("totp")
+    totp_of(&secret_str, username)
 }
 
 /// A user with the password `password` (Argon2id), returns `(id, username)`.
@@ -286,7 +291,7 @@ pub async fn f4_sign_in(
     user_id: Uuid,
     username: &str,
     password: &str,
-    totp: &totp_rs::TOTP,
+    totp: &totp_rs::Totp,
     headers: &[(&str, &str)],
 ) -> axum::response::Response {
     use axum::body::Body;
@@ -328,7 +333,7 @@ pub async fn f4_sign_in(
         .as_str()
         .expect("attempt")
         .to_string();
-    let mut body = serde_json::json!({"code": totp.generate_current().unwrap()});
+    let mut body = serde_json::json!({"code": totp.generate_current().to_string()});
     if native {
         body["verifier"] = serde_json::json!(verifier);
     }

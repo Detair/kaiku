@@ -22,9 +22,8 @@
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use argon2::password_hash::rand_core::OsRng;
-use argon2::password_hash::{self, Output, ParamsString, PasswordHash, SaltString};
-use argon2::{Algorithm, Argon2, Block, Params, Version};
+use argon2::password_hash::phc::{Output, ParamsString, PasswordHash, Salt};
+use argon2::{password_hash, Algorithm, Argon2, Block, Params, Version};
 use subtle::ConstantTimeEq;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -425,14 +424,15 @@ pub fn verify_password(password: &str, stored: &str) -> Result<bool, password_ha
 
 /// Argon2id with the crate's default parameters and a random salt.
 fn hash_in(buffer: &mut Buffer, secret: &str) -> Result<String, password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
+    let mut salt = [0u8; Salt::RECOMMENDED_LENGTH];
+    crate::util::fill_os_random(&mut salt);
     let argon2 = Argon2::default();
     let hash = compute(buffer, &argon2, secret, &salt, Params::DEFAULT_OUTPUT_LEN)?;
     Ok(PasswordHash {
         algorithm: Algorithm::default().ident(),
         version: Some(Version::default().into()),
         params: ParamsString::try_from(argon2.params())?,
-        salt: Some(salt.as_salt()),
+        salt: Some(Salt::new(&salt)?),
         hash: Some(hash),
     }
     .to_string())
@@ -454,12 +454,12 @@ fn verify_in(
 fn matches_parsed(
     buffer: &mut Buffer,
     secret: &str,
-    parsed: &PasswordHash<'_>,
+    parsed: &PasswordHash,
 ) -> Result<bool, password_hash::Error> {
-    let (Some(salt), Some(expected)) = (parsed.salt, parsed.hash) else {
+    let (Some(salt), Some(expected)) = (&parsed.salt, &parsed.hash) else {
         return Ok(false);
     };
-    let algorithm = Algorithm::try_from(parsed.algorithm)?;
+    let algorithm = Algorithm::try_from(parsed.algorithm.as_str())?;
     let version = parsed
         .version
         .map(Version::try_from)
@@ -478,20 +478,23 @@ fn matches_parsed(
     Ok(computed.as_bytes().ct_eq(expected.as_bytes()).into())
 }
 
-fn compute<'a>(
+/// One job in `buffer`. The first pass overwrites every block, so what an
+/// earlier job left there does not matter.
+fn compute(
     buffer: &mut Buffer,
     argon2: &Argon2<'_>,
     secret: &str,
-    salt: impl Into<password_hash::Salt<'a>>,
+    salt: &[u8],
     output_len: usize,
 ) -> Result<Output, password_hash::Error> {
-    let mut salt_bytes = [0u8; password_hash::Salt::MAX_LENGTH];
-    let salt = salt.into().decode_b64(&mut salt_bytes)?;
-    Output::init_with(output_len, |out| {
-        buffer.with(argon2.params().block_count(), |blocks| {
-            Ok(argon2.hash_password_into_with_memory(secret.as_bytes(), salt, out, blocks)?)
-        })
-    })
+    let mut bytes = [0u8; Output::MAX_LENGTH];
+    let out = bytes
+        .get_mut(..output_len)
+        .ok_or(password_hash::Error::OutputSize)?;
+    buffer.with(argon2.params().block_count(), |blocks| {
+        argon2.hash_password_into_with_memory(secret.as_bytes(), salt, out, blocks)
+    })?;
+    Ok(Output::new(&bytes[..output_len])?)
 }
 
 #[cfg(test)]
@@ -577,9 +580,8 @@ mod tests {
 
     #[test]
     fn hashes_of_the_plain_crate_api_verify_and_the_reverse() {
-        let salt = SaltString::generate(&mut OsRng);
         let plain = Argon2::default()
-            .hash_password(b"pass phrase", &salt)
+            .hash_password(b"pass phrase")
             .unwrap()
             .to_string();
         assert!(verify_password("pass phrase", &plain).unwrap());
@@ -609,7 +611,6 @@ mod tests {
 
     #[test]
     fn hashes_with_other_parameters_verify_within_the_memory_limit() {
-        let salt = SaltString::generate(&mut OsRng);
         let mut buffer = Buffer::default();
         for (algorithm, version, m, t, p, len) in [
             (Algorithm::Argon2id, Version::V0x13, 8 * 1024, 3, 1, 32),
@@ -619,7 +620,7 @@ mod tests {
         ] {
             let params = Params::new(m, t, p, Some(len)).unwrap();
             let stored = Argon2::new(algorithm, version, params)
-                .hash_password(b"pw", &salt)
+                .hash_password(b"pw")
                 .unwrap()
                 .to_string();
             assert!(verify_in(&mut buffer, "pw", &stored).unwrap(), "{stored}");
@@ -630,7 +631,7 @@ mod tests {
 
         let params = Params::new(MAX_STORED_M_COST + 1024, 1, 1, None).unwrap();
         let large = Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password(b"pw", &salt)
+            .hash_password(b"pw")
             .unwrap()
             .to_string();
         assert!(!verify_in(&mut buffer, "pw", &large).unwrap());

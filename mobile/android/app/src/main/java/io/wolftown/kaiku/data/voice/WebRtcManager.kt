@@ -264,7 +264,7 @@ class WebRtcManager @Inject constructor(
      * [createPublisherOffer]. Safe to call multiple times (every join does);
      * the factory is created once per process and never disposed here.
      */
-    suspend fun initialize() = initMutex.withLock {
+    suspend fun initialize(): Unit = initMutex.withLock {
         if (factory != null) return
         factory = factoryProvider.get()
     }
