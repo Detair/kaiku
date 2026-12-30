@@ -301,7 +301,7 @@ async fn bootstrap_reminder_every_30_days(pool: PgPool) {
 }
 
 /// The migration that stores recovery codes as a keyed hash.
-const KEYED_CODES: i64 = 20_261_230_000_000;
+const KEYED_CODES: i64 = 20_261_230_000_100;
 
 /// The old codes are gone, and a request started with one ends when it is
 /// finished; one that used no code goes on.
