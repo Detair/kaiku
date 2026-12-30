@@ -398,6 +398,9 @@ jobs:
           echo "version label: $label"
           test "$label" = "$VERSION"
 
+      - name: Smoke test - many sign-ins at once in 256 MB
+        run: scripts/smoke_sign_in_load.sh kaiku-server:smoke
+
       # Dry runs export too, so the hand-off to push-image is exercised.
       - name: Export smoke-tested image
         run: |

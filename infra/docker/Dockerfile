@@ -85,6 +85,9 @@ RUN chown -R 1001:0 /app && chmod -R g=u /app
 
 USER 1001
 
+# Large blocks (128 KiB and more) go straight back to the system when freed.
+ENV MALLOC_MMAP_THRESHOLD_=131072
+
 # Expose HTTP port
 EXPOSE 8080
 

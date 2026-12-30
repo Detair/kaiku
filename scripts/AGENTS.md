@@ -10,6 +10,7 @@ Build, development, and utility scripts for the project.
 - `generate_release_notes.py` - Builds standardized milestone release notes
 - `release_version.py` - Single source of the release version (parse/bump/check/android-code); CI runs `check`
 - `verify_updater_signatures.py` - Publish gate: verifies every `latest.json` signature against `plugins.updater.pubkey` (needs `minisign`)
+- `smoke_sign_in_load.sh` - Runs a server image with 256 MB of memory under many sign-ins at once (release smoke test; locally with `CONTAINER_CLI=podman`)
 - `bump-version.sh` - Bumps the version in all version files: `scripts/bump-version.sh X.Y.Z[-rc.N]`
 - `tests/` - stdlib `unittest` tests for scripts (`python3 -m unittest discover -s scripts/tests -v`)
 

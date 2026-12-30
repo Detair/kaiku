@@ -54,6 +54,7 @@ services:
       # passkeys are bound to it (changing the domain later invalidates them).
       - PUBLIC_URL=https://${DOMAIN:?set DOMAIN}
       - AUTH_HMAC_KEY=${AUTH_HMAC_KEY:-}
+      - AUTH_KDF_CONCURRENCY=${AUTH_KDF_CONCURRENCY:-}
       - PASSKEY_ANDROID_APP_IDS=${PASSKEY_ANDROID_APP_IDS:-}
       - PASSKEY_ANDROID_CERT_SHA256=${PASSKEY_ANDROID_CERT_SHA256:-}
       - PASSKEY_ALLOW_RP_ID_CHANGE=${PASSKEY_ALLOW_RP_ID_CHANGE:-}

@@ -602,6 +602,28 @@ def check_uploads_guardrails(content: str, errors: list[str]) -> None:
     )
 
 
+SERVER_SRC = ROOT / "server/src"
+# The one file that may run password hashing (a fixed number of jobs at a time).
+KDF_MODULE = "auth/kdf.rs"
+KDF_TOKENS = re.compile(r"\bArgon2|\bargon2::|\b(?:hash|verify)_password\s*\(")
+
+
+def check_kdf_module(sources: dict[str, str], errors: list[str]) -> None:
+    """All password and token hashing goes through server/src/auth/kdf.rs."""
+    if KDF_MODULE not in sources:
+        errors.append(f"server/src/{KDF_MODULE}: missing (all password hashing lives there)")
+    for name, text in sorted(sources.items()):
+        if name == KDF_MODULE:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            match = KDF_TOKENS.search(line)
+            if match:
+                errors.append(
+                    f"server/src/{name}:{number}: '{match.group(0)}' outside auth/kdf.rs; "
+                    "use kdf::hash, kdf::verify or kdf::verify_account"
+                )
+
+
 def load_plist(path: Path, label: str, errors: list[str]) -> dict:
     text = read_text(path, errors)
     if not text:
@@ -698,6 +720,11 @@ def main() -> int:
         check_setup_integration_guardrails(setup_integration_text, errors)
     if uploads_http_text:
         check_uploads_guardrails(uploads_http_text, errors)
+
+    check_kdf_module(
+        {p.relative_to(SERVER_SRC).as_posix(): read_text(p, errors) for p in SERVER_SRC.rglob("*.rs")},
+        errors,
+    )
 
     check_macos_bundle(errors)
 
