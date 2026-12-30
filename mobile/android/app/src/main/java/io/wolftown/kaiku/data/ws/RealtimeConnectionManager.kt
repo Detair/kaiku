@@ -87,8 +87,16 @@ class RealtimeConnectionManager internal constructor(
          */
         const val FOREGROUND_PONG_TIMEOUT_MS = 10_000L
 
-        /** Retry delay for the proactive refresh after a network error. */
-        internal const val REFRESH_RETRY_MS = 30_000L
+        /**
+         * Retry delay for the proactive refresh after a network error. Short: if only the
+         * answer was lost, the server repeats it for two minutes and then takes the old
+         * token for a stolen one.
+         */
+        internal const val REFRESH_RETRY_MS = 5_000L
+
+        /** After this many failures in a row the retries slow down to [REFRESH_SLOW_RETRY_MS]. */
+        internal const val REFRESH_QUICK_RETRIES = 20
+        internal const val REFRESH_SLOW_RETRY_MS = 30_000L
 
         /** Lower bound between proactive refreshes, so a short-lived token cannot cause a hot loop. */
         internal const val MIN_REFRESH_DELAY_MS = 10_000L
@@ -108,6 +116,7 @@ class RealtimeConnectionManager internal constructor(
         data class ForegroundProbeDue(val generation: Int, val pongsAtSend: Long) : Input
         data class ConnectTimeoutDue(val generation: Int) : Input
         data class RefreshDue(val generation: Int) : Input
+        data object RefreshOwed : Input
         data class CloseForLogout(val sessionId: Long?, val done: CompletableDeferred<Unit>) : Input
     }
 
@@ -139,6 +148,7 @@ class RealtimeConnectionManager internal constructor(
     private var connectTimeoutGeneration = 0
     private var refreshJob: Job? = null
     private var refreshGeneration = 0
+    private var refreshFailures = 0
 
     /**
      * Session id closed by [closeForLogout]. While it is still the current
@@ -170,6 +180,7 @@ class RealtimeConnectionManager internal constructor(
         scope.launch { socket.connectionState.collect { inbox.send(Input.Socket(it)) } }
         scope.launch { socket.events.collect { inbox.send(Input.Server(it)) } }
         scope.launch { connectivity.isConnected.collect { inbox.send(Input.Online(it)) } }
+        scope.launch { refresher.refreshOwed.collect { if (it) inbox.send(Input.RefreshOwed) } }
         scope.launch { connectivity.networkId.collect { inbox.send(Input.NetworkChanged(it)) } }
     }
 
@@ -239,6 +250,8 @@ class RealtimeConnectionManager internal constructor(
             }
             is Input.ConnectTimeoutDue -> if (input.generation == connectTimeoutGeneration) onConnectTimeout()
             is Input.RefreshDue -> if (input.generation == refreshGeneration) onRefreshDue()
+            // A request elsewhere (a 401) refreshed without an answer: do not wait for the expiry.
+            Input.RefreshOwed -> if (isLoggedIn()) scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
             is Input.CloseForLogout -> try {
                 onCloseForLogout(input.sessionId)
             } finally {
@@ -640,6 +653,10 @@ class RealtimeConnectionManager internal constructor(
 
     private fun scheduleTokenRefresh(minDelayMs: Long) {
         cancelTokenRefresh()
+        if (refresher.refreshOwed.value) {
+            launchRefresh(if (refreshFailures <= REFRESH_QUICK_RETRIES) REFRESH_RETRY_MS else REFRESH_SLOW_RETRY_MS)
+            return
+        }
         val dueIn = tokenStorage.getAccessTokenExpiresAtMillis() - REFRESH_LEAD_MS - expiryClock.nowMillis()
         val delayMs = dueIn.coerceAtLeast(minDelayMs)
         launchRefresh(delayMs)
@@ -663,10 +680,14 @@ class RealtimeConnectionManager internal constructor(
         refreshJob = null
         if (!isLoggedIn()) return
         when (refresher.ensureFresh(REFRESH_LEAD_MS)) {
-            RefreshResult.SUCCESS -> scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
+            RefreshResult.SUCCESS -> {
+                refreshFailures = 0
+                scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
+            }
             RefreshResult.NETWORK_ERROR -> {
                 cancelTokenRefresh()
-                launchRefresh(REFRESH_RETRY_MS)
+                refreshFailures++
+                launchRefresh(if (refreshFailures <= REFRESH_QUICK_RETRIES) REFRESH_RETRY_MS else REFRESH_SLOW_RETRY_MS)
             }
             RefreshResult.AUTH_REJECTED, RefreshResult.NO_SESSION -> stopAfterSessionEnded()
         }
