@@ -1203,8 +1203,8 @@ fn add_ms(now: u64, d: Duration) -> u64 {
 
 /// Keep the access token fresh while signed in. Only a rejected refresh
 /// token (`Expired`) ends the session; network errors and 5xx keep the stored
-/// token and retry after `retry_delay` (later `slow_retry_delay`). Results reach the webview through
-/// [`SessionManager::subscribe`], like refreshes from any other path.
+/// token and retry after `retry_delay` (later `slow_retry_delay`). Results reach the webview
+/// through [`SessionManager::subscribe`], like refreshes from any other path.
 pub async fn run_refresh_loop(mgr: Arc<SessionManager>, timing: SchedulerTiming) {
     let mut hold_until: Option<u64> = None;
     let mut failures: u32 = 0;
