@@ -40,6 +40,8 @@ pub struct RateLimits {
     pub approval_login: LimitConfig,
     /// Public enrolment and device-key sign-in per IP (`RATE_LIMIT_AUTH_FLOW`).
     pub auth_flow: LimitConfig,
+    /// The start of an account request per IP (`RATE_LIMIT_AUTH_REQUEST_START`).
+    pub auth_request_start: LimitConfig,
     /// Public passkey endpoints per IP (`RATE_LIMIT_AUTH_PASSKEY`, B.5).
     pub auth_passkey: LimitConfig,
     /// Write operations (create/update/delete)
@@ -134,6 +136,10 @@ impl Default for RateLimits {
                 requests: 60,
                 window_secs: 60,
             },
+            auth_request_start: LimitConfig {
+                requests: 5,
+                window_secs: 60,
+            },
             auth_passkey: LimitConfig {
                 requests: 60,
                 window_secs: 60,
@@ -206,6 +212,7 @@ impl RateLimitConfig {
     /// - `RATE_LIMIT_AUTH_REGISTER`: Register limit as "`requests,window_secs`"
     /// - `RATE_LIMIT_AUTH_PASSWORD_RESET`: Password reset limit as "`requests,window_secs`"
     /// - `RATE_LIMIT_AUTH_OTHER`: Other auth limit as "`requests,window_secs`"
+    /// - `RATE_LIMIT_AUTH_REQUEST_START`: Account request starts as "`requests,window_secs`"
     /// - `RATE_LIMIT_WRITE`: Write limit as "`requests,window_secs`"
     /// - `RATE_LIMIT_SOCIAL`: Social limit as "`requests,window_secs`"
     /// - `RATE_LIMIT_READ`: Read limit as "`requests,window_secs`"
@@ -294,6 +301,11 @@ impl RateLimitConfig {
         if let Some(val) = get("RATE_LIMIT_AUTH_FLOW") {
             if let Some(limit) = parse_limit_config(&val) {
                 config.limits.auth_flow = limit;
+            }
+        }
+        if let Some(val) = get("RATE_LIMIT_AUTH_REQUEST_START") {
+            if let Some(limit) = parse_limit_config(&val) {
+                config.limits.auth_request_start = limit;
             }
         }
         if let Some(val) = get("RATE_LIMIT_AUTH_PASSKEY") {
@@ -429,9 +441,19 @@ mod tests {
         let limits = RateLimits::default();
         assert_eq!(limits.auth_login.requests, 3);
         assert_eq!(limits.auth_login.window_secs, 60);
+        assert_eq!(limits.auth_request_start.requests, 5);
+        assert_eq!(limits.auth_request_start.window_secs, 60);
         assert_eq!(limits.read.requests, 2000);
         assert_eq!(limits.failed_auth.max_failures, 10);
         assert_eq!(limits.failed_auth.block_duration_secs, 900);
+    }
+
+    #[test]
+    fn account_request_starts_have_their_own_variable() {
+        let config = RateLimitConfig::from_env_map(&[("RATE_LIMIT_AUTH_REQUEST_START", "7,30")]);
+        assert_eq!(config.limits.auth_request_start.requests, 7);
+        assert_eq!(config.limits.auth_request_start.window_secs, 30);
+        assert_eq!(config.limits.auth_flow.requests, 60);
     }
 
     #[test]

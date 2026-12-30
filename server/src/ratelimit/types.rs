@@ -19,6 +19,9 @@ pub enum RateLimitCategory {
     ApprovalLogin,
     /// Public enrolment and device-key sign-in routes per IP (never IP-blocked).
     AuthFlow,
+    /// The start of an account request (`POST /auth/account-requests`) per
+    /// IP; the routes of a started request stay on `AuthFlow`.
+    AuthRequestStart,
     /// Public passkey endpoints (ceremonies, desktop flows, redemption) per
     /// IP, and passkey routes per user; never feeds or checks the
     /// failed-login IP block (B.5).
@@ -56,6 +59,7 @@ impl RateLimitCategory {
             Self::AuthOther => "auth_other",
             Self::ApprovalLogin => "approval_login",
             Self::AuthFlow => "auth_flow",
+            Self::AuthRequestStart => "auth_request_start",
             Self::AuthPasskey => "auth_passkey",
             Self::Write => "write",
             Self::Social => "social",
@@ -85,6 +89,7 @@ impl RateLimitCategory {
                 | Self::AuthOther
                 | Self::ApprovalLogin
                 | Self::AuthFlow
+                | Self::AuthRequestStart
                 | Self::AuthPasskey
                 | Self::FailedAuth
         )
@@ -95,7 +100,7 @@ impl RateLimitCategory {
     pub const fn is_sign_in_flow(&self) -> bool {
         matches!(
             self,
-            Self::ApprovalLogin | Self::AuthFlow | Self::AuthPasskey
+            Self::ApprovalLogin | Self::AuthFlow | Self::AuthRequestStart | Self::AuthPasskey
         )
     }
 
@@ -109,6 +114,7 @@ impl RateLimitCategory {
             Self::AuthOther,
             Self::ApprovalLogin,
             Self::AuthFlow,
+            Self::AuthRequestStart,
             Self::AuthPasskey,
             Self::Write,
             Self::Social,
@@ -137,6 +143,7 @@ mod outage_policy_tests {
             RateLimitCategory::AuthOther,
             RateLimitCategory::ApprovalLogin,
             RateLimitCategory::AuthFlow,
+            RateLimitCategory::AuthRequestStart,
             RateLimitCategory::AuthPasskey,
             RateLimitCategory::FailedAuth,
         ] {

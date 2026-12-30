@@ -1,7 +1,5 @@
 //! HTTP handlers for bot application management.
 
-use argon2::password_hash::PasswordHasher;
-use argon2::Argon2;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -15,7 +13,7 @@ use super::types::{
     ApplicationResponse, ApplicationRow, BotTokenResponse, CreateApplicationRequest,
     UpdateIntentsRequest,
 };
-use crate::auth::AuthUser;
+use crate::auth::{kdf, AuthUser};
 
 /// Create a new bot application.
 #[utoipa::path(
@@ -175,7 +173,11 @@ pub async fn create_bot(
     State(pool): State<PgPool>,
     Path(app_id): Path<Uuid>,
     claims: AuthUser,
-) -> Result<(StatusCode, Json<BotTokenResponse>), (StatusCode, String)> {
+) -> Result<(StatusCode, Json<BotTokenResponse>), BotError> {
+    // A place for hashing the token first: nothing waits for one while the
+    // transaction below holds its row.
+    let place = kdf::admit(kdf::Lane::Interactive).await?;
+
     // Start a transaction to prevent race conditions
     let mut tx = pool.begin().await.map_err(BotError::Database)?;
 
@@ -196,12 +198,12 @@ pub async fn create_bot(
 
     // Check ownership
     if app.owner_id != claims.id {
-        return Err(BotError::Forbidden.into());
+        return Err(BotError::Forbidden);
     }
 
     // Check if bot user already exists (inside transaction to prevent TOCTOU)
     if app.bot_user_id.is_some() {
-        return Err(BotError::BotAlreadyCreated.into());
+        return Err(BotError::BotAlreadyCreated);
     }
 
     // Create bot user first to get bot_user_id
@@ -229,18 +231,7 @@ pub async fn create_bot(
     // Create full token: "bot_user_id.secret" for indexed authentication
     let token = format!("{}.{token_secret}", bot_user.id);
 
-    // Hash the full token using Argon2id with proper CSPRNG salt
-    let argon2 = Argon2::default();
-    let token_hash = argon2
-        .hash_password(token.as_bytes())
-        .map_err(|e| {
-            tracing::error!("Failed to hash bot token: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to hash token".to_string(),
-            )
-        })?
-        .to_string();
+    let token_hash = place.hash(&token).await?;
 
     // Update application with bot_user_id and token_hash
     sqlx::query!(
@@ -286,7 +277,11 @@ pub async fn reset_bot_token(
     State(pool): State<PgPool>,
     Path(app_id): Path<Uuid>,
     claims: AuthUser,
-) -> Result<Json<BotTokenResponse>, (StatusCode, String)> {
+) -> Result<Json<BotTokenResponse>, BotError> {
+    // A place for hashing the token first: nothing waits for one while the
+    // transaction below holds its row.
+    let place = kdf::admit(kdf::Lane::Interactive).await?;
+
     // Start transaction to prevent race conditions
     let mut tx = pool.begin().await.map_err(BotError::Database)?;
 
@@ -307,16 +302,11 @@ pub async fn reset_bot_token(
 
     // Check ownership
     if app.owner_id != claims.id {
-        return Err(BotError::Forbidden.into());
+        return Err(BotError::Forbidden);
     }
 
     // Check if bot user exists
-    let bot_user_id = app.bot_user_id.ok_or_else(|| {
-        (
-            StatusCode::BAD_REQUEST,
-            "Bot user not created yet".to_string(),
-        )
-    })?;
+    let bot_user_id = app.bot_user_id.ok_or(BotError::BotNotCreated)?;
 
     // Generate token secret
     let token_secret = Uuid::new_v4().to_string();
@@ -324,18 +314,7 @@ pub async fn reset_bot_token(
     // Create full token: "bot_user_id.secret" for indexed authentication
     let token = format!("{bot_user_id}.{token_secret}");
 
-    // Hash the token with proper CSPRNG salt
-    let argon2 = Argon2::default();
-    let token_hash = argon2
-        .hash_password(token.as_bytes())
-        .map_err(|e| {
-            tracing::error!("Failed to hash bot token: {}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Failed to hash token".to_string(),
-            )
-        })?
-        .to_string();
+    let token_hash = place.hash(&token).await?;
 
     // Update token_hash within transaction
     sqlx::query!(

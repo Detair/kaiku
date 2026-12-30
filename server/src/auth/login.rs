@@ -26,13 +26,12 @@ use super::oidc::{
     resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcHandoffGrant,
     OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
 };
-use super::password::verify_password;
 use super::session_issue::SessionClient;
 use super::types::{
     AuthResponse, LoginRequest, LogoutRequest, OidcAuthorizeQuery, OidcCallbackQuery,
     OidcHandoffExchangeRequest,
 };
-use super::{cookies, hash_token, queries};
+use super::{cookies, hash_token, kdf, queries};
 use crate::api::AppState;
 use crate::db::{
     self, find_session_by_token_hash, find_user_by_id, find_user_by_username,
@@ -51,7 +50,7 @@ pub const fn neutral_answer() -> AuthError {
 /// creates a `password` login attempt and answers 202 `LoginStep`
 /// (`confirmation_required` with an active key device and `may_approve`,
 /// else `totp_required` with an active TOTP); everything else gets the
-/// neutral answer after one Argon2 verify.
+/// neutral answer after one password check.
 ///
 /// POST /auth/login
 #[utoipa::path(
@@ -63,6 +62,7 @@ pub const fn neutral_answer() -> AuthError {
         (status = 202, description = "Confirm on the phone or with TOTP", body = super::login_attempts::types::LoginStep),
         (status = 400, description = "CLIENT_OUTDATED (mfa_code, or a native client without client_challenge)"),
         (status = 401, description = "INVALID_CREDENTIALS (the neutral answer)"),
+        (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
     security(()),
 )]
@@ -98,12 +98,14 @@ pub async fn login(
         super::login_attempts::handlers::binding(&headers, body.client_challenge.as_deref())?;
 
     // B.5: the per-account counter (unknown usernames count alike, DC15)
-    // reserves this try before the password is checked.
+    // reserves this try before the password is checked, and only once a
+    // place for the check is free: a busy answer has counted nothing.
     let counter = crate::ratelimit::account::CounterKey::password(&body.username);
     let limiter = crate::ratelimit::account::AccountLimiter::new(&state.redis);
+    let place = admit_password(&state.redis, &counter, kdf::Lane::Interactive).await?;
     let reserved = reserve_password(&state.redis, &counter).await?;
 
-    // Always one Argon2 verify (a dummy hash for unknown users, the system
+    // Always one password check (a dummy hash for unknown users, the system
     // account and passwordless accounts), so the work is the same.
     let user_opt = match find_user_by_username(&state.db, &body.username).await {
         Ok(u) => u,
@@ -114,16 +116,15 @@ pub async fn login(
             return Err(e.into());
         }
     };
-    let stored_hash = user_opt
-        .as_ref()
-        .and_then(|u| u.password_hash.clone())
-        .unwrap_or_else(|| super::password::DUMMY_PASSWORD_HASH.clone());
-    let password = body.password.clone();
-    let password_valid = tokio::task::spawn_blocking(move || {
-        verify_password(&password, &stored_hash).unwrap_or(false)
-    })
-    .await
-    .map_err(|e| AuthError::Internal(format!("password check failed: {e}")))?;
+    let stored_hash = user_opt.as_ref().and_then(|u| u.password_hash.as_deref());
+    let password_valid = match place.verify_account(&body.password, stored_hash).await {
+        Ok(valid) => valid,
+        Err(e) => {
+            // The check failed on the server: the try goes back.
+            let _ = limiter.give_back(&counter, &reserved).await;
+            return Err(e.into());
+        }
+    };
 
     let typed_account = user_opt.as_ref().filter(|u| !u.is_system).map(|u| u.id);
     let user = match user_opt {
@@ -222,6 +223,32 @@ pub async fn password_next_step(
     .await?
     .unwrap_or(false);
     Ok(same.then_some((step, generation)))
+}
+
+/// Take a place for one password check of the name behind `counter`, before
+/// its try is reserved ([`reserve_password`]).
+///
+/// 429 `TOO_MANY_ATTEMPTS` while the name's delay runs (so it does not wait
+/// for a place), 503 when Valkey fails or every place stays taken. Nothing is
+/// counted here, so none of these answers changes the counter.
+pub async fn admit_password(
+    redis: &fred::clients::Client,
+    counter: &crate::ratelimit::account::CounterKey,
+    lane: kdf::Lane,
+) -> AuthResult<kdf::Place> {
+    match crate::ratelimit::account::AccountLimiter::new(redis)
+        .check(counter)
+        .await
+    {
+        Ok(Ok(())) => Ok(kdf::admit(lane).await?),
+        Ok(Err(d)) => {
+            tracing::warn!(retry_after = d.retry_after, "password check delayed (B.5)");
+            Err(AuthError::TooManyAttempts {
+                retry_after: d.retry_after,
+            })
+        }
+        Err(_) => Err(AuthError::ServiceUnavailable),
+    }
 }
 
 /// B.5: reserve one password try on `counter` before the password is

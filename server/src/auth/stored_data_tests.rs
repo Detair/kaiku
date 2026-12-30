@@ -5,6 +5,8 @@
 
 use webauthn_rs::prelude::{Passkey, PasskeyAuthentication, PublicKeyCredential, Url};
 
+use super::kdf::{self, Lane};
+
 const FIXTURES: &str = include_str!("stored_data_v1.txt");
 
 fn get(name: &str) -> &'static str {
@@ -17,19 +19,28 @@ fn get(name: &str) -> &'static str {
         .unwrap_or_else(|| panic!("missing fixture {name}"))
 }
 
-#[test]
-fn password_hash_from_argon2_0_5_verifies() {
+/// Passwords and bot tokens are stored in this one form; both ways a request
+/// checks one, in buffers that earlier jobs used.
+#[tokio::test]
+async fn password_hash_from_argon2_0_5_verifies() {
     let hash = get("password_hash");
-    assert!(super::password::verify_password("golden password 1", hash).unwrap());
-    assert!(!super::password::verify_password("golden password 2", hash).unwrap());
+    let lane = Lane::Interactive;
+    for _ in 0..2 {
+        for (secret, right) in [("golden password 1", true), ("golden password 2", false)] {
+            assert_eq!(kdf::verify(lane, secret, hash).await.unwrap(), right);
+            let account = kdf::verify_account(lane, secret, Some(hash)).await;
+            assert_eq!(account.unwrap(), right);
+        }
+        kdf::hash(lane, "another password").await.unwrap();
+    }
 }
 
-#[test]
-fn new_password_hashes_keep_the_old_cost() {
+#[tokio::test]
+async fn new_password_hashes_keep_the_old_cost() {
     // `$argon2id$v=19$m=..,t=..,p=..$`: a changed default would also split the
     // login timing of old and new accounts.
     let head = |h: &str| h.split('$').take(4).collect::<Vec<_>>().join("$");
-    let new = super::password::hash_password("x").unwrap();
+    let new = kdf::hash(Lane::Interactive, "x").await.unwrap();
     assert_eq!(head(&new), head(get("password_hash")));
 }
 

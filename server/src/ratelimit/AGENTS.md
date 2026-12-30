@@ -37,6 +37,7 @@ pub enum RateLimitCategory {
     BotGateway,     // AuthLogin limits, own bucket; own failure block (record_bot_gateway_failure / is_bot_gateway_blocked)
     AuthRegister,   // 3 req/3600s per IP (prevent mass account creation)
     AuthOther,      // 10 req/60s per IP (token refresh, OIDC)
+    AuthRequestStart, // 5 req/60s per IP (starting an account request; the rest of it is AuthFlow)
     Write,          // 30 req/60s per user (API mutations)
     Social,         // 20 req/60s per user (friend requests)
     WebSocket,      // 1 connection/60s per user (prevent connection spam)
@@ -242,7 +243,7 @@ response.headers_mut().insert(
 ```
 **HTTP Status**: `429 Too Many Requests`
 
-The v1.0 sign-in categories (`ApprovalLogin`, `AuthFlow`, `AuthPasskey`) answer the same body with
+The v1.0 sign-in categories (`ApprovalLogin`, `AuthFlow`, `AuthRequestStart`, `AuthPasskey`) answer the same body with
 `"error": "TOO_MANY_ATTEMPTS"` (contract "Errors"); every other category keeps `RATE_LIMITED`.
 Both set `Retry-After`.
 

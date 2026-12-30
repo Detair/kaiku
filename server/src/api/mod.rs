@@ -405,7 +405,7 @@ pub fn create_router(state: AppState) -> Router {
         // Bot Gateway WebSocket (uses bot token auth). The login's IP limit
         // and failed-auth block, but in their own bucket and block (the
         // handler checks it): bots and people behind one address cannot
-        // lock each other out. The token check runs Argon2, so
+        // lock each other out. The token check is expensive, so
         // unauthenticated attempts must be bounded.
         .route(
             "/api/gateway/bot",

@@ -211,6 +211,7 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::ElevationRequired,
         AuthError::CannotUnlinkLastIdentity,
         AuthError::ServiceUnavailable,
+        AuthError::Busy,
         AuthError::MfaCodeRequired,
         AuthError::ReauthUnavailable,
         AuthError::ReauthOidcRequired,

@@ -9,7 +9,6 @@ use super::ctx::AuthCtx;
 use super::error::{AuthError, AuthResult};
 use super::factors::Factor;
 use super::middleware::AuthUser;
-use super::password::hash_password;
 use super::queries;
 use super::step_up::{self, StepUpAction, StepUpTarget};
 use super::types::{
@@ -355,11 +354,7 @@ pub async fn update_password(
         },
     )
     .map_err(AuthError::PasswordRejected)?;
-    let password = body.new_password.clone();
-    let new_hash = tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|e| AuthError::Internal(format!("password hashing failed: {e}")))?
-        .map_err(|_| AuthError::PasswordHash)?;
+    let new_hash = super::kdf::hash(super::kdf::Lane::Interactive, &body.new_password).await?;
 
     let mut tx = state.db.begin().await?;
     lock_accounts(&mut tx, &[auth_user.id]).await?;

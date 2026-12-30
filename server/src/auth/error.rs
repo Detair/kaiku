@@ -141,6 +141,11 @@ pub enum AuthError {
     #[error("Service temporarily unavailable")]
     ServiceUnavailable,
 
+    /// Too many password checks run at once (`kdf`): the same answer for
+    /// every account, 503 `SERVICE_UNAVAILABLE` with `Retry-After`.
+    #[error("The server is busy. Please try again in a moment.")]
+    Busy,
+
     /// Re-authentication needs a TOTP code because the account has MFA on.
     #[error("Your authenticator code is required")]
     MfaCodeRequired,
@@ -330,6 +335,17 @@ impl From<crate::db::ValkeyUnavailable> for AuthError {
     }
 }
 
+impl From<super::kdf::KdfError> for AuthError {
+    fn from(e: super::kdf::KdfError) -> Self {
+        use super::kdf::KdfError;
+        match e {
+            KdfError::Busy => Self::Busy,
+            KdfError::Hash(_) => Self::PasswordHash,
+            KdfError::Task(e) => Self::Internal(format!("password job failed: {e}")),
+        }
+    }
+}
+
 /// Error response body for JSON responses.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ErrorResponse {
@@ -376,7 +392,9 @@ impl AuthError {
             Self::NotAdmin => (StatusCode::FORBIDDEN, "NOT_ADMIN"),
             Self::ElevationRequired => (StatusCode::FORBIDDEN, "ELEVATION_REQUIRED"),
             Self::CannotUnlinkLastIdentity => (StatusCode::CONFLICT, "CANNOT_UNLINK_LAST_IDENTITY"),
-            Self::ServiceUnavailable => (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE"),
+            Self::ServiceUnavailable | Self::Busy => {
+                (StatusCode::SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE")
+            }
             Self::MfaCodeRequired => (StatusCode::BAD_REQUEST, "MFA_CODE_REQUIRED"),
             Self::ReauthUnavailable => (StatusCode::BAD_REQUEST, "REAUTH_UNAVAILABLE"),
             Self::ReauthOidcRequired => (StatusCode::BAD_REQUEST, "REAUTH_OIDC_REQUIRED"),
@@ -505,7 +523,12 @@ impl IntoResponse for AuthError {
             });
             (status, body).into_response()
         };
-        if let Self::TooManyAttempts { retry_after } = self {
+        let retry_after = match self {
+            Self::TooManyAttempts { retry_after } => Some(retry_after),
+            Self::Busy => Some(super::kdf::BUSY_RETRY_AFTER_SECS),
+            _ => None,
+        };
+        if let Some(retry_after) = retry_after {
             response
                 .headers_mut()
                 .insert(axum::http::header::RETRY_AFTER, retry_after.into());

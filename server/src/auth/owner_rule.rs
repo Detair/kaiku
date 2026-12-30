@@ -170,7 +170,8 @@ pub async fn authorize(
                 })
             }
             Part2Factor::RecoveryCode(code) => {
-                if super::recovery_codes::consume_tx(conn, t.subject, &code).await? {
+                if super::recovery_codes::consume_tx(conn, ctx.hmac_key(), t.subject, &code).await?
+                {
                     Ok(OwnerAuthority::Part2 {
                         factor: "recovery_code",
                         session_id: auth.session_id,

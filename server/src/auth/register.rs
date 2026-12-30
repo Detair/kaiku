@@ -10,7 +10,6 @@ use validator::Validate;
 use super::client_class::ClientClass;
 use super::ctx::AuthCtx;
 use super::error::{AuthError, AuthResult};
-use super::password::hash_password;
 use super::queries;
 use super::types::{RegisterRequest, RegisterResponse};
 use crate::api::AppState;
@@ -145,13 +144,7 @@ pub async fn register(
                 },
             )
             .map_err(AuthError::PasswordRejected)?;
-            let password = password.to_string();
-            Some(
-                tokio::task::spawn_blocking(move || hash_password(&password))
-                    .await
-                    .map_err(|e| AuthError::Internal(format!("password hashing failed: {e}")))?
-                    .map_err(|_| AuthError::PasswordHash)?,
-            )
+            Some(super::kdf::hash(super::kdf::Lane::Interactive, password).await?)
         }
         None => None,
     };

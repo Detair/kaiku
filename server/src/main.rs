@@ -47,6 +47,9 @@ async fn run(stop: CancellationToken, serving: CancellationToken) -> Result<()> 
     dotenvy::dotenv().ok();
     let config = config::Config::from_env()?;
 
+    // How many password checks run at a time, before anything can ask for one.
+    vc_server::auth::kdf::configure(config.auth_kdf_concurrency);
+
     // Record server start time for uptime reporting in admin summary
     vc_server::admin::observability::init_start_time();
 

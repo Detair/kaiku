@@ -211,12 +211,13 @@ this table explains their role.
 | `PASSKEY_ALLOW_RP_ID_CHANGE` | unset | One-time escape hatch after a domain change (see [Passkeys](../../ops/passkeys.md#the-domain-binds-every-passkey)). |
 | `PASSKEY_ANDROID_APP_IDS` | `io.wolftown.kaiku,io.wolftown.kaiku.simple` | Android package names allowed to use passkeys; `none` turns Android passkeys off. |
 | `PASSKEY_ANDROID_CERT_SHA256` | the built-in official certificate | SHA-256 of the APK signing certificates, comma-separated, hex with or without colons. |
-| `AUTH_HMAC_KEY` | derived from `JWT_PRIVATE_KEY` (HKDF) | 64 hex characters. Keys the hashes of setup links, sign-in tokens, codes and request secrets. Changing it (or the JWT key when it is unset) voids every open sign-in attempt, setup link and account request. |
+| `AUTH_HMAC_KEY` | derived from `JWT_PRIVATE_KEY` (HKDF) | 64 hex characters. Keys the hashes of setup links, sign-in tokens, codes and request secrets. Changing it (or the JWT key when it is unset) voids every open sign-in attempt, setup link and account request, and ends every recovery code; Settings still counts the old codes until new ones are created. |
+| `AUTH_KDF_CONCURRENCY` | `4` | Passwords and bot tokens checked or hashed at a time, 1 to 64; 19 MiB of memory each. Beyond it a few requests wait up to 2 s, the others get 503 with `Retry-After`. |
 | `ACCOUNT_REQUEST_DELAY_HOURS` | `24` | Waiting time of every account request, 24 to 72; anything else refuses startup. |
 | `MAX_SESSIONS_PER_USER` | `50` | Live sessions per account, 1 to 1000; the least recently used session ends beyond it (notice `session_ended_limit`). |
 | `JWT_ACCESS_EXPIRY` / `JWT_REFRESH_EXPIRY` | `900` / `604800` | Access token 15 min; refresh inactivity 7 days. The absolute caps (web 30 days, desktop and Android 90 days) are fixed in code. |
 | `COOKIE_SECURE` | on in release builds | With it the browser cookies are `__Secure-kaiku_refresh`, `__Secure-kaiku_attempt`, `__Secure-kaiku_request`, `__Secure-kaiku_ticket`, `__Secure-kaiku_enroll`. The refresh cookie is always `SameSite=Strict`. |
-| `RATE_LIMIT_APPROVAL_LOGIN`, `RATE_LIMIT_AUTH_FLOW`, `RATE_LIMIT_AUTH_PASSKEY` | `30,60`, `60,60`, `60,60` | Request limits of the new routes (section 11). |
+| `RATE_LIMIT_APPROVAL_LOGIN`, `RATE_LIMIT_AUTH_FLOW`, `RATE_LIMIT_AUTH_REQUEST_START`, `RATE_LIMIT_AUTH_PASSKEY` | `30,60`, `60,60`, `5,60`, `60,60` | Request limits of the new routes (section 11). |
 
 ### `PASSKEY_ANDROID_CERT_SHA256`, `OFFICIAL_RELEASE_CERT_SHA256` and `assetlinks.json`
 
@@ -730,7 +731,8 @@ consumed even when the second factor then fails (that failure counts on the fact
 | `AUTH_LOGIN` | 3 per 60 s per IP | `POST /auth/login` | plus the failed-auth block |
 | failed-auth block (`RATE_LIMIT_FAILED_AUTH`) | 10 failures in 300 s → blocked 900 s | `/auth/login`, `/auth/oidc/desktop/exchange` | only password routes; never QR, passkey, device sign-in, setup or attempt routes |
 | `AUTH_OTHER` | 40 per 60 s per IP | refresh, OIDC authorize, callback and exchange, identity link | |
-| `AUTH_FLOW` | 60 per 60 s per IP | login attempts, setup links (`/auth/enrollments/*`), device-key sign-in, registration tickets, account requests | never IP-blocked; 429 `TOO_MANY_ATTEMPTS` |
+| `AUTH_FLOW` | 60 per 60 s per IP | login attempts, setup links (`/auth/enrollments/*`), device-key sign-in, registration tickets, a started account request | never IP-blocked; 429 `TOO_MANY_ATTEMPTS` |
+| `AUTH_REQUEST_START` | 5 per 60 s per IP | `POST /auth/account-requests` (starting a recovery or "Secure my account") | never IP-blocked; 429 `TOO_MANY_ATTEMPTS` |
 | `APPROVAL_LOGIN` | 30 per 60 s per user | `/api/approvals/*` | 429 `TOO_MANY_ATTEMPTS` |
 | `AUTH_PASSKEY` | 60 per 60 s per IP (public) / per user (signed in) | passkey ceremonies, desktop flows and redemption | the desktop ceremony page is outside it; failed passkeys never feed the IP block |
 

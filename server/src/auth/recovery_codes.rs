@@ -1,10 +1,15 @@
 //! Recovery codes (spec B.1 "Recovery codes"; C27 `POST /auth/recovery-codes`).
 //!
 //! 10 single-use codes of 13 RFC 4648 base32 characters (65 bits from the
-//! OS CSPRNG each), shown as `ABCDE-FGHIJ-KLM` and stored only as Argon2id
-//! hashes of the current `recovery_codes_generation`. Their only use is one
-//! factor of an account request (or part 2 of the owner action rule); they
-//! never sign anyone in.
+//! OS CSPRNG each), shown as `ABCDE-FGHIJ-KLM` and stored only as a keyed hash
+//! ([`code_hash`]) with the `recovery_codes_generation` they belong to. A code
+//! is random enough that a fast hash under the server key protects it, and
+//! checking one is a single indexed lookup. Their only use is one factor of
+//! an account request (or part 2 of the owner action rule); they never sign
+//! anyone in.
+//!
+//! The hashes are bound to `AUTH_HMAC_KEY` (or, when it is unset, to the JWT
+//! signing key it is derived from): another key ends every code.
 
 use axum::extract::State;
 use axum::Json;
@@ -12,11 +17,12 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use super::ctx::AuthCtx;
-use super::error::{AuthError, AuthResult};
+use super::error::AuthResult;
 use super::middleware::AuthUser;
 use super::step_up::{self, StepUpAction, StepUpTarget};
 use super::types::{RecoveryCodesCountResponse, RecoveryCodesResponse};
 use crate::api::AppState;
+use crate::approvals::secrets::{keyed_hash, SecretPurpose};
 use crate::security_events::{record, spawn_delivery, Actor, EventType, NewSecurityEvent};
 
 /// Codes per set.
@@ -42,12 +48,32 @@ fn display(raw: &str) -> String {
     format!("{}-{}-{}", &raw[..5], &raw[5..10], &raw[10..])
 }
 
-/// Generate a set: the display forms and their Argon2id hashes.
-///
-/// # Panics
-/// If Argon2 hashing fails (it does not for these inputs).
+/// The stored form of a code: the keyed hash of the account id and the 13
+/// canonical characters.
+fn code_hash(key: &[u8; 32], user_id: Uuid, raw: &str) -> [u8; 32] {
+    let mut input = Vec::with_capacity(16 + CODE_CHARS);
+    input.extend_from_slice(user_id.as_bytes());
+    input.extend_from_slice(raw.as_bytes());
+    keyed_hash(key, SecretPurpose::RecoveryCode, &input)
+}
+
+/// The 13 canonical characters of a typed code, or `None` when it cannot be
+/// one by its form.
+fn canonical(code: &str) -> Option<String> {
+    let raw = normalise(code);
+    (raw.len() == CODE_CHARS && raw.bytes().all(|b| ALPHABET.contains(&b))).then_some(raw)
+}
+
+/// Whether `code` can be a code by its form (it says nothing about any
+/// account).
 #[must_use]
-pub fn generate() -> (Vec<String>, Vec<String>) {
+pub fn is_well_formed(code: &str) -> bool {
+    canonical(code).is_some()
+}
+
+/// Generate a set for `user_id`: the display forms and their stored hashes.
+#[must_use]
+pub fn generate(key: &[u8; 32], user_id: Uuid) -> (Vec<String>, Vec<[u8; 32]>) {
     let mut shown = Vec::with_capacity(CODE_COUNT);
     let mut hashes = Vec::with_capacity(CODE_COUNT);
     while shown.len() < CODE_COUNT {
@@ -56,23 +82,21 @@ pub fn generate() -> (Vec<String>, Vec<String>) {
         if shown.contains(&d) {
             continue;
         }
-        hashes.push(super::hash_password(&raw).expect("argon2 hash of a recovery code"));
+        hashes.push(code_hash(key, user_id, &raw));
         shown.push(d);
     }
     (shown, hashes)
 }
 
 /// Replace the account's set with a new generation (B.7 rule 2) and
-/// return the new codes once. Hashing runs off the async runtime.
+/// return the new codes once.
 #[tracing::instrument(skip(conn, ctx))]
 pub async fn replace_tx(
     conn: &mut PgConnection,
     ctx: &AuthCtx<'_>,
     user_id: Uuid,
 ) -> AuthResult<Vec<String>> {
-    let (shown, hashes) = tokio::task::spawn_blocking(generate)
-        .await
-        .map_err(|e| AuthError::Internal(format!("recovery code generation failed: {e}")))?;
+    let (shown, hashes) = generate(ctx.hmac_key(), user_id);
     let generation =
         super::factors::replace_tx(conn, ctx, user_id, super::factors::Factor::RecoveryCodes)
             .await?;
@@ -87,7 +111,7 @@ pub async fn replace_tx(
         .bind(Uuid::new_v4())
         .bind(user_id)
         .bind(generation)
-        .bind(hash)
+        .bind(hash.as_slice())
         .execute(&mut *conn)
         .await?;
     }
@@ -95,75 +119,58 @@ pub async fn replace_tx(
 }
 
 /// Consume one unused code of the current generation; `false` if none
-/// matches. Lower case, spaces and dashes are accepted. The rows are locked,
-/// so a code is consumed at most once.
-#[tracing::instrument(skip(conn, code))]
-pub async fn consume_tx(conn: &mut PgConnection, user_id: Uuid, code: &str) -> AuthResult<bool> {
-    let raw = normalise(code);
-    let rows: Vec<(Uuid, String)> = sqlx::query_as(
-        "SELECT rc.id, rc.code_hash FROM recovery_codes rc
-           JOIN users u ON u.id = rc.user_id
-          WHERE rc.user_id = $1 AND rc.generation = u.recovery_codes_generation
-            AND rc.used_at IS NULL
-          ORDER BY rc.created_at, rc.id
-          FOR UPDATE OF rc",
-    )
-    .bind(user_id)
-    .fetch_all(&mut *conn)
-    .await?;
-    // Always exactly CODE_COUNT Argon2 checks (padded with the dummy hash):
-    // the time reveals neither the shape, nor how many codes are left, nor
-    // whether the account exists (B.5; `dummy_check` does the same work).
-    let dummy = super::password::DUMMY_PASSWORD_HASH.clone();
-    if raw.len() != CODE_CHARS || !raw.bytes().all(|b| ALPHABET.contains(&b)) {
-        let _ = matching(&raw, vec![dummy; CODE_COUNT]).await?;
-        return Ok(false);
-    }
-    let mut hashes: Vec<String> = rows.iter().map(|(_, h)| h.clone()).collect();
-    let real = hashes.len();
-    hashes.resize(CODE_COUNT.max(real), dummy);
-    let Some(i) = matching(&raw, hashes).await?.filter(|i| *i < real) else {
+/// matches. Lower case, spaces and dashes are accepted. One statement, so a
+/// code is consumed at most once.
+#[tracing::instrument(skip(conn, key, code))]
+pub async fn consume_tx(
+    conn: &mut PgConnection,
+    key: &[u8; 32],
+    user_id: Uuid,
+    code: &str,
+) -> AuthResult<bool> {
+    let Some(raw) = canonical(code) else {
         return Ok(false);
     };
-    sqlx::query("UPDATE recovery_codes SET used_at = NOW() WHERE id = $1")
-        .bind(rows[i].0)
-        .execute(&mut *conn)
-        .await?;
-    Ok(true)
+    Ok(sqlx::query(
+        "UPDATE recovery_codes rc SET used_at = NOW()
+           FROM users u
+          WHERE rc.user_id = $1 AND rc.code_hash = $2 AND rc.used_at IS NULL
+            AND u.id = rc.user_id AND rc.generation = u.recovery_codes_generation",
+    )
+    .bind(user_id)
+    .bind(code_hash(key, user_id, &raw).as_slice())
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        > 0)
 }
 
-/// The id of the unused current-generation code `code` matches, read
-/// without a lock (Fable r2 M-A: no account lock is held during Argon2).
-/// Always exactly `CODE_COUNT` checks.
+/// The id and generation of the unused current-generation code `code`
+/// matches, read without a lock.
+///
+/// A code that cannot be one by its form is
+/// refused without a lookup, for every account alike; any other costs the
+/// same one lookup, also for an account that has no codes or does not exist.
+#[tracing::instrument(skip(pool, key, code))]
 pub async fn find(
-    pool: &sqlx::PgPool,
+    pool: &PgPool,
+    key: &[u8; 32],
     user_id: Uuid,
     code: &str,
 ) -> AuthResult<Option<(Uuid, i64)>> {
-    let raw = normalise(code);
-    // The rows first; the pool connection is back before Argon2 (Fable r3).
-    let rows: Vec<(Uuid, String, i64)> = sqlx::query_as(
-        "SELECT rc.id, rc.code_hash, rc.generation FROM recovery_codes rc
+    let Some(raw) = canonical(code) else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_as(
+        "SELECT rc.id, rc.generation FROM recovery_codes rc
            JOIN users u ON u.id = rc.user_id
           WHERE rc.user_id = $1 AND rc.generation = u.recovery_codes_generation
-            AND rc.used_at IS NULL
-          ORDER BY rc.created_at, rc.id",
+            AND rc.code_hash = $2 AND rc.used_at IS NULL",
     )
     .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    let dummy = super::password::DUMMY_PASSWORD_HASH.clone();
-    if raw.len() != CODE_CHARS || !raw.bytes().all(|b| ALPHABET.contains(&b)) {
-        let _ = matching(&raw, vec![dummy; CODE_COUNT]).await?;
-        return Ok(None);
-    }
-    let mut hashes: Vec<String> = rows.iter().map(|(_, h, _)| h.clone()).collect();
-    let real = hashes.len();
-    hashes.resize(CODE_COUNT.max(real), dummy);
-    Ok(matching(&raw, hashes)
-        .await?
-        .filter(|i| *i < real)
-        .map(|i| (rows[i].0, rows[i].2)))
+    .bind(code_hash(key, user_id, &raw).as_slice())
+    .fetch_optional(pool)
+    .await?)
 }
 
 /// Consume the code `id` found by [`find`] under the account lock: only
@@ -187,34 +194,6 @@ pub async fn consume_id_tx(
     .await?
     .rows_affected()
         == 1)
-}
-
-/// The work of checking `code` against a full set, for an account that has
-/// none or is unknown (B.5: the same answer and work).
-pub async fn dummy_check(code: &str) -> AuthResult<()> {
-    let raw = normalise(code);
-    let _ = matching(
-        &raw,
-        vec![super::password::DUMMY_PASSWORD_HASH.clone(); CODE_COUNT],
-    )
-    .await?;
-    Ok(())
-}
-
-/// Index of the hash `raw` matches (every hash is checked: no early exit).
-async fn matching(raw: &str, hashes: Vec<String>) -> AuthResult<Option<usize>> {
-    let raw = raw.to_string();
-    tokio::task::spawn_blocking(move || {
-        let mut found = None;
-        for (i, h) in hashes.iter().enumerate() {
-            if super::verify_password(&raw, h).unwrap_or(false) && found.is_none() {
-                found = Some(i);
-            }
-        }
-        found
-    })
-    .await
-    .map_err(|e| AuthError::Internal(format!("recovery code check failed: {e}")))
 }
 
 /// Unused codes of the current generation.
@@ -331,9 +310,12 @@ pub fn normalise(code: &str) -> String {
 mod tests {
     use super::*;
 
+    const KEY: [u8; 32] = [7; 32];
+
     #[test]
     fn generated_codes_have_65_bits_in_5_5_3_groups() {
-        let (codes, hashes) = generate();
+        let user = Uuid::new_v4();
+        let (codes, hashes) = generate(&KEY, user);
         assert_eq!(codes.len(), CODE_COUNT);
         assert_eq!(hashes.len(), CODE_COUNT);
         for (c, h) in codes.iter().zip(&hashes) {
@@ -344,9 +326,37 @@ mod tests {
             assert!(raw
                 .chars()
                 .all(|ch| ch.is_ascii_uppercase() || ('2'..='7').contains(&ch)));
-            assert!(h.starts_with("$argon2id$"));
-            assert!(crate::auth::verify_password(&raw, h).unwrap());
+            assert_eq!(canonical(c).as_deref(), Some(raw.as_str()));
+            assert_eq!(*h, code_hash(&KEY, user, &raw));
         }
+    }
+
+    #[test]
+    fn the_stored_hash_depends_on_the_key_the_account_and_the_code() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let hash = code_hash(&KEY, a, "ABCDEFGHIJKLM");
+        assert_eq!(hash, code_hash(&KEY, a, "ABCDEFGHIJKLM"));
+        assert_ne!(hash, code_hash(&[8; 32], a, "ABCDEFGHIJKLM"));
+        assert_ne!(hash, code_hash(&KEY, b, "ABCDEFGHIJKLM"));
+        assert_ne!(hash, code_hash(&KEY, a, "ABCDEFGHIJKLN"));
+    }
+
+    #[test]
+    fn only_thirteen_characters_of_the_alphabet_can_be_a_code() {
+        for no in [
+            "",
+            "ABCDE-FGHIJ-KL",
+            "ABCDE-FGHIJ-KLMN",
+            "ABCDE-FGHIJ-KL0",
+            "ABCDE-FGHIJ-KL1",
+            "ABCDE-FGHIJ-KL\u{c4}",
+        ] {
+            assert_eq!(canonical(no), None, "{no}");
+        }
+        assert_eq!(
+            canonical("abcde fghij kl7").as_deref(),
+            Some("ABCDEFGHIJKL7")
+        );
     }
 
     #[test]

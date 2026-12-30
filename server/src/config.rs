@@ -197,6 +197,10 @@ pub struct Config {
     /// `AUTH_HMAC_KEY`, else derived from the JWT signing key).
     pub auth_hmac_key: AuthHmacKey,
 
+    /// Password checks and hashes that run at a time (`AUTH_KDF_CONCURRENCY`,
+    /// 1 to 64, default 4); each uses 19 MiB of memory.
+    pub auth_kdf_concurrency: usize,
+
     /// The passkey relying party (C29): RP ID = `public_origin.host`, the web
     /// origin and the Android origins (`PASSKEY_ANDROID_APP_IDS`,
     /// `PASSKEY_ANDROID_CERT_SHA256`). Always `Some` from the environment;
@@ -546,6 +550,9 @@ impl Config {
             public_url: Some(public_origin.origin.clone()),
             public_origin,
             auth_hmac_key,
+            auth_kdf_concurrency: parse_auth_kdf_concurrency(
+                env_opt("AUTH_KDF_CONCURRENCY").as_deref(),
+            )?,
             passkeys: Some(std::sync::Arc::new(passkeys)),
             passkey_allow_rp_id_change: env_opt("PASSKEY_ALLOW_RP_ID_CHANGE")
                 .map(|h| h.trim().to_ascii_lowercase()),
@@ -787,6 +794,7 @@ impl Config {
                 origin: TEST_PUBLIC_ORIGIN.into(),
                 host: "chat.example.com".into(),
             },
+            auth_kdf_concurrency: crate::auth::kdf::DEFAULT_CONCURRENCY,
             auth_hmac_key: AuthHmacKey(
                 derive_auth_hmac_key(None, TEST_JWT_PRIVATE_KEY).expect("test HMAC key derives"),
             ),
@@ -960,6 +968,21 @@ fn parse_valkey_command_timeout(raw: Option<&str>) -> Result<std::time::Duration
             "Invalid VALKEY_COMMAND_TIMEOUT_MS value '{raw}'. Must be a number of milliseconds \
              from 1 to {} (below the 5000 ms WebSocket ready timeout)",
             MAX_VALKEY_COMMAND_TIMEOUT_MS - 1
+        ),
+    }
+}
+
+/// Parse `AUTH_KDF_CONCURRENCY`: a number from 1 to 64; unset means
+/// [`crate::auth::kdf::DEFAULT_CONCURRENCY`]. Anything else refuses startup.
+fn parse_auth_kdf_concurrency(raw: Option<&str>) -> Result<usize> {
+    use crate::auth::kdf::{DEFAULT_CONCURRENCY, MAX_CONCURRENCY};
+    let Some(raw) = raw.map(str::trim) else {
+        return Ok(DEFAULT_CONCURRENCY);
+    };
+    match raw.parse::<usize>() {
+        Ok(n) if (1..=MAX_CONCURRENCY).contains(&n) => Ok(n),
+        _ => anyhow::bail!(
+            "Invalid AUTH_KDF_CONCURRENCY value '{raw}'. Must be a number from 1 to {MAX_CONCURRENCY}"
         ),
     }
 }
@@ -1569,6 +1592,29 @@ mod valkey_command_timeout_tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("VALKEY_COMMAND_TIMEOUT_MS"), "{raw}: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod auth_kdf_concurrency_tests {
+    use super::{parse_auth_kdf_concurrency, Config};
+
+    #[test]
+    fn defaults_to_four_and_accepts_one_to_sixty_four() {
+        assert_eq!(parse_auth_kdf_concurrency(None).unwrap(), 4);
+        assert_eq!(Config::default_for_test().auth_kdf_concurrency, 4);
+        assert_eq!(parse_auth_kdf_concurrency(Some(" 1 ")).unwrap(), 1);
+        assert_eq!(parse_auth_kdf_concurrency(Some("64")).unwrap(), 64);
+    }
+
+    #[test]
+    fn refuses_anything_else_at_startup() {
+        for raw in ["0", "65", "-1", "four", "2.5"] {
+            let err = parse_auth_kdf_concurrency(Some(raw))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("AUTH_KDF_CONCURRENCY"), "{raw}: {err}");
         }
     }
 }

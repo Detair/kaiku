@@ -28,9 +28,11 @@ the backups: whoever finds both can read everything.
 | Without the old value of | a restored server loses |
 |---|---|
 | `MFA_ENCRYPTION_KEY` | all authenticator apps, SSO provider secrets, webhook signing secrets and webhook tokens |
-| `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | all sessions: everybody signs in again |
-| `AUTH_HMAC_KEY` (if set) | open sign-ins and phone setups |
+| `JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEY` | all sessions: everybody signs in again; without `AUTH_HMAC_KEY` also all recovery codes |
+| `AUTH_HMAC_KEY` (if set) | open sign-ins and phone setups, all recovery codes |
 | `PUBLIC_URL` / `DOMAIN` (if changed) | all passkeys and key phones |
+
+Recovery codes that ended with their key are still counted in Settings until new ones are created there.
 
 The passwords for PostgreSQL, Valkey and the object storage are in it too; they
 can be set anew.

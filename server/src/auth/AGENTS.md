@@ -25,7 +25,7 @@
 - `helpers.rs` — Shared helpers (token extraction, user-agent parsing)
 - `jwt.rs` — JWT token creation, validation, and claims parsing
 - `middleware.rs` — `require_auth` middleware extracting AuthUser from JWT
-- `password.rs` — Argon2id password hashing and verification
+- `kdf.rs` — all Argon2id work (passwords, bot tokens) behind one process-wide gate: a fixed number of jobs at a time, reused memory
 - `mfa_crypto.rs` — TOTP generation, verification, and QR code creation
 - `oidc.rs` — OpenID Connect provider configuration and callback handling
 - `error.rs` — AuthError and AuthResult types
@@ -52,11 +52,16 @@
 
 **Hashing**: Argon2id:
 ```rust
-// In password.rs
-Argon2::default()  // Argon2id with the crate's default parameters
+// In kdf.rs, the only file that names Argon2
+Argon2::default()  // Argon2id with the crate's default parameters (19 MiB, t=2, p=1)
 ```
 
-**Timing Attacks**: compare only through `verify_password()`; never implement custom comparison. Logins for unknown names verify against `DUMMY_PASSWORD_HASH`.
+- **Requests** use `kdf::hash`, `kdf::verify` or `kdf::verify_account` (dummy hash when the account has none) with a `Lane`: `Interactive` may use every place (`AUTH_KDF_CONCURRENCY`, default 4), `RequestStart` (starting an account request) at most half. The job runs on the blocking pool in one of as many reused buffers as there are places.
+- **Busy:** at most 4 callers per place wait (request starts fill at most half of that queue), each at most 2 s; beyond that `KdfError::Busy` → `AuthError::Busy`, 503 `SERVICE_UNAVAILABLE` with `Retry-After: 2`, the same for every name; nothing counts as a failed sign-in.
+- **Place before count:** a route with a per-account counter goes delay check + place (`login::admit_password`) → reserve → check in that `Place`, so a busy answer or a caller that leaves while waiting never touches the counter. `start_recovery` with a password takes the place before the user lookup and the account locks, so busy says nothing about the name or the code. `give_back` is only for a store, database or task error after the reserve.
+- **Blocking variants** `hash_password` / `verify_password` skip the gate: only for the host CLI, the dummy hash and tests. `scripts/check_ci_guardrails.py` refuses them and `Argon2` in any other file under `server/src`.
+
+**Timing Attacks**: compare only through `kdf`; never implement custom comparison. Logins for unknown names verify against `DUMMY_PASSWORD_HASH`.
 
 **Password Requirements** (`password_policy.rs`): 8–128 characters, not in the bundled top-100k blocklist, no context words (`kaiku`, username, display name, server name) → 400 `PASSWORD_REJECTED {reason}`. A password is only a first factor (F3); its state and generation live in `factors.rs` (B.1: `active`/`throttled`/`compromised`, a new generation on every replacement, `cascade::on_generation_ended`).
 
@@ -70,7 +75,7 @@ Argon2::default()  // Argon2id with the crate's default parameters
 
 **Sign-in** (v1.0): `/auth/login` never takes the code. A correct password with a second step creates a login attempt (`login_attempts/`, SM1) answered 202 `LoginStep`; the phone confirms it (`login` approval) or the PC sends the code to `/auth/login-attempts/{id}/totp`. `reauth::accept_totp_ctx()` accepts each 30 s step once per account (Valkey replay store); a replay-store failure answers 503.
 
-**Recovery codes** (`recovery_codes.rs`): 10 single-use codes, Argon2-hashed, one generation; they only start an account request (F6), never sign in. Legacy backup codes are gone (dropped at the upgrade).
+**Recovery codes** (`recovery_codes.rs`): 10 single-use codes, one generation, stored as a keyed hash (`keyed_hash` with `SecretPurpose::RecoveryCode` over the account id and the 13 canonical characters), so a check is one indexed lookup and needs no password job. A code that cannot be one by its form is refused without that lookup, the same for every account; an unknown name goes through the same lookups as a known one. The codes are bound to `AUTH_HMAC_KEY` (unset: derived from the JWT signing key): another key ends them all; they only start an account request (F6), never sign in. Legacy backup codes are gone (dropped at the upgrade).
 
 ### Login attempts and account requests (L1b)
 
@@ -113,6 +118,7 @@ Argon2::default()  // Argon2id with the crate's default parameters
 - `AuthRegister`: 5 req/60s per IP by default
 - `AuthOther`: 40 req/60s per IP by default (refresh, OIDC authorize/callback, desktop hand-off exchange)
 - `AuthFlow`: 60 req/60s per IP (phone setup `/auth/enrollments/*`, device-key sign-in `/auth/device-login*`); never behind `check_ip_not_blocked`, 429 `TOO_MANY_ATTEMPTS`
+- `AuthRequestStart`: 5 req/60s per IP (`POST /auth/account-requests` only; the routes of a started request stay on `AuthFlow`); never behind `check_ip_not_blocked`, 429 `TOO_MANY_ATTEMPTS`
 - `ApprovalLogin`: 30 req/60s per user (`/api/approvals/*`), 429 `TOO_MANY_ATTEMPTS`
 
 **IP Blocking**: `check_ip_not_blocked` middleware reads the `canis:rl:blocked:{ip}` key from Valkey and answers 429 if it exists. Login failures increment `canis:rl:failed_auth:{ip}`; by default 10 failures within 300 s block for 900 s. Only the password route is behind it; QR, passkey, device-login, enrolment and attempt routes never are.

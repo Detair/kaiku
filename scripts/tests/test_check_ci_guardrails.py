@@ -19,6 +19,7 @@ from check_ci_guardrails import (  # noqa: E402
     check_advisories_stand_alone,
     check_ci_never_tags_latest,
     check_env_doc,
+    check_kdf_module,
     check_native_deps_usage,
     check_no_advisory_gates,
     check_no_signing_key_in_pr_workflows,
@@ -840,6 +841,60 @@ jobs:
     def test_missing_job_rejected(self):
         errors = self._errors("jobs: {}")
         self.assertEqual(len(errors), 2, errors)
+
+
+class KdfModuleTests(unittest.TestCase):
+    KDF = {"auth/kdf.rs": "use argon2::Argon2;\npub fn hash_password(p: &str) {}\n"}
+
+    REEXPORT = "pub use kdf::{hash_password, verify_password};\n"
+
+    def _errors(self, **files: str) -> list[str]:
+        errors: list[str] = []
+        sources = self.KDF | {name.replace("__", "/") + ".rs": text for name, text in files.items()}
+        check_kdf_module(sources, errors)
+        return errors
+
+    def test_module_and_gated_calls_pass(self):
+        ok = "let h = kdf::hash(kdf::Lane::Interactive, &p).await?;\nupdate_password_hash_tx(h);\n"
+        self.assertEqual(self._errors(auth__login=ok, auth__mod=self.REEXPORT), [])
+
+    def test_other_files_rejected(self):
+        for line in (
+            "use argon2::password_hash::PasswordHash;",
+            "let a = Argon2::default();",
+            "// one Argon2 check",
+            "let h = crate::auth::hash_password(&p);",
+            "verify_password(&p, &h)",
+            "use crate::auth::hash_password;",
+            "use crate::auth::kdf::{self, verify_password as check};",
+            "spawn_blocking(move || p.map(auth::hash_password))",
+            "use argon2 as a2;",
+        ):
+            with self.subTest(line=line):
+                errors = self._errors(bots__handlers=f"\n{line}\n")
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn("server/src/bots/handlers.rs:2:", errors[0])
+
+    def test_blocking_helpers_allowed_places(self):
+        cli = "use crate::auth::hash_password as hash;\nlet ok = verify_password(&p, &h)?;\n"
+        self.assertEqual(self._errors(cli__mod=cli, cli__recovery=cli, auth__mod=self.REEXPORT), [])
+        # The re-export only in that file and only in that form.
+        self.assertEqual(len(self._errors(auth__login=self.REEXPORT)), 1)
+        self.assertEqual(len(self._errors(auth__mod="pub use kdf::hash_password as h;\n")), 1)
+        # The crate itself stays in the module, also for the CLI.
+        self.assertEqual(len(self._errors(cli__mod="use argon2::Argon2;\n")), 1)
+
+    def test_missing_module_rejected(self):
+        errors: list[str] = []
+        check_kdf_module({"lib.rs": ""}, errors)
+        self.assertTrue(any("auth/kdf.rs: missing" in e for e in errors), errors)
+
+    def test_repository_passes(self):
+        root = guardrails.SERVER_SRC
+        sources = {p.relative_to(root).as_posix(): p.read_text(encoding="utf-8") for p in root.rglob("*.rs")}
+        errors: list[str] = []
+        check_kdf_module(sources, errors)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

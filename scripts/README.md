@@ -59,11 +59,24 @@ Validates CI anti-regression rules derived from previous CI breakages:
 1. Native deps come from `.github/actions/setup-native-deps` (incl. Windows libvpx), PR workflows never reference the updater signing key, and `release.yml` keeps a buildable matrix/Dockerfile, pushes the server image only after every build and the draft release (`push-image`), verifies updater signatures and serialises runs per tag
 2. Setup integration tests keep DB-isolated strict assertions
 3. Attachment anti-enumeration tests keep deterministic 403 behavior
+4. Password and token hashing appears only in `server/src/auth/kdf.rs`
 
 **Usage**:
 
 ```bash
 python3 scripts/check_ci_guardrails.py
+```
+
+### `smoke_sign_in_load.sh`
+
+Starts PostgreSQL, Valkey and a server image with a 256 MB memory limit, sends 60 sign-ins,
+registrations, recoveries and "Secure my account" starts at once each, and checks that the server
+keeps running, stays healthy and never uses 200 MB. The release workflow runs it on the new image.
+
+**Usage** (Linux, host network, ports 55951, 56951 and 18951 on 127.0.0.1):
+
+```bash
+CONTAINER_CLI=podman scripts/smoke_sign_in_load.sh localhost/kaiku-server:test
 ```
 
 ### `generate_release_notes.py`

@@ -38,6 +38,7 @@ Each category can be configured using environment variables in the format `reque
 | `RATE_LIMIT_AUTH_OTHER` | `40,60` | 40 requests per 60 seconds (token refresh, OIDC authorize, callback and desktop exchange, account linking) |
 | `RATE_LIMIT_APPROVAL_LOGIN` | `30,60` | Key-phone approval routes (`/api/approvals/*`), per user |
 | `RATE_LIMIT_AUTH_FLOW` | `60,60` | Phone setup (`/auth/enrollments/*`) and phone sign-in (`/auth/device-login*`), per IP; never blocked by failed-login IP blocks |
+| `RATE_LIMIT_AUTH_REQUEST_START` | `5,60` | Starting an account recovery or "Secure my account" (`POST /auth/account-requests`), per IP; never blocked by failed-login IP blocks. What a started request needs afterwards counts under `RATE_LIMIT_AUTH_FLOW` |
 | `RATE_LIMIT_AUTH_PASSKEY` | `60,60` | Passkeys: sign-in ceremonies, desktop passkey flows (not the ceremony page itself) and their redemption per IP, and the signed-in passkey routes (step-up, adding, renaming, removing) per user; never blocked by failed-login IP blocks, and failed passkey attempts never count towards one |
 | `RATE_LIMIT_WRITE` | `30,60` | 30 requests per 60 seconds |
 | `RATE_LIMIT_SOCIAL` | `20,60` | 20 requests per 60 seconds |
@@ -173,7 +174,7 @@ When rate limited, the server returns:
 }
 ```
 
-The key-phone and passkey routes (`RATE_LIMIT_APPROVAL_LOGIN`, `RATE_LIMIT_AUTH_FLOW`, `RATE_LIMIT_AUTH_PASSKEY`) send the same body
+The key-phone, account-request and passkey routes (`RATE_LIMIT_APPROVAL_LOGIN`, `RATE_LIMIT_AUTH_FLOW`, `RATE_LIMIT_AUTH_REQUEST_START`, `RATE_LIMIT_AUTH_PASSKEY`) send the same body
 with `"error": "TOO_MANY_ATTEMPTS"`.
 
 For blocked IPs:
@@ -224,7 +225,7 @@ A rate limit check that gets no answer from Valkey within `VALKEY_COMMAND_TIMEOU
 
 | Categories | Behavior |
 |------------|----------|
-| Authentication: `auth_login` (login, QR login redeem), `auth_register`, `auth_pwd_reset`, `auth_other` (token refresh, OIDC, account linking), failed-login IP blocking | **Fail closed**: `503` with `{"error": "SERVICE_UNAVAILABLE"}` |
+| Authentication: `auth_login` (login, QR login redeem), `auth_register`, `auth_pwd_reset`, `auth_other` (token refresh, OIDC, account linking), `approval_login`, `auth_flow`, `auth_request_start`, `auth_passkey`, failed-login IP blocking | **Fail closed**: `503` with `{"error": "SERVICE_UNAVAILABLE"}` |
 | Everything else: `write`, `social`, `read`, `search`, `data_governance`, `ws_connect`, `ws_message`, `voice_join`, `webhook_execute` | **Fail open**: the request proceeds without a limit |
 
 `RATE_LIMIT_FAIL_OPEN=true` makes the authentication categories fail open as well. **This is not recommended:** during a Valkey outage it switches off login, registration and password-reset limits and failed-login IP blocking, so brute-force protection is gone until Valkey is back. Only set it if keeping logins possible during an outage matters more to you than that protection.
