@@ -4783,7 +4783,7 @@ dependencies = [
 
 [[package]]
 name = "kaiku-vp8-decoder"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "bytes",
  "env-libvpx-sys",
@@ -10643,7 +10643,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vc-client"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "aes-gcm 0.11.1",
  "anyhow",
@@ -10708,7 +10708,7 @@ dependencies = [
 
 [[package]]
 name = "vc-common"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "chrono",
  "serde",
@@ -10719,7 +10719,7 @@ dependencies = [
 
 [[package]]
 name = "vc-crypto"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "aes-gcm 0.11.1",
  "argon2",
@@ -10737,7 +10737,7 @@ dependencies = [
 
 [[package]]
 name = "vc-server"
-version = "1.0.0-rc.6"
+version = "1.0.0-rc.7"
 dependencies = [
  "aes-gcm 0.11.1",
  "aho-corasick",
