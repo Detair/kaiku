@@ -106,7 +106,10 @@ Because the Heavy Lifting (Voice Encoding/Decoding) is handled client-side via W
 
 **Memory for sign-in:** checking a password needs 19 MiB for a moment. The server runs a fixed number
 of these checks at a time, so they use at most `AUTH_KDF_CONCURRENCY × 19 MiB` (76 MiB with the
-default of 4), however many people sign in at once. The image also sets `MALLOC_MMAP_THRESHOLD_`, so
+default of 4), however many people sign in at once. This holds for passwords and tokens that Kaiku
+stored itself; a password hash brought in from elsewhere may need up to 64 MiB while it is checked.
+Starting a recovery or "Secure my account" uses at most half of the places; with
+`AUTH_KDF_CONCURRENCY=1` it shares the one place with sign-in. The image also sets `MALLOC_MMAP_THRESHOLD_`, so
 other large blocks go back to the system right after use; set it yourself if you run the server
 without the image.
 

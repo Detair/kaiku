@@ -32,6 +32,8 @@ the backups: whoever finds both can read everything.
 | `AUTH_HMAC_KEY` (if set) | open sign-ins and phone setups, all recovery codes |
 | `PUBLIC_URL` / `DOMAIN` (if changed) | all passkeys and key phones |
 
+Recovery codes that ended with their key are still counted in Settings until new ones are created there.
+
 The passwords for PostgreSQL, Valkey and the object storage are in it too; they
 can be set anew.
 
