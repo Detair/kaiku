@@ -471,6 +471,7 @@ impl RateLimiter {
             RateLimitCategory::AuthOther => &self.config.limits.auth_other,
             RateLimitCategory::ApprovalLogin => &self.config.limits.approval_login,
             RateLimitCategory::AuthFlow => &self.config.limits.auth_flow,
+            RateLimitCategory::AuthRequestStart => &self.config.limits.auth_request_start,
             RateLimitCategory::AuthPasskey => &self.config.limits.auth_passkey,
             RateLimitCategory::Write => &self.config.limits.write,
             RateLimitCategory::Social => &self.config.limits.social,

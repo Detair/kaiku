@@ -26,10 +26,15 @@ pub use self::core::request_id_by_secret;
 use crate::api::AppState;
 use crate::ratelimit::{rate_limit_by_ip, with_category, RateLimitCategory};
 
-/// The public request routes under `/auth` (`AuthFlow` per IP).
+/// The public request routes under `/auth`: starting a request has its own
+/// strict limit per IP (`AuthRequestStart`), everything a started request
+/// needs is `AuthFlow` per IP.
 pub fn public_router(state: &AppState) -> Router<AppState> {
-    Router::new()
+    let start = Router::new()
         .route("/account-requests", post(handlers::start))
+        .layer(from_fn_with_state(state.clone(), rate_limit_by_ip))
+        .layer(from_fn(with_category(RateLimitCategory::AuthRequestStart)));
+    let started = Router::new()
         .route(
             "/account-requests/current",
             get(handlers::current).delete(handlers::withdraw),
@@ -40,7 +45,8 @@ pub fn public_router(state: &AppState) -> Router<AppState> {
         )
         .merge(client::routes())
         .layer(from_fn_with_state(state.clone(), rate_limit_by_ip))
-        .layer(from_fn(with_category(RateLimitCategory::AuthFlow)))
+        .layer(from_fn(with_category(RateLimitCategory::AuthFlow)));
+    start.merge(started)
 }
 
 /// The bearer routes (`/api/me/account-requests`,

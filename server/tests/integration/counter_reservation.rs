@@ -54,10 +54,15 @@ async fn send(router: &Router, req: axum::http::Request<Body>) -> Answer {
 
 /// The app's router with the real per-IP limiter in front: the socket peer
 /// is a trusted proxy (so `X-Forwarded-For` names the client), the attempt
-/// routes' per-IP limit is raised so it cannot mask the per-account one.
+/// and request routes' per-IP limits are raised so they cannot mask the
+/// per-account one.
 async fn router_with_ip_limits(app: &TestApp) -> Router {
     let limits = RateLimits {
         auth_flow: LimitConfig {
+            requests: 100_000,
+            window_secs: 60,
+        },
+        auth_request_start: LimitConfig {
             requests: 100_000,
             window_secs: 60,
         },
