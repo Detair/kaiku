@@ -35,6 +35,8 @@ import {
   wasRefreshUnanswered,
   validateFileSize,
   type SessionRestoreResult,
+  isLogoutPending,
+  wasSessionRefused,
 } from "./common";
 import { holdLogout, LogoutPendingError, settlePendingLogout } from "./pendingLogout";
 import { getBrowserWebSocket, wsSend } from "./websocket";
@@ -263,10 +265,9 @@ export async function logout(): Promise<void> {
     return;
   }
 
-  // This tab's session is over already (ended by the server, or expired).
-  // Asking the server now would go out with the cookie, which may belong to a
-  // newer sign-in of another tab, and end that one.
-  if (browserState.accessToken === null) {
+  // The server ended this tab's session. Asking it now would go out with the
+  // cookie, which may belong to a newer sign-in of another tab, and end that one.
+  if (browserState.accessToken === null && wasSessionRefused()) {
     clearBrowserTokens();
     return;
   }
@@ -274,10 +275,14 @@ export async function logout(): Promise<void> {
   // Marked before the request: a page closed while it hangs stays signed out.
   setLogoutPending(true);
   let failure: unknown = null;
-  try {
-    await httpRequest("POST", "/auth/logout");
-  } catch (error) {
-    failure = error;
+  if (browserState.accessToken !== null) {
+    try {
+      await httpRequest("POST", "/auth/logout");
+    } catch (error) {
+      failure = error;
+    }
+  } else {
+    failure = new Error("No access token; signing out through the cookie");
   }
 
   // Read again: a refresh on the way may have rotated it, or found that the
@@ -288,11 +293,16 @@ export async function logout(): Promise<void> {
   setSessionRestoreBlocked(true);
   setSessionHint(false);
 
-  if (failure === null || token === null) {
+  if (failure === null || (token === null && wasSessionRefused())) {
     setLogoutPending(false);
     return;
   }
-  holdLogout(base, token);
+  if (token !== null) {
+    holdLogout(base, token);
+  } else {
+    await settlePendingLogout();
+    if (!isLogoutPending()) return;
+  }
   throw new LogoutPendingError(failure);
 }
 

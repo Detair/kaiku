@@ -158,6 +158,50 @@ async fn every_lost_response_can_be_retried(pool: PgPool) {
     assert!(end_reason(&pool, sid).await.is_none());
 }
 
+/// Two holders in step: one of them presents the predecessor every time.
+#[sqlx::test]
+async fn a_second_holder_in_step_is_reuse(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, username) = password_user(&pool).await;
+    let first = login(&app, &username).await;
+    let sid = sid_of(&first);
+    let mut current = s(&first, "refresh_token");
+    for _ in 0..vc_server::auth::refresh::MAX_RETRY_STREAK {
+        let next = s(&refresh(&app, &current).await.1, "refresh_token");
+        assert_eq!(refresh(&app, &current).await.0, 200);
+        current = next;
+    }
+    assert_eq!(refresh(&app, &current).await.0, 200);
+    let (status, body) = refresh(&app, &current).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (401, Some("SESSION_REUSED"))
+    );
+    assert_eq!(
+        end_reason(&pool, sid).await.as_deref(),
+        Some("refresh_reuse")
+    );
+}
+
+/// One rotation without a retry shows a single holder: the count starts over.
+#[sqlx::test]
+async fn an_answered_rotation_resets_the_retry_streak(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, username) = password_user(&pool).await;
+    let first = login(&app, &username).await;
+    let mut current = s(&first, "refresh_token");
+    for _ in 0..2 {
+        for _ in 0..vc_server::auth::refresh::MAX_RETRY_STREAK {
+            let next = s(&refresh(&app, &current).await.1, "refresh_token");
+            let (status, body) = refresh(&app, &current).await;
+            assert_eq!(status, 200, "{body}");
+            current = next;
+        }
+        current = s(&refresh(&app, &current).await.1, "refresh_token");
+    }
+    assert!(end_reason(&pool, sid_of(&first)).await.is_none());
+}
+
 /// The apps notice a lost response by a timeout and ask again well after 10 s.
 #[sqlx::test]
 async fn predecessor_is_accepted_for_two_minutes(pool: PgPool) {

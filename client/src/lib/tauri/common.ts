@@ -268,6 +268,18 @@ export function setBrowserToken(serverUrl: string, accessToken: string, expiresI
   // A new sign-in: the cookie is this session's, not a signed-out one's.
   setLogoutPending(false);
   setSessionHint(true);
+  sessionRefused = false;
+}
+
+/** Browser: the server told this tab that its session is over. */
+let sessionRefused = false;
+
+/**
+ * Whether the server ended this tab's session. Without that, a missing access
+ * token says nothing about the cookie, whose session may still live.
+ */
+export function wasSessionRefused(): boolean {
+  return sessionRefused;
 }
 
 /** localStorage: signed out here, but the server has not confirmed it yet. */
@@ -374,6 +386,7 @@ let lastFullSessionEventAt = -Infinity;
 /** Browser: drop the local session and tell the app to show the sign-in prompt. */
 export function endBrowserSession(reason: SessionEndReason): void {
   clearBrowserTokens();
+  sessionRefused = true;
   window.dispatchEvent(
     new CustomEvent(SESSION_ENDED_EVENT, { detail: { reason } }),
   );
@@ -711,6 +724,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
       }
       if (response.status === 401 || response.status === 403) {
         clearBrowserTokens();
+        sessionRefused = true;
         setSessionHint(false);
         return false;
       }
@@ -721,20 +735,14 @@ async function doRefreshAccessToken(): Promise<boolean> {
     try {
       data = await response.json();
     } catch (parseError) {
-      // The connection broke inside the answer: as good as no answer.
-      if (!(parseError instanceof SyntaxError)) throw parseError;
-      console.error(
-        "[Auth] Token refresh returned invalid JSON:",
-        parseError,
-      );
-      clearBrowserTokens();
-      return false;
+      // Broken off, or not from the server (a captive portal): no answer.
+      console.error("[Auth] Token refresh returned no usable body:", parseError);
+      return refreshWithoutAnswer();
     }
 
     if (!data.access_token) {
       console.error("[Auth] Token refresh returned empty access token");
-      clearBrowserTokens();
-      return false;
+      return refreshWithoutAnswer();
     }
 
     // Store access token in memory; browser mode relies on HttpOnly cookie
@@ -743,6 +751,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
     browserState.tokenServerUrl = baseUrl;
     browserState.tokenExpiresAt = Date.now() + data.expires_in * 1000;
     refreshFailures = 0;
+    sessionRefused = false;
     setSessionHint(true);
 
     console.log("[Auth] Token refreshed successfully");

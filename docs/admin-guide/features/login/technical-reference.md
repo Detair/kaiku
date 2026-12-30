@@ -228,7 +228,9 @@ The client class comes from `X-Kaiku-Client: desktop|android`; anything else is 
   capped at the absolute cap). The `sid` stays stable for the whole sign-in;
 - `gen` = the row's − 1, presented within **120 s** of that rotation → the **identical**
   successor again (a lost response; re-signed from the stored `jti`/`iat`), as often as it is
-  asked for. The apps retry a refresh without an answer well inside this window;
+  asked for. The apps retry a refresh without an answer well inside this window. At most **5**
+  consecutive generations may need this (`refresh_retry_streak`); one more is reuse, because two
+  holders in step present the spent token every single time, and lost responses do not;
 - any other earlier `gen` → reuse: the session ends (`refresh_reuse`) with a `session_ended_reuse`
   notice → 401 `SESSION_REUSED`;
 - anything unrecognised (a higher `gen`, a forged token) → 401 `INVALID_TOKEN`, nothing changes;
@@ -1615,7 +1617,8 @@ Residual risks (spec B.6, as implemented):
 8. **Full access on a PC needs a passkey;** Linux + Firefox means a FIDO2 security key or Chromium.
 9. **Lockout abuse** of phone-less users without a passkey (section 13).
 10. **Refresh retry window:** a refresh token used within 120 s of its rotation yields the same
-    successor; the session ends as soon as either holder presents a token the other spent.
+    successor. Two holders who always refresh within 120 s of each other are recognised after 5
+    generations (about 75 minutes), everyone else as soon as one presents an older token.
 11. **All notification addresses live on this server;** a server that is down notifies nobody (and
     completes nothing).
 12. **Documented deviations:** session lifetimes beyond NIST §2.2.3's 24 h / 1 h (a stolen session is
@@ -1671,9 +1674,10 @@ Coordinator and maintainer decisions recorded in the implementation notes:
   never stays live and no other account is adopted. Fable, Codex and Argon accepted this
   availability limit for v1.0. Preventing it would need sign-ins serialised across all methods.
 - **Refresh across tabs.** All tabs share one HttpOnly refresh cookie, and the client serialises
-  refreshes with a Web Lock. In a browser without Web Locks, or when a refresh response is lost
-  more than once within 24 h, presenting the spent token again counts as reuse and ends the session
-  (`SESSION_REUSED`). The user signs in again. A longer retry window would weaken reuse detection.
+  refreshes with a Web Lock. In a browser without Web Locks, or when a lost refresh
+  response is asked for again only after more than 120 s (a laptop put to sleep in that moment),
+  presenting the spent token again counts as reuse and ends the session (`SESSION_REUSED`). The
+  user signs in again. A longer retry window would weaken reuse detection.
 - **`kaiku` rename:** a pre-existing account named `kaiku` is renamed by the migration rather than
   failing the upgrade.
 - **Rate-limit code:** the v1.0 categories (`ApprovalLogin`, `AuthFlow`, `AuthPasskey`) answer 429

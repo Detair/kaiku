@@ -138,6 +138,31 @@ describe("sign-out while the server is unreachable", () => {
     expect(server.cookie).toBe(true);
   });
 
+  it("signs out through the cookie when only the access token is missing", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    page.common.clearBrowserTokens(); // not told by the server: the session lives
+
+    await page.auth.logout();
+
+    expect(server.cookie).toBe(false);
+    expect(page.common.isLogoutPending()).toBe(false);
+  });
+
+  it("keeps such a sign-out pending while the server is away", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    page.common.clearBrowserTokens();
+    server.up = false;
+
+    await expect(page.auth.logout()).rejects.toMatchObject({ name: "LogoutPendingError" });
+    expect(page.common.isLogoutPending()).toBe(true);
+
+    server.up = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(server.cookie).toBe(false);
+  });
+
   it("a reload during a server restart keeps waiting for the session", async () => {
     await (await openPage()).auth.getCurrentUser();
     vi.clearAllTimers();
