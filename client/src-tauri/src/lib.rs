@@ -10,6 +10,8 @@ mod commands;
 mod crypto;
 mod instance;
 mod keystore;
+#[cfg(target_os = "linux")]
+mod locale;
 mod network;
 mod presence;
 mod session;
@@ -36,7 +38,10 @@ use webrtc::WebRtcClient;
 /// Run the Tauri application.
 pub fn run() {
     #[cfg(target_os = "linux")]
-    appimage::prefer_system_wayland();
+    {
+        locale::avoid_c_locale();
+        appimage::prefer_system_libraries();
+    }
 
     // Before a window opens or anything touches the stored login: a second
     // start shows the window of the running app and ends.

@@ -61,6 +61,8 @@ export const auth = {
   "auth.bind.countdown.other": "Finish within {{count}} minutes, or the account is deleted.",
   "auth.bind.passkey": "Use a passkey",
   "auth.bind.phone": "Use the Kaiku app on your phone",
+  "auth.bind.noPhoneHint": "No phone? Choose this too and open the link in a browser on this computer. It sets up a passkey.",
+  "auth.bind.totpUnavailable": "An authenticator app is not enough for this account. Choose another way to sign in.",
   "auth.bind.totp": "Use an authenticator app",
   "auth.bind.totpIntro": "Scan this code with your authenticator app, then type the code it shows.",
   "auth.bind.donePasskey": "Done. Sign in with your passkey.",

@@ -118,14 +118,6 @@
   --color-danger-text: #e0b1b6;
   --color-danger-text-rgb: 224 177 182;
 
-  /* UI Icons */
-  --icon-accept: url('../assets/icons/accept_request_icon.png');
-  --icon-decline: url('../assets/icons/decline_request_icon.png');
-  --icon-pickup: url('../assets/icons/pickup_call_icon.png');
-  --icon-leave: url('../assets/icons/end_call_icon.png');
-  --icon-mute: url('../assets/icons/mute_icon.png');
-  --icon-deafen: url('../assets/icons/deafen_icon.png');
-
   /* States — placeholder, disabled controls, toggles, focus (see header) */
   --color-text-placeholder: #99a3b8;
   --color-text-placeholder-rgb: 153 163 184;
@@ -389,14 +381,6 @@
   --color-error-text: #f4b8bf;
   --color-danger-text: #e0b1b6;
   --color-danger-text-rgb: 224 177 182;
-
-  /* UI Icons */
-  --icon-accept: url('../assets/icons/accept_request_icon.png');
-  --icon-decline: url('../assets/icons/decline_request_icon.png');
-  --icon-pickup: url('../assets/icons/pickup_call_icon.png');
-  --icon-leave: url('../assets/icons/end_call_icon.png');
-  --icon-mute: url('../assets/icons/mute_icon.png');
-  --icon-deafen: url('../assets/icons/deafen_icon.png');
 
   /* States — placeholder, disabled controls, toggles, focus (see header) */
   --color-text-placeholder: #99a3b8;

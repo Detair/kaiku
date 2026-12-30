@@ -12,7 +12,7 @@ import {
   createEffect,
   onCleanup,
 } from "solid-js";
-import { Users } from "lucide-solid";
+import { HeadphoneOff, Headphones, Mic, MicOff, Phone, PhoneOff, Users } from "lucide-solid";
 import {
   callState,
   acceptCall,
@@ -20,6 +20,7 @@ import {
   endCall,
   leaveCallVoice,
 } from "@/stores/call";
+import { toggleDeafen, toggleMute, voiceState } from "@/stores/voice";
 import { declineDMCall, leaveDMCall } from "@/lib/tauri";
 import { isTauri } from "@/lib/tauri/common";
 import { t } from "@/i18n";
@@ -29,6 +30,11 @@ import { endReasonText, isCallAlreadyGoneError } from "@/lib/callEnd";
 interface CallBannerProps {
   channelId: string;
 }
+
+const toggleClass = (on: boolean) =>
+  `p-2 rounded-lg transition-colors flex items-center justify-center w-10 h-10 text-text-primary ${
+    on ? "bg-red-500/20 hover:bg-red-500/30" : "bg-white/5 hover:bg-white/10"
+  }`;
 
 const CallBanner: Component<CallBannerProps> = (props) => {
   const [isLoading, setIsLoading] = createSignal(false);
@@ -132,7 +138,7 @@ const CallBanner: Component<CallBannerProps> = (props) => {
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-full bg-green-500/20 flex items-center justify-center animate-pulse">
-                  <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat" />
+                  <Phone class="w-5 h-5 text-text-primary" aria-hidden="true" />
                 </div>
                 <div>
                   <p class="text-text-primary font-medium">
@@ -152,8 +158,9 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                   disabled={isLoading()}
                   class="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
                   title={t("voice.call.decline")}
+aria-label={t("voice.call.decline")}
                 >
-                  <div style={{ "background-image": "var(--icon-leave)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
+                  <PhoneOff class="w-5 h-5 text-text-primary" aria-hidden="true" />
                 </button>
                 {/* In the browser a direct call has no sound: answering here
                     would only stop the ringing on the person's devices. */}
@@ -164,8 +171,9 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                     disabled={isLoading()}
                     class="p-2 rounded-lg bg-green-500/20 hover:bg-green-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
                     title={t("voice.call.accept")}
+aria-label={t("voice.call.accept")}
                   >
-                    <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
+                    <Phone class="w-5 h-5 text-text-primary" aria-hidden="true" />
                   </button>
                 </Show>
               </div>
@@ -177,7 +185,7 @@ const CallBanner: Component<CallBannerProps> = (props) => {
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-full bg-accent-primary/20 flex items-center justify-center">
-                  <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat animate-pulse" />
+                  <Phone class="w-5 h-5 text-text-primary animate-pulse" aria-hidden="true" />
                 </div>
                 <div>
                   <p class="text-text-primary font-medium">{t("voice.call.calling")}</p>
@@ -190,8 +198,9 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                 disabled={isLoading()}
                 class="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
                 title={t("common.cancel")}
+aria-label={t("common.cancel")}
               >
-                <div style={{ "background-image": "var(--icon-leave)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
+                <PhoneOff class="w-5 h-5 text-text-primary" aria-hidden="true" />
               </button>
             </div>
           </Show>
@@ -200,7 +209,7 @@ const CallBanner: Component<CallBannerProps> = (props) => {
           <Show when={call().status === "connecting"}>
             <div class="flex items-center gap-3">
               <div class="w-10 h-10 rounded-full bg-accent-primary/20 flex items-center justify-center">
-                <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat animate-pulse" />
+                <Phone class="w-5 h-5 text-text-primary animate-pulse" aria-hidden="true" />
               </div>
               <div>
                 <p class="text-text-primary font-medium">{t("voice.status.connecting")}</p>
@@ -216,7 +225,7 @@ const CallBanner: Component<CallBannerProps> = (props) => {
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-3">
                 <div class="w-10 h-10 rounded-full bg-green-500/20 flex items-center justify-center">
-                  <div style={{ "background-image": "var(--icon-pickup)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat" />
+                  <Phone class="w-5 h-5 text-text-primary" aria-hidden="true" />
                 </div>
                 <div>
                   <p class="text-text-primary font-medium">
@@ -237,24 +246,52 @@ const CallBanner: Component<CallBannerProps> = (props) => {
                     >
                       <span class="flex items-center gap-1">
                         <Users class="w-3 h-3" />
-                        {
-                          (call() as { participants: string[] }).participants
-                            .length
-                        }
+                        {/* The list holds the others; this person is in the call too. */}
+                        {(call() as { participants: string[] }).participants.length + 1}
                       </span>
                     </Show>
                   </div>
                 </div>
               </div>
-              <button
+              <div class="flex items-center gap-2">
+                {/* A direct call has sound in the desktop app only. */}
+                <Show when={isTauri()}>
+                  <button
+                    type="button"
+                    onClick={() => void toggleMute()}
+                    class={toggleClass(voiceState.muted)}
+                    aria-pressed={voiceState.muted}
+                    aria-label={t("voice.controls.muteLabel")}
+                    title={t(voiceState.muted ? "voice.call.unmute" : "voice.call.mute")}
+                  >
+                    <Show when={voiceState.muted} fallback={<Mic class="w-5 h-5" aria-hidden="true" />}>
+                      <MicOff class="w-5 h-5" aria-hidden="true" />
+                    </Show>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void toggleDeafen()}
+                    class={toggleClass(voiceState.deafened)}
+                    aria-pressed={voiceState.deafened}
+                    aria-label={t("voice.controls.deafenLabel")}
+                    title={t(voiceState.deafened ? "voice.call.undeafen" : "voice.call.deafen")}
+                  >
+                    <Show when={voiceState.deafened} fallback={<Headphones class="w-5 h-5" aria-hidden="true" />}>
+                      <HeadphoneOff class="w-5 h-5" aria-hidden="true" />
+                    </Show>
+                  </button>
+                </Show>
+                <button
                 type="button"
                 onClick={handleLeave}
                 disabled={isLoading()}
                 class="p-2 rounded-lg bg-red-500/20 hover:bg-red-500/30 transition-colors flex items-center justify-center w-10 h-10 state-disabled"
                 title={t("voice.call.leave")}
+aria-label={t("voice.call.leave")}
               >
-                <div style={{ "background-image": "var(--icon-leave)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-90" />
+                <PhoneOff class="w-5 h-5 text-text-primary" aria-hidden="true" />
               </button>
+              </div>
             </div>
           </Show>
 
@@ -262,7 +299,7 @@ const CallBanner: Component<CallBannerProps> = (props) => {
           <Show when={call().status === "ended"}>
             <div class="flex items-center gap-3">
               <div class="w-10 h-10 rounded-full bg-surface-layer1 flex items-center justify-center">
-                <div style={{ "background-image": "var(--icon-leave)" }} class="w-5 h-5 bg-contain bg-center bg-no-repeat opacity-50" />
+                <PhoneOff class="w-5 h-5 text-text-secondary" aria-hidden="true" />
               </div>
               <div>
                 <p class="text-text-primary font-medium">

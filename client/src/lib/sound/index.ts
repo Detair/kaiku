@@ -176,6 +176,31 @@ export async function playNotification(
 }
 
 /**
+ * System notification for a call that rings here, while Kaiku is not
+ * focused. The ring itself is played by the call store.
+ */
+export async function notifyIncomingCall(
+  channelId: string,
+  callerId: string,
+  callerName: string,
+): Promise<void> {
+  const event: SoundEvent = {
+    type: "call_incoming",
+    channelId,
+    isDm: true,
+    authorId: callerId,
+  };
+  if (evaluateFocusPolicy(event) === "suppress") return;
+  if (!(preferences().notifications?.os_enabled ?? true)) return;
+  if (!isTauri() && !isTabLeader()) return;
+  await sendOsNotification(
+    event,
+    { username: callerName, content: null, guildName: null, channelName: null },
+    true,
+  );
+}
+
+/**
  * Check if an event is eligible for sound notification.
  */
 function isEligible(event: SoundEvent): boolean {

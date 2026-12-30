@@ -1124,8 +1124,17 @@ async function applyToAdapter(
  */
 export async function toggleMute(): Promise<void> {
   const newMuted = !voiceState.muted;
+  // Speaking without hearing the others is never meant: unmuting undeafens.
+  if (!newMuted && voiceState.deafened) {
+    await toggleDeafen();
+    if (voiceState.deafened) return;
+  }
   if (reconnecting()) setVoiceState({ muted: newMuted });
-  await applyToAdapter("toggle mute", (adapter) => adapter.setMute(newMuted));
+  // Set here too: during a direct call no channel session listens for the
+  // adapter's mute events.
+  if (await applyToAdapter("toggle mute", (adapter) => adapter.setMute(newMuted))) {
+    setVoiceState({ muted: newMuted });
+  }
 }
 
 /**

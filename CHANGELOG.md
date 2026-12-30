@@ -331,6 +331,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Linux AppImage: microphone and speaker work on newer distributions such as Arch, where both stopped as soon as you joined a voice channel. The app now uses the system's PipeWire library when it is new enough.
+- An incoming direct call shows wherever you are in the app, with Accept and Decline, and as a system notification while Kaiku is in the background. Before, only the ring told you unless its conversation was open. A running call stays in view the same way.
+- System notifications for messages and calls show again in the desktop app, and the browser plays its message sound. Neither had been switched on at start.
+- Direct calls: mute and deafen in the call. Unmuting also undeafens, so nobody is heard who still looks deafened.
+- Icons for calls, mute, deafen and friend requests no longer show a checkerboard behind them.
+- Desktop app: the first-run setup and the server's features load right after signing in with a passkey, not only after a restart.
+- First account: the app says why an authenticator app is not enough and how to set up a passkey without a phone. An old error message no longer stays next to a finished step.
+- Desktop app on Linux with the locale `C.UTF-8`: dates show again, and the admin pages load.
 - You stay signed in when the connection drops at the wrong moment. If the answer to a session renewal got lost (dead spot, network change, server restart), the apps asked again too late, and the server ended the session with "a session was used twice". The apps now ask again within seconds and the server answers for two minutes. Reloading the page while the server restarts no longer shows the sign-in form either.
 - Desktop app: starting Kaiku a second time shows the window that is already open. Before, a second copy ran and both were signed out.
 - Signing out in the browser while the server can't be reached stays signed out: the account no longer comes back when the page is opened again, and Kaiku ends the session on the server as soon as it answers.

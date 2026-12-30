@@ -1,5 +1,5 @@
 import { Component, createSignal, Show, onMount, onCleanup, lazy } from "solid-js";
-import { Mic, Headphones, Settings } from "lucide-solid";
+import { HeadphoneOff, Headphones, Mic, MicOff, Settings } from "lucide-solid";
 import { voiceState, toggleMute, toggleDeafen, isPttActive } from "@/stores/voice";
 import ScreenShareButton from "./ScreenShareButton";
 import WebcamButton from "./WebcamButton";
@@ -88,7 +88,7 @@ const VoiceControls: Component = () => {
           disabled={!inSession() || isPttActive()}
         >
           {voiceState.muted ? (
-            <div style={{ "background-image": "var(--icon-mute)" }} class="w-6 h-6 bg-contain bg-center bg-no-repeat" />
+            <MicOff class="w-5 h-5" />
           ) : (
             <Mic class="w-5 h-5" />
           )}
@@ -114,7 +114,7 @@ const VoiceControls: Component = () => {
           disabled={!inSession()}
         >
           {voiceState.deafened ? (
-            <div style={{ "background-image": "var(--icon-deafen)" }} class="w-6 h-6 bg-contain bg-center bg-no-repeat" />
+            <HeadphoneOff class="w-5 h-5" />
           ) : (
             <Headphones class="w-5 h-5" />
           )}

@@ -580,14 +580,15 @@ export async function startOutgoingCall(channelId: string): Promise<void> {
 }
 
 /**
- * Receive an incoming call notification.
+ * Receive an incoming call notification. Returns whether it started ringing
+ * here (not for a repeated event or while another call is on).
  */
 export function receiveIncomingCall(
   channelId: string,
   initiator: string,
   initiatorName: string,
   rawCallId?: string,
-): void {
+): boolean {
   const callId = knownCallId(rawCallId);
   // Glare: the other side called this DM while ours was still ringing, so
   // theirs wins (the server rejected or will reject our start).
@@ -595,8 +596,9 @@ export function receiveIncomingCall(
   const glare =
     cur.status === "outgoing_ringing" && cur.channelId === channelId;
   // Only update if we're idle (don't interrupt an existing call)
-  if (callId && isEndedCallId(channelId, callId)) return;
-  if (cur.status === "idle" || glare) {
+  if (callId && isEndedCallId(channelId, callId)) return false;
+  const rings = cur.status === "idle" || glare;
+  if (rings) {
     setCallState(
       produce((state) => {
         if (callId) state.callIds[channelId] = callId;
@@ -614,7 +616,7 @@ export function receiveIncomingCall(
     armRingCap(channelId);
   }
   // Always track in activeCallsByChannel for sidebar indicator
-  if (callId && !(cur.status === "idle" || glare)) {
+  if (callId && !rings) {
     setChannelCallId(channelId, callId);
   }
   setCallState("activeCallsByChannel", channelId, {
@@ -622,6 +624,7 @@ export function receiveIncomingCall(
     initiatorName,
     participants: [initiator],
   });
+  return rings;
 }
 
 /**

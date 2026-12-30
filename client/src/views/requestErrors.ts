@@ -50,6 +50,8 @@ export function requestStepError(err: unknown, fallback: MessageKey): string {
 export const BIND_ERRORS = {
   NO_PRE_SESSION_SECRET: "auth.bind.lost",
   REGISTRATION_TICKET_INVALID: "auth.bind.lost",
+  // The first admin account must be bound to a phone or a passkey.
+  TOTP_UNAVAILABLE: "auth.bind.totpUnavailable",
 } as const;
 
 export function bindErrorText(err: unknown, fallback: MessageKey): string {

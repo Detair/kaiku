@@ -29,6 +29,7 @@ import {
   updateSecurityNotice,
 } from "../messages";
 import { handlePreferencesUpdated } from "../preferences";
+import { notifyIncomingCall } from "@/lib/sound";
 import {
   receiveIncomingCall,
   connectOnFirstJoin,
@@ -585,12 +586,15 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
         break;
       }
       console.log("[WebSocket] Incoming call from:", event.initiator_name);
-      receiveIncomingCall(
+      const rings = receiveIncomingCall(
         event.channel_id,
         event.initiator,
         event.initiator_name,
         event.call_id,
       );
+      if (rings) {
+        void notifyIncomingCall(event.channel_id, event.initiator, event.initiator_name);
+      }
       break;
     }
 

@@ -10,9 +10,12 @@
  *
  * A field inside that handles Escape itself (an inline rename) marks itself
  * `data-escape-local`: Escape there reaches the field, not the dialog.
+ *
+ * Something that must stay usable while a dialog is open (a ringing call)
+ * marks itself `data-beside-dialog`: Tab goes from the dialog to it and back.
  */
 
-import { createUniqueId, onCleanup, onMount } from "solid-js";
+import { createSignal, createUniqueId, onCleanup, onMount } from "solid-js";
 
 export interface DialogOptions {
   onClose: () => void;
@@ -56,6 +59,25 @@ function focusableIn(root: HTMLElement): HTMLElement[] {
 
 const OVERLAY = "[role=menu], [role=listbox], [role=dialog], [data-overlay]";
 
+/**
+ * Tab across the edge between the dialog and what sits beside it. Returns
+ * whether it moved the focus; steps within either are left to the browser.
+ */
+function moveBeside(e: KeyboardEvent, inside: HTMLElement[], beside: HTMLElement[]): boolean {
+  const active = document.activeElement as HTMLElement | null;
+  const from = active && beside.includes(active) ? beside : inside;
+  const to = from === beside ? inside : beside;
+  if (to.length === 0) return false;
+  const edge = e.shiftKey ? from[0] : from[from.length - 1];
+  if (active !== edge) {
+    // Inside the overlay the dialog must not pull the focus back.
+    return from === beside;
+  }
+  e.preventDefault();
+  (e.shiftKey ? to[to.length - 1] : to[0]).focus();
+  return true;
+}
+
 interface OpenDialog {
   el: () => HTMLElement | undefined;
   handleKey: (e: KeyboardEvent) => void;
@@ -63,6 +85,10 @@ interface OpenDialog {
 
 // Open dialogs, oldest first. Only the last one reacts to the keyboard.
 const openDialogs: OpenDialog[] = [];
+const [openCount, setOpenCount] = createSignal(0);
+
+/** Whether any dialog is open (reactive). */
+export const dialogOpen = () => openCount() > 0;
 
 // One capture-phase listener on document serves all open dialogs, so Escape and
 // Tab keep working when focus is on the body (after a backdrop click) or the
@@ -76,11 +102,13 @@ function register(d: OpenDialog) {
     document.addEventListener("keydown", onDocumentKeyDown, true);
   }
   openDialogs.push(d);
+  setOpenCount(openDialogs.length);
 }
 
 function unregister(d: OpenDialog) {
   const i = openDialogs.indexOf(d);
   if (i >= 0) openDialogs.splice(i, 1);
+  setOpenCount(openDialogs.length);
   if (openDialogs.length === 0) {
     document.removeEventListener("keydown", onDocumentKeyDown, true);
   }
@@ -123,7 +151,12 @@ export function createDialog(opts: DialogOptions): DialogHandle {
       return;
     }
     if (e.key !== "Tab") return;
-    const items = focusableIn(el);
+    const inside = focusableIn(el);
+    const beside = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-beside-dialog]"),
+    ).flatMap(focusableIn);
+    if (beside.length > 0 && moveBeside(e, inside, beside)) return;
+    const items = inside;
     if (items.length === 0) {
       e.preventDefault();
       el.focus();
