@@ -174,6 +174,10 @@ pub async fn create_bot(
     Path(app_id): Path<Uuid>,
     claims: AuthUser,
 ) -> Result<(StatusCode, Json<BotTokenResponse>), BotError> {
+    // A place for hashing the token first: nothing waits for one while the
+    // transaction below holds its row.
+    let place = kdf::admit(kdf::Lane::Interactive).await?;
+
     // Start a transaction to prevent race conditions
     let mut tx = pool.begin().await.map_err(BotError::Database)?;
 
@@ -227,7 +231,7 @@ pub async fn create_bot(
     // Create full token: "bot_user_id.secret" for indexed authentication
     let token = format!("{}.{token_secret}", bot_user.id);
 
-    let token_hash = kdf::hash(kdf::Lane::Interactive, &token).await?;
+    let token_hash = place.hash(&token).await?;
 
     // Update application with bot_user_id and token_hash
     sqlx::query!(
@@ -274,6 +278,10 @@ pub async fn reset_bot_token(
     Path(app_id): Path<Uuid>,
     claims: AuthUser,
 ) -> Result<Json<BotTokenResponse>, BotError> {
+    // A place for hashing the token first: nothing waits for one while the
+    // transaction below holds its row.
+    let place = kdf::admit(kdf::Lane::Interactive).await?;
+
     // Start transaction to prevent race conditions
     let mut tx = pool.begin().await.map_err(BotError::Database)?;
 
@@ -306,7 +314,7 @@ pub async fn reset_bot_token(
     // Create full token: "bot_user_id.secret" for indexed authentication
     let token = format!("{bot_user_id}.{token_secret}");
 
-    let token_hash = kdf::hash(kdf::Lane::Interactive, &token).await?;
+    let token_hash = place.hash(&token).await?;
 
     // Update token_hash within transaction
     sqlx::query!(
