@@ -5,7 +5,7 @@
 #
 # Starts PostgreSQL, Valkey and IMAGE (256 MB, no swap) on the host network,
 # sends 60 requests at once to each of sign-in, registration, recovery and
-# "Secure my account", and fails unless every request got an answer, the server
+# "Secure my account", and fails unless every request got the expected answer, the server
 # still runs, was not stopped for its memory, answers /health and never used
 # 200 MB. Rate limits are off, so that every request reaches its handler.
 #
@@ -20,7 +20,7 @@ if [[ $# -ne 1 ]]; then
 fi
 image="$1"
 cli="${CONTAINER_CLI:-docker}"
-postgres_image="${POSTGRES_IMAGE:-docker.io/library/postgres:16-alpine}"
+postgres_image="${POSTGRES_IMAGE:-docker.io/library/postgres:18}"
 valkey_image="${VALKEY_IMAGE:-docker.io/valkey/valkey:9.1-alpine}"
 
 requests=60
@@ -89,12 +89,13 @@ sql "INSERT INTO users (username, display_name) VALUES ('smoke_owner', 'Smoke');
 
 # burst NAME PATH BODY: send BODY to PATH all at once; "@" in it is the
 # number of the request. Prints how often each status came.
+# Each line of the result is the status and the Retry-After header, if any.
 burst() {
     local name="$1" path="$2" body="$3"
     seq 1 "$requests" | xargs -P "$requests" -I@ curl -sS -o /dev/null -m 60 \
-        -w '%{http_code}\n' -H 'Content-Type: application/json' -H 'X-Kaiku-Client: android' \
+        -w '%{http_code} %header{retry-after}\n' -H 'Content-Type: application/json' -H 'X-Kaiku-Client: android' \
         -d "$body" "$base$path" >"$work/$name" 2>"$work/$name.err" || true
-    echo "$name: $(sort "$work/$name" | uniq -c | awk '{printf "%s%s x %s", (NR > 1 ? ", " : ""), $2, $1}')"
+    echo "$name: $(cut -d' ' -f1 "$work/$name" | sort | uniq -c | awk '{printf "%s%s x %s", (NR > 1 ? ", " : ""), $2, $1}')"
 }
 
 password="zq8#vT4p-smoke"
@@ -103,8 +104,9 @@ burst sign-in /auth/login \
     "{\"username\":\"smoke_user_@\",\"password\":\"$password\",\"client_challenge\":\"$challenge\"}"
 burst registration /auth/register \
     "{\"username\":\"smoke_user_@\",\"password\":\"$password\"}"
+# With a code as the second factor a recovery needs no password check at all.
 burst recovery /auth/account-requests \
-    "{\"username\":\"smoke_user_@\",\"purpose\":\"recovery\",\"recovery_code\":\"ABCDE-FGHIJ-KLM\",\"second\":{\"type\":\"password\",\"password\":\"$password\"},\"lost\":\"none\"}"
+    "{\"username\":\"smoke_user_@\",\"purpose\":\"recovery\",\"recovery_code\":\"ABCDE-FGHIJ-KLM\",\"second\":{\"type\":\"totp\",\"code\":\"000000\"},\"lost\":\"none\"}"
 burst secure-account /auth/account-requests \
     "{\"username\":\"smoke_user_@\",\"purpose\":\"bootstrap\",\"first\":{\"type\":\"password\",\"password\":\"$password\"},\"totp_code\":\"000000\"}"
 
@@ -114,11 +116,21 @@ burst secure-account /auth/account-requests \
     || fail "the server ran out of memory"
 curl -fsS -m 10 -o /dev/null "$base/health" || fail "/health does not answer"
 
-for name in sign-in registration recovery secure-account; do
-    [[ "$(grep -cE '^(2|4)[0-9]{2}$|^503$' "$work/$name")" -eq "$requests" ]] \
-        || fail "$name: not every request got a proper answer: $(head -3 "$work/$name.err")"
-done
-grep -q '^201$' "$work/registration" || fail "no registration went through"
+# expect NAME WANTED [ALSO]: every answer is WANTED or ALSO, at least one is
+# WANTED, and a 503 says when to try again.
+expect() {
+    local name="$1" wanted="$2" also="${3:-$2}"
+    [[ "$(grep -cE "^($wanted|$also)( |\$)" "$work/$name")" -eq "$requests" ]] \
+        || fail "$name: expected only $wanted${3:+ or $3}: $(head -3 "$work/$name.err")"
+    grep -qE "^$wanted( |\$)" "$work/$name" || fail "$name: no request was answered $wanted"
+    if grep -E '^503' "$work/$name" | grep -qvE '^503 [0-9]+$'; then
+        fail "$name: a 503 without Retry-After"
+    fi
+}
+expect sign-in 401 503
+expect registration 201 503
+expect recovery 401
+expect secure-account 401 503
 
 peak="$("$cli" exec "$server" cat /sys/fs/cgroup/memory.peak)"
 [[ "$peak" =~ ^[0-9]+$ ]] || fail "no memory.peak (needs cgroup v2): $peak"
