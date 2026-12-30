@@ -2,7 +2,7 @@
 //!
 //! Order (B.5): the start budget (3 `self` starts per account per delay
 //! period, checked before any code is consumed) → the recovery code (an
-//! invalid one answers like an unknown user, with the same work, and counts
+//! invalid one answers like an unknown user, after the same lookups, and counts
 //! nothing per account) → the valid code is consumed and the start counted →
 //! the second factor (password `active`, TOTP in any state, or a fresh OIDC
 //! sign-in); a failed second factor → 401 `REQUEST_FACTOR_INVALID
@@ -50,20 +50,14 @@ pub async fn start_recovery(
     let user = crate::db::find_user_by_username(&state.db, &body.username)
         .await?
         .filter(|u| !u.is_system);
-    let Some(user) = user else {
-        crate::auth::recovery_codes::dummy_check(code).await?;
-        return Err(neutral());
-    };
-    // A banned account starts nothing (the neutral answer and work).
-    if crate::auth::queries::is_user_globally_banned(&state.db, user.id).await? {
-        crate::auth::recovery_codes::dummy_check(code).await?;
-        return Err(neutral());
-    }
-    // The code first, without any lock and with constant work (Fable r2
-    // M-A); an invalid one is the neutral answer for every account (Codex
-    // r2 M6).
-    let found = crate::auth::recovery_codes::find(&state.db, user.id, code).await?;
-    let Some((code_id, code_generation)) = found else {
+    // The same lookups for every name: an unknown one goes through them with
+    // an id that has no codes.
+    let account = user.as_ref().map_or_else(Uuid::nil, |u| u.id);
+    let banned = crate::auth::queries::is_user_globally_banned(&state.db, account).await?;
+    // The code first, without any lock; an invalid one is the neutral answer
+    // for every account. A banned account starts nothing.
+    let found = crate::auth::recovery_codes::find(&state.db, ctx.hmac_key(), account, code).await?;
+    let (Some(user), false, Some((code_id, code_generation))) = (user, banned, found) else {
         return Err(neutral());
     };
     // B.5: the second factor's try is reserved inside the transaction,

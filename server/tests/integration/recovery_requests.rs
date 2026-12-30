@@ -230,8 +230,9 @@ async fn a_found_code_of_an_old_generation_is_not_consumed(pool: PgPool) {
     let (user, _, _, codes) = account(&app).await;
     let find = |code: String| {
         let pool = pool.clone();
+        let key = *app.config.auth_hmac_key.as_bytes();
         async move {
-            vc_server::auth::recovery_codes::find(&pool, user, &code)
+            vc_server::auth::recovery_codes::find(&pool, &key, user, &code)
                 .await
                 .unwrap()
                 .unwrap()
@@ -404,14 +405,15 @@ mod oidc_factor {
         KeyDeviceFixture::insert(&ctx.pool, &ctx.config, admin, "active").await;
         let user = create_user(&ctx.pool, true).await;
         link(ctx, user, sub).await;
-        let (shown, hashes) = vc_server::auth::recovery_codes::generate();
+        let (shown, hashes) =
+            vc_server::auth::recovery_codes::generate(ctx.config.auth_hmac_key.as_bytes(), user);
         for h in &hashes[..3] {
             sqlx::query(
                 "INSERT INTO recovery_codes (id, user_id, generation, code_hash)
                  SELECT gen_random_uuid(), $1, recovery_codes_generation, $2 FROM users WHERE id = $1",
             )
             .bind(user)
-            .bind(h)
+            .bind(h.as_slice())
             .execute(&ctx.pool)
             .await
             .unwrap();

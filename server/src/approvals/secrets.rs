@@ -75,6 +75,8 @@ pub enum SecretPurpose {
     SetupCode,
     /// The signature of a short-lived attachment link (`chat::file_links`).
     AttachmentLink,
+    /// A recovery code of an account (`auth::recovery_codes`).
+    RecoveryCode,
 }
 
 impl SecretPurpose {
@@ -92,6 +94,7 @@ impl SecretPurpose {
             Self::PasskeyHandoffCode => "passkey_handoff_code",
             Self::SetupCode => "setup_code",
             Self::AttachmentLink => "attachment_link",
+            Self::RecoveryCode => "recovery_code",
         }
     }
 }

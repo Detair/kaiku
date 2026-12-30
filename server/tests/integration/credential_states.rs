@@ -83,7 +83,7 @@ async fn ten_codes_with_65_bits(pool: PgPool) {
     assert_eq!(unique.len(), 10);
 
     let (_, _, generation) = generations(&pool, user).await;
-    let rows: Vec<(i64, String)> =
+    let rows: Vec<(i64, Vec<u8>)> =
         sqlx::query_as("SELECT generation, code_hash FROM recovery_codes WHERE user_id = $1")
             .bind(user)
             .fetch_all(&pool)
@@ -92,7 +92,7 @@ async fn ten_codes_with_65_bits(pool: PgPool) {
     assert_eq!(rows.len(), 10);
     for (g, hash) in rows {
         assert_eq!(g, generation);
-        assert!(hash.starts_with("$argon2id$"), "{hash}");
+        assert_eq!(hash.len(), 32, "a keyed hash");
     }
     assert_eq!(recovery_codes::left(&pool, user).await.unwrap(), 10);
 }
@@ -110,16 +110,20 @@ async fn code_is_single_use_and_normalised(pool: PgPool) {
 
     let typed = codes[3].to_lowercase().replace('-', " ");
     let mut tx = pool.begin().await.unwrap();
-    assert!(recovery_codes::consume_tx(&mut tx, user, &typed)
-        .await
-        .unwrap());
+    assert!(
+        recovery_codes::consume_tx(&mut tx, ctx.hmac_key(), user, &typed)
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
     let mut tx = pool.begin().await.unwrap();
-    assert!(!recovery_codes::consume_tx(&mut tx, user, &codes[3])
-        .await
-        .unwrap());
     assert!(
-        !recovery_codes::consume_tx(&mut tx, user, "AAAAA-AAAAA-AAA")
+        !recovery_codes::consume_tx(&mut tx, ctx.hmac_key(), user, &codes[3])
+            .await
+            .unwrap()
+    );
+    assert!(
+        !recovery_codes::consume_tx(&mut tx, ctx.hmac_key(), user, "AAAAA-AAAAA-AAA")
             .await
             .unwrap()
     );
@@ -148,12 +152,16 @@ async fn new_set_replaces_the_old_generation(pool: PgPool) {
     assert_eq!(g2, g1 + 1);
 
     let mut tx = pool.begin().await.unwrap();
-    assert!(!recovery_codes::consume_tx(&mut tx, user, &old[0])
-        .await
-        .unwrap());
-    assert!(recovery_codes::consume_tx(&mut tx, user, &new[0])
-        .await
-        .unwrap());
+    assert!(
+        !recovery_codes::consume_tx(&mut tx, ctx.hmac_key(), user, &old[0])
+            .await
+            .unwrap()
+    );
+    assert!(
+        recovery_codes::consume_tx(&mut tx, ctx.hmac_key(), user, &new[0])
+            .await
+            .unwrap()
+    );
     tx.commit().await.unwrap();
     assert_eq!(recovery_codes::left(&pool, user).await.unwrap(), 9);
 }
