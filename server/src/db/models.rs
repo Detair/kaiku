@@ -16,7 +16,7 @@ pub struct User {
     pub display_name: String,
     /// Email address (optional).
     pub email: Option<String>,
-    /// Argon2id password hash (for local auth).
+    /// Password hash (PHC string, for local auth; `auth::kdf`).
     pub password_hash: Option<String>,
     /// Authentication method (local or OIDC).
     pub auth_method: AuthMethod,
@@ -451,7 +451,7 @@ pub struct BotApplication {
     pub description: Option<String>,
     /// Associated bot user ID.
     pub bot_user_id: Option<Uuid>,
-    /// Argon2id hash of the bot token.
+    /// Hash of the bot token (PHC string, `auth::kdf`).
     pub token_hash: Option<String>,
     /// Whether the bot is listed publicly.
     pub public: bool,

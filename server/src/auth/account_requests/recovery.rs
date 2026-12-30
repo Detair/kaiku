@@ -17,6 +17,7 @@ use crate::api::AppState;
 use crate::auth::ctx::AuthCtx;
 use crate::auth::error::{AuthError, AuthResult};
 use crate::auth::factors::{self, Factor, FactorRef, FactorState};
+use crate::auth::kdf;
 
 /// `self` starts per account per delay period (B.5).
 pub const STARTS_PER_PERIOD: i64 = 3;
@@ -112,7 +113,19 @@ pub async fn start_recovery(
             let key = crate::ratelimit::account::CounterKey::password(&user.username);
             let reserved = crate::auth::login::reserve_password(ctx.redis, &key).await?;
             let hash = st.has_password.then(|| hash_now.clone()).flatten();
-            let valid = password_ok(hash.clone(), password).await?;
+            let checked =
+                kdf::verify_account(kdf::Lane::RequestStart, password, hash.as_deref()).await;
+            let valid = match checked {
+                Ok(valid) => valid,
+                Err(e) => {
+                    // Nothing was checked: the try goes back, and the
+                    // rollback keeps the code unused and the start uncounted.
+                    let _ = crate::ratelimit::account::AccountLimiter::new(ctx.redis)
+                        .give_back(&key, &reserved)
+                        .await;
+                    return Err(e.into());
+                }
+            };
             // B.5: reset only when `/auth/login` would answer this password
             // with a next step; anything else counts as a failure.
             let right = crate::auth::login::password_next_step(
@@ -228,21 +241,6 @@ pub async fn start_recovery(
     };
     tx.commit().await?;
     Ok(started)
-}
-
-async fn password_ok(hash: Option<String>, password: &str) -> AuthResult<bool> {
-    let password = password.to_string();
-    // Flash r5: the dummy hash's plaintext is public; only a real hash can
-    // verify (the dummy only spends the same work).
-    let has_real = hash.is_some();
-    let hash = hash.unwrap_or_else(|| crate::auth::password::DUMMY_PASSWORD_HASH.clone());
-    tokio::task::spawn_blocking(move || {
-        // The verify always runs (same work for every account, Codex r6).
-        let ok = crate::auth::verify_password(&password, &hash).unwrap_or(false);
-        has_real && ok
-    })
-    .await
-    .map_err(|e| AuthError::Internal(format!("password check failed: {e}")))
 }
 
 /// The 20/100 effects of a failed password whose try was reserved (Task 26;

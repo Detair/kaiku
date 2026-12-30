@@ -18,6 +18,7 @@ use crate::auth::client_class::ClientClass;
 use crate::auth::ctx::AuthCtx;
 use crate::auth::error::{AuthError, AuthResult};
 use crate::auth::factors::{self, Factor, FactorRef};
+use crate::auth::kdf;
 use crate::auth::middleware::AuthUser;
 use crate::auth::owner_rule::{self, OwnerTarget, Part2Factor};
 use crate::auth::step_up::{StepUpAction, StepUpTarget};
@@ -102,22 +103,6 @@ pub async fn request_updated(state: &AppState, request_id: Uuid, subject_id: Uui
     }
 }
 
-/// Verify a password off the runtime (dummy hash when none).
-async fn password_ok(hash: Option<String>, password: &str) -> AuthResult<bool> {
-    let password = password.to_string();
-    // Flash r5: the dummy hash's plaintext is public; only a real hash can
-    // verify (the dummy only spends the same work).
-    let has_real = hash.is_some();
-    let hash = hash.unwrap_or_else(|| crate::auth::password::DUMMY_PASSWORD_HASH.clone());
-    tokio::task::spawn_blocking(move || {
-        // The verify always runs (same work for every account, Codex r6).
-        let ok = crate::auth::verify_password(&password, &hash).unwrap_or(false);
-        has_real && ok
-    })
-    .await
-    .map_err(|e| AuthError::Internal(format!("password check failed: {e}")))
-}
-
 /// Start a request (C27): bootstrap here; recovery in Task 27.
 #[utoipa::path(
     post,
@@ -128,6 +113,7 @@ async fn password_ok(hash: Option<String>, password: &str) -> AuthResult<bool> {
         (status = 201, body = StartResponse),
         (status = 401, description = "INVALID_CREDENTIALS or REQUEST_FACTOR_INVALID"),
         (status = 409, description = "ACCOUNT_REQUEST_OPEN or NO_INDEPENDENT_CANCELLER"),
+        (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
 )]
 #[tracing::instrument(skip_all)]
@@ -221,7 +207,21 @@ async fn start_bootstrap(
     let mut oidc_time: Option<chrono::DateTime<chrono::Utc>> = None;
     let (first_ok, oidc) = match &body.first {
         Some(StartFactor::Password { password }) => {
-            let ok = password_ok(verified_hash.clone(), password).await?;
+            let checked =
+                kdf::verify_account(kdf::Lane::RequestStart, password, verified_hash.as_deref())
+                    .await;
+            let ok = match checked {
+                Ok(ok) => ok,
+                Err(e) => {
+                    // Nothing was checked: the try goes back, for every name.
+                    if let Some(r) = &reserved {
+                        let _ = AccountLimiter::new(ctx.redis)
+                            .give_back(&password_key, r)
+                            .await;
+                    }
+                    return Err(e.into());
+                }
+            };
             // B.5: reset only when `/auth/login` would answer this password
             // with a next step; a neutral answer counts as a failure.
             let right = match (&user, ok) {
@@ -274,7 +274,7 @@ async fn start_bootstrap(
             )
         }
         _ => {
-            password_ok(None, "").await?;
+            kdf::verify_account(kdf::Lane::RequestStart, "", None).await?;
             (false, false)
         }
     };

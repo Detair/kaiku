@@ -22,6 +22,7 @@ use crate::approvals::enrollments::{self, Confirmer, EnrollmentVariant, IssuePar
 use crate::approvals::error::ApprovalError;
 use crate::auth::ctx::AuthCtx;
 use crate::auth::error::{AuthError, AuthResult};
+use crate::auth::kdf;
 use crate::auth::registration::{CodeRequest, TotpSetup};
 use crate::auth::strong::AuthenticatorRef;
 use crate::security_events::spawn_delivery;
@@ -90,7 +91,7 @@ pub async fn stage_password(
     Json(body): Json<PasswordBody>,
 ) -> AuthResult<Json<AccountRequest>> {
     let ctx = AuthCtx::from(&state);
-    // Fable m8: the policy check and Argon2 run before the account lock.
+    // The policy check and the hashing run before the account lock.
     let secret = request_secret(&headers, &jar, ctx.config)?;
     let seen = {
         let mut conn = state.db.acquire().await?;
@@ -98,8 +99,8 @@ pub async fn stage_password(
             .await?
             .ok_or_else(|| AuthError::NotFound("Unknown request".into()))?
     };
-    // Flash r5: not `ready` (or past its Finish deadline) → 409 before any
-    // policy or Argon2 work; the locked re-check below still decides.
+    // Not `ready` (or past its Finish deadline) → 409 before any
+    // policy or hashing work; the locked re-check below still decides.
     if seen.state != "ready" || seen.expires_at.is_none_or(|t| t <= chrono::Utc::now()) {
         let state = if seen.state == "ready" {
             "expired".to_string()
@@ -126,11 +127,7 @@ pub async fn stage_password(
         },
     )
     .map_err(AuthError::PasswordRejected)?;
-    let password = body.password.clone();
-    let hash = tokio::task::spawn_blocking(move || crate::auth::hash_password(&password))
-        .await
-        .map_err(|e| AuthError::Internal(format!("password hashing failed: {e}")))?
-        .map_err(|_| AuthError::PasswordHash)?;
+    let hash = kdf::hash(kdf::Lane::Interactive, &body.password).await?;
     let mut tx = state.db.begin().await?;
     let row = ready_request(&mut tx, &ctx, &headers, &jar).await?;
     if row.id != seen.id {

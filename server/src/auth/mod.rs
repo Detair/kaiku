@@ -14,6 +14,7 @@ pub mod guards;
 mod helpers;
 pub(crate) mod identities;
 pub mod jwt;
+pub mod kdf;
 pub(crate) mod login;
 pub mod login_attempts;
 pub(crate) mod mfa;
@@ -22,7 +23,6 @@ mod middleware;
 pub mod oidc;
 pub mod owner_rule;
 pub mod passkeys;
-pub(crate) mod password;
 pub mod password_policy;
 pub(crate) mod profile;
 pub(crate) mod queries;
@@ -51,10 +51,10 @@ use axum::{middleware as axum_middleware, Router};
 pub use error::{AuthError, AuthResult};
 pub use helpers::hash_token;
 pub use jwt::Claims;
+pub use kdf::{hash_password, verify_password};
 pub use middleware::{
     optional_auth, require_auth, require_auth_allow_password_change, AuthUser, SessionMeta,
 };
-pub use password::{hash_password, verify_password};
 
 use crate::api::AppState;
 use crate::ratelimit::{check_ip_not_blocked, rate_limit_by_ip, with_category, RateLimitCategory};

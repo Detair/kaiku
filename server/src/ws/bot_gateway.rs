@@ -3,12 +3,10 @@
 //! Dedicated WebSocket endpoint for bot applications with separate event handling
 //! and rate limiting from the user gateway.
 
-use argon2::password_hash::{PasswordHash, PasswordVerifier};
-use argon2::Argon2;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use fred::interfaces::{ClientLike, EventInterface, KeysInterface, PubsubInterface};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -17,6 +15,8 @@ use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::api::AppState;
+use crate::auth::kdf::{self, KdfError};
+use crate::auth::AuthError;
 use crate::ratelimit::RateLimitCategory;
 
 /// Events that bots can send to the server.
@@ -129,22 +129,34 @@ pub enum BotServerEvent {
     },
 }
 
+/// Why a bot was not signed in.
+enum BotAuthError {
+    /// Refused, or failed, with this answer.
+    Answer(StatusCode, String),
+    /// Too many checks run at once; the token was not checked.
+    Busy,
+}
+
 /// Authenticate bot token and return bot user ID and application ID.
 ///
 /// Token format: `bot_user_id.secret` to enable indexed lookup
 #[instrument(skip(pool, token))]
-async fn authenticate_bot_token(
-    pool: &PgPool,
-    token: &str,
-) -> Result<(Uuid, Uuid), (StatusCode, String)> {
+async fn authenticate_bot_token(pool: &PgPool, token: &str) -> Result<(Uuid, Uuid), BotAuthError> {
+    let refused = |why: &str| BotAuthError::Answer(StatusCode::UNAUTHORIZED, why.to_string());
+    let failed = || {
+        BotAuthError::Answer(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Internal server error".to_string(),
+        )
+    };
+
     // Parse token format: "bot_user_id.secret"
     let parts: Vec<&str> = token.split('.').collect();
     if parts.len() != 2 {
-        return Err((StatusCode::UNAUTHORIZED, "Invalid token format".to_string()));
+        return Err(refused("Invalid token format"));
     }
 
-    let bot_user_id = Uuid::parse_str(parts[0])
-        .map_err(|_| (StatusCode::UNAUTHORIZED, "Invalid token format".to_string()))?;
+    let bot_user_id = Uuid::parse_str(parts[0]).map_err(|_| refused("Invalid token format"))?;
 
     // Look up the specific bot application (indexed query)
     let app = sqlx::query!(
@@ -159,31 +171,21 @@ async fn authenticate_bot_token(
     .await
     .map_err(|e| {
         error!("Database error during bot auth: {}", e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error".to_string(),
-        )
+        failed()
     })?
-    .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Invalid bot token".to_string()))?;
+    .ok_or_else(|| refused("Invalid bot token"))?;
 
     // Verify the token hash (constant-time operation)
-    let token_hash_str = app
-        .token_hash
-        .ok_or_else(|| (StatusCode::UNAUTHORIZED, "Invalid bot token".to_string()))?;
+    let token_hash_str = app.token_hash.ok_or_else(|| refused("Invalid bot token"))?;
 
-    let parsed_hash = PasswordHash::new(&token_hash_str).map_err(|e| {
-        error!("Failed to parse token hash: {}", e);
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Internal server error".to_string(),
-        )
-    })?;
-
-    if Argon2::default()
-        .verify_password(token.as_bytes(), &parsed_hash)
-        .is_err()
-    {
-        return Err((StatusCode::UNAUTHORIZED, "Invalid bot token".to_string()));
+    match kdf::verify(kdf::Lane::Interactive, token, &token_hash_str).await {
+        Ok(true) => {}
+        Ok(false) => return Err(refused("Invalid bot token")),
+        Err(KdfError::Busy) => return Err(BotAuthError::Busy),
+        Err(e) => {
+            error!("Failed to check the bot token: {}", e);
+            return Err(failed());
+        }
     }
 
     Ok((bot_user_id, app.id))
@@ -243,8 +245,10 @@ pub async fn bot_gateway_handler(
     // Authenticate bot; a wrong token feeds the failed-auth IP block.
     let (bot_user_id, application_id) = match authenticate_bot_token(&state.db, &token).await {
         Ok(ids) => ids,
-        Err(refusal) => {
-            if refusal.0 == StatusCode::UNAUTHORIZED {
+        // Not checked, so not a failed sign-in.
+        Err(BotAuthError::Busy) => return Ok(AuthError::Busy.into_response()),
+        Err(BotAuthError::Answer(status, message)) => {
+            if status == StatusCode::UNAUTHORIZED {
                 if let (Some(rl), Some(ip)) = (&state.rate_limiter, &ip) {
                     if rl.record_bot_gateway_failure(&ip.0 .0).await.is_err()
                         && !rl.allow_during_outage(RateLimitCategory::FailedAuth)
@@ -256,7 +260,7 @@ pub async fn bot_gateway_handler(
                     }
                 }
             }
-            return Err(refusal);
+            return Err((status, message));
         }
     };
 

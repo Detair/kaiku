@@ -26,13 +26,12 @@ use super::oidc::{
     resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcHandoffGrant,
     OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
 };
-use super::password::verify_password;
 use super::session_issue::SessionClient;
 use super::types::{
     AuthResponse, LoginRequest, LogoutRequest, OidcAuthorizeQuery, OidcCallbackQuery,
     OidcHandoffExchangeRequest,
 };
-use super::{cookies, hash_token, queries};
+use super::{cookies, hash_token, kdf, queries};
 use crate::api::AppState;
 use crate::db::{
     self, find_session_by_token_hash, find_user_by_id, find_user_by_username,
@@ -51,7 +50,7 @@ pub const fn neutral_answer() -> AuthError {
 /// creates a `password` login attempt and answers 202 `LoginStep`
 /// (`confirmation_required` with an active key device and `may_approve`,
 /// else `totp_required` with an active TOTP); everything else gets the
-/// neutral answer after one Argon2 verify.
+/// neutral answer after one password check.
 ///
 /// POST /auth/login
 #[utoipa::path(
@@ -63,6 +62,7 @@ pub const fn neutral_answer() -> AuthError {
         (status = 202, description = "Confirm on the phone or with TOTP", body = super::login_attempts::types::LoginStep),
         (status = 400, description = "CLIENT_OUTDATED (mfa_code, or a native client without client_challenge)"),
         (status = 401, description = "INVALID_CREDENTIALS (the neutral answer)"),
+        (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
     security(()),
 )]
@@ -103,7 +103,7 @@ pub async fn login(
     let limiter = crate::ratelimit::account::AccountLimiter::new(&state.redis);
     let reserved = reserve_password(&state.redis, &counter).await?;
 
-    // Always one Argon2 verify (a dummy hash for unknown users, the system
+    // Always one password check (a dummy hash for unknown users, the system
     // account and passwordless accounts), so the work is the same.
     let user_opt = match find_user_by_username(&state.db, &body.username).await {
         Ok(u) => u,
@@ -114,16 +114,16 @@ pub async fn login(
             return Err(e.into());
         }
     };
-    let stored_hash = user_opt
-        .as_ref()
-        .and_then(|u| u.password_hash.clone())
-        .unwrap_or_else(|| super::password::DUMMY_PASSWORD_HASH.clone());
-    let password = body.password.clone();
-    let password_valid = tokio::task::spawn_blocking(move || {
-        verify_password(&password, &stored_hash).unwrap_or(false)
-    })
-    .await
-    .map_err(|e| AuthError::Internal(format!("password check failed: {e}")))?;
+    let stored_hash = user_opt.as_ref().and_then(|u| u.password_hash.as_deref());
+    let password_valid =
+        match kdf::verify_account(kdf::Lane::Interactive, &body.password, stored_hash).await {
+            Ok(valid) => valid,
+            Err(e) => {
+                // Nothing was checked: the try goes back, for every name.
+                let _ = limiter.give_back(&counter, &reserved).await;
+                return Err(e.into());
+            }
+        };
 
     let typed_account = user_opt.as_ref().filter(|u| !u.is_system).map(|u| u.id);
     let user = match user_opt {
