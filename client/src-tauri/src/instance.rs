@@ -21,8 +21,9 @@ const LOCK_FILE: &str = "instance.lock";
 const CONTACT_FILE: &str = "instance.contact";
 /// How long a second start waits for the lock after asking the first one to
 /// show itself. An app that restarts itself (after an update) starts the new
-/// copy just before the old one ends.
-const HANDOVER_WAIT: Duration = Duration::from_secs(3);
+/// copy just before the old one ends. Waiting costs nothing: a second start
+/// has no window yet, and the first one's shows at once.
+const HANDOVER_WAIT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What this start is.
@@ -120,8 +121,11 @@ impl Instance {
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 match stream {
-                    Ok(stream) if asks_with(stream, &secret) => show(),
-                    Ok(_) => {}
+                    Ok(stream) => {
+                        if asks_with(stream, &secret) {
+                            show();
+                        }
+                    }
                     // Out of descriptors, for example: do not spin.
                     Err(_) => std::thread::sleep(IO_TIMEOUT),
                 }

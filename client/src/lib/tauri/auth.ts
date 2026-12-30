@@ -29,16 +29,23 @@ import {
   refreshAccessToken,
   setNativeAuthInfo,
   hasSessionHint,
-  setLogoutPending,
   setSessionHint,
   setSessionRestoreBlocked,
   wasRefreshUnanswered,
   validateFileSize,
   type SessionRestoreResult,
-  isLogoutPending,
   wasSessionRefused,
+  addPendingLogout,
+  currentSessionId,
+  UNKNOWN_SESSION,
 } from "./common";
-import { holdLogout, LogoutPendingError, settlePendingLogout } from "./pendingLogout";
+import {
+  holdLogout,
+  isLogoutUnconfirmed,
+  LOGOUT_WAIT_MS,
+  LogoutPendingError,
+  settlePendingLogout,
+} from "./pendingLogout";
 import { getBrowserWebSocket, wsSend } from "./websocket";
 
 // A sign-out from an earlier visit that the server has not heard of yet.
@@ -265,45 +272,29 @@ export async function logout(): Promise<void> {
     return;
   }
 
-  // The server ended this tab's session. Asking it now would go out with the
-  // cookie, which may belong to a newer sign-in of another tab, and end that one.
-  if (browserState.accessToken === null && wasSessionRefused()) {
+  const token = browserState.accessToken;
+  // The server ended this tab's session itself: nothing left to sign out.
+  if (token === null && wasSessionRefused()) {
     clearBrowserTokens();
     return;
   }
 
-  // Marked before the request: a page closed while it hangs stays signed out.
-  setLogoutPending(true);
-  let failure: unknown = null;
-  if (browserState.accessToken !== null) {
-    try {
-      await httpRequest("POST", "/auth/logout");
-    } catch (error) {
-      failure = error;
-    }
-  } else {
-    failure = new Error("No access token; signing out through the cookie");
-  }
-
-  // Read again: a refresh on the way may have rotated it, or found that the
-  // server has ended the session (then there is nothing left to sign out).
-  const token = browserState.accessToken as string | null;
+  // Signed out here at once, whatever the server does. The marker comes first:
+  // a page closed while the request hangs stays signed out.
+  const sessionId = currentSessionId() ?? UNKNOWN_SESSION;
   const base = (browserState.tokenServerUrl ?? browserState.serverUrl).replace(/\/+$/, "");
+  addPendingLogout(sessionId);
   clearBrowserTokens();
   setSessionRestoreBlocked(true);
   setSessionHint(false);
 
-  if (failure === null || (token === null && wasSessionRefused())) {
-    setLogoutPending(false);
-    return;
-  }
-  if (token !== null) {
-    holdLogout(base, token);
-  } else {
-    await settlePendingLogout();
-    if (!isLogoutPending()) return;
-  }
-  throw new LogoutPendingError(failure);
+  if (token !== null) holdLogout(sessionId, base, token);
+  // A slow server does not keep the user waiting; the sign-out goes on.
+  await Promise.race([
+    settlePendingLogout(),
+    new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_WAIT_MS)),
+  ]);
+  if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
 }
 
 /** `GET /auth/me` body; carries the C4 forced-change flag. */
@@ -395,6 +386,10 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
       clearBrowserTokens();
     } else {
       console.warn("[Auth] Non-auth error, keeping tokens for retry");
+      // The session lives, only its profile did not arrive: try again.
+      if (!(error instanceof HttpError) || error.status >= 500) {
+        return { user: null, error_reason: "network_error" };
+      }
     }
 
     return { user: null, error_reason: null };

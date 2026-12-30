@@ -1,5 +1,9 @@
 package io.wolftown.kaiku.data.auth
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
 /** Outcome of a token refresh attempt. */
 enum class RefreshResult {
     /** A usable access token is stored (refreshed now, or already fresh / rotated by another caller). */
@@ -35,4 +39,15 @@ interface TokenRefresher {
      * already rotated it while this call waited for the lock.
      */
     suspend fun forceRefresh(): RefreshResult
+
+    /**
+     * True after a refresh without an answer. The server may have rotated the token already and
+     * repeats its answer only for two minutes, so the refresh must be asked for again soon,
+     * however long the stored access token is still valid.
+     */
+    val refreshOwed: StateFlow<Boolean> get() = NEVER_OWED
+
+    private companion object {
+        val NEVER_OWED = MutableStateFlow(false).asStateFlow()
+    }
 }

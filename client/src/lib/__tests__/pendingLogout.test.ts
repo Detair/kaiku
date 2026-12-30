@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-/** The server: one session by cookie, reachable or not. */
-const server = { up: true, cookie: true, calls: [] as string[] };
+/** The server: the sessions alive and the one the refresh cookie belongs to. */
+const server = {
+  up: true,
+  meUp: true,
+  cookie: "s1",
+  alive: new Set<string>(),
+  calls: [] as string[],
+};
+
+const tokenOf = (sid: string) => `h.${btoa(JSON.stringify({ sid }))}.sig`;
 
 function answer(status: number, body: unknown = {}) {
   return {
@@ -19,17 +27,23 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   if (!server.up) throw new TypeError("Failed to fetch");
   server.calls.push(path);
   if (path === "/auth/refresh") {
-    return server.cookie
-      ? answer(200, { access_token: "from-cookie", expires_in: 900 })
+    return server.alive.has(server.cookie)
+      ? answer(200, { access_token: tokenOf(server.cookie), expires_in: 900 })
       : answer(401, { error: "INVALID_TOKEN" });
   }
   const bearer = new Headers(init?.headers).get("Authorization");
+  const sid = [...server.alive].find((id) => bearer === `Bearer ${tokenOf(id)}`);
   if (path === "/auth/logout") {
-    if (!bearer) return answer(401);
-    server.cookie = false;
+    if (!sid) return answer(401);
+    server.alive.delete(sid);
+    // Like the real one: a cookie that comes along ends its session too.
+    if (init?.credentials !== "omit") server.alive.delete(server.cookie);
     return answer(200);
   }
-  if (path === "/auth/me") return bearer ? answer(200, { id: "u1", username: "anna" }) : answer(401);
+  if (path === "/auth/me") {
+    if (!server.meUp) return answer(503);
+    return sid ? answer(200, { id: "u1", username: "anna" }) : answer(401);
+  }
   return answer(404);
 });
 
@@ -47,7 +61,9 @@ describe("sign-out while the server is unreachable", () => {
     localStorage.clear();
     vi.stubGlobal("fetch", fetchMock);
     server.up = true;
-    server.cookie = true;
+    server.meUp = true;
+    server.cookie = "s1";
+    server.alive = new Set(["s1"]);
     server.calls = [];
   });
 
@@ -68,12 +84,12 @@ describe("sign-out while the server is unreachable", () => {
 
   it("ends the session on the server as soon as it answers", async () => {
     const page = await signedOutOffline();
-    expect(server.cookie).toBe(true);
+    expect(server.alive.has("s1")).toBe(true);
 
     server.up = true;
     await vi.advanceTimersByTimeAsync(2_000);
 
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
     expect(page.common.isLogoutPending()).toBe(false);
   });
 
@@ -87,7 +103,7 @@ describe("sign-out while the server is unreachable", () => {
     await vi.advanceTimersByTimeAsync(100);
 
     expect(page.common.browserState.accessToken).toBeNull();
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
     expect(page.common.isLogoutPending()).toBe(false);
   });
 
@@ -100,12 +116,14 @@ describe("sign-out while the server is unreachable", () => {
     server.up = true;
     expect((await page.auth.getCurrentUser()).user).toBeNull();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
   });
 
   it("leaves a new sign-in alone", async () => {
     const page = await signedOutOffline();
-    page.common.setBrowserToken("https://kaiku.test", "new-session", 900);
+    server.alive.add("s2");
+    server.cookie = "s2";
+    page.common.setBrowserToken("https://kaiku.test", tokenOf("s2"), 900);
     server.up = true;
     server.calls = [];
     await vi.advanceTimersByTimeAsync(2_000);
@@ -114,15 +132,16 @@ describe("sign-out while the server is unreachable", () => {
     expect(server.calls).toEqual(["/auth/logout"]);
     const init = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]?.[1];
     expect(init?.credentials).toBe("omit");
-    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer from-cookie");
-    expect(page.common.browserState.accessToken).toBe("new-session");
+    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${tokenOf("s1")}`);
+    expect(page.common.browserState.accessToken).toBe(tokenOf("s2"));
+    expect([...server.alive]).toEqual(["s2"]);
   });
 
   it("a sign-out that reaches the server leaves nothing pending", async () => {
     const page = await openPage();
     await page.auth.getCurrentUser();
     await page.auth.logout();
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
     expect(page.common.isLogoutPending()).toBe(false);
   });
 
@@ -135,7 +154,7 @@ describe("sign-out while the server is unreachable", () => {
     await page.auth.logout();
 
     expect(server.calls).toEqual([]);
-    expect(server.cookie).toBe(true);
+    expect(server.alive.has("s1")).toBe(true);
   });
 
   it("signs out through the cookie when only the access token is missing", async () => {
@@ -145,7 +164,7 @@ describe("sign-out while the server is unreachable", () => {
 
     await page.auth.logout();
 
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
     expect(page.common.isLogoutPending()).toBe(false);
   });
 
@@ -160,7 +179,80 @@ describe("sign-out while the server is unreachable", () => {
 
     server.up = true;
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(server.cookie).toBe(false);
+    expect(server.alive.has("s1")).toBe(false);
+  });
+
+  it("signing out never ends a newer sign-in of another tab", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    server.alive.add("s2");
+    server.cookie = "s2";
+
+    await page.auth.logout();
+
+    expect([...server.alive]).toEqual(["s2"]);
+  });
+
+  it("a sign-out repeated through the cookie spares a sign-in that replaced it", async () => {
+    await signedOutOffline();
+    vi.clearAllTimers();
+    // Another tab signed in, but has not dropped the marker yet.
+    server.alive.add("s2");
+    server.cookie = "s2";
+    server.up = true;
+
+    const page = await openPage();
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(server.alive.has("s2")).toBe(true);
+    expect(page.common.isLogoutPending()).toBe(false);
+  });
+
+  it("a late confirmation leaves a newer sign-out pending", async () => {
+    const page = await signedOutOffline();
+    page.common.addPendingLogout("s2"); // signed in and out in another tab
+    server.alive.add("s2");
+    server.cookie = "none";
+    server.up = true;
+    fetchMock.mockImplementationOnce(async () => {
+      server.up = false;
+      server.alive.delete("s1");
+      return answer(200);
+    });
+
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(page.common.pendingLogouts()).toEqual(["s2"]);
+  });
+
+  it("another open tab stops using the session and ends it", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    page.common.addPendingLogout("s1"); // signed out in a tab that is closed now
+    window.dispatchEvent(new StorageEvent("storage", { key: "kaiku:logout-pending" }));
+
+    expect(page.common.browserState.accessToken).toBeNull();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(server.alive.has("s1")).toBe(false);
+    expect(page.common.isLogoutPending()).toBe(false);
+  });
+
+  it("does not keep the user waiting for a server that hangs", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    fetchMock.mockImplementationOnce(() => new Promise(() => {}));
+    const out = expect(page.auth.logout()).rejects.toMatchObject({ name: "LogoutPendingError" });
+    expect(page.common.browserState.accessToken).toBeNull();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await out;
+  });
+
+  it("a profile that does not arrive keeps waiting for the session", async () => {
+    server.meUp = false;
+    const page = await openPage();
+    expect(await page.auth.getCurrentUser()).toEqual({ user: null, error_reason: "network_error" });
+    server.meUp = true;
+    expect((await page.auth.getCurrentUser()).user?.id).toBe("u1");
   });
 
   it("a reload during a server restart keeps waiting for the session", async () => {

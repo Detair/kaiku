@@ -116,6 +116,7 @@ class RealtimeConnectionManager internal constructor(
         data class ForegroundProbeDue(val generation: Int, val pongsAtSend: Long) : Input
         data class ConnectTimeoutDue(val generation: Int) : Input
         data class RefreshDue(val generation: Int) : Input
+        data object RefreshOwed : Input
         data class CloseForLogout(val sessionId: Long?, val done: CompletableDeferred<Unit>) : Input
     }
 
@@ -179,6 +180,7 @@ class RealtimeConnectionManager internal constructor(
         scope.launch { socket.connectionState.collect { inbox.send(Input.Socket(it)) } }
         scope.launch { socket.events.collect { inbox.send(Input.Server(it)) } }
         scope.launch { connectivity.isConnected.collect { inbox.send(Input.Online(it)) } }
+        scope.launch { refresher.refreshOwed.collect { if (it) inbox.send(Input.RefreshOwed) } }
         scope.launch { connectivity.networkId.collect { inbox.send(Input.NetworkChanged(it)) } }
     }
 
@@ -248,6 +250,8 @@ class RealtimeConnectionManager internal constructor(
             }
             is Input.ConnectTimeoutDue -> if (input.generation == connectTimeoutGeneration) onConnectTimeout()
             is Input.RefreshDue -> if (input.generation == refreshGeneration) onRefreshDue()
+            // A request elsewhere (a 401) refreshed without an answer: do not wait for the expiry.
+            Input.RefreshOwed -> if (isLoggedIn()) scheduleTokenRefresh(minDelayMs = MIN_REFRESH_DELAY_MS)
             is Input.CloseForLogout -> try {
                 onCloseForLogout(input.sessionId)
             } finally {
@@ -649,6 +653,10 @@ class RealtimeConnectionManager internal constructor(
 
     private fun scheduleTokenRefresh(minDelayMs: Long) {
         cancelTokenRefresh()
+        if (refresher.refreshOwed.value) {
+            launchRefresh(if (refreshFailures <= REFRESH_QUICK_RETRIES) REFRESH_RETRY_MS else REFRESH_SLOW_RETRY_MS)
+            return
+        }
         val dueIn = tokenStorage.getAccessTokenExpiresAtMillis() - REFRESH_LEAD_MS - expiryClock.nowMillis()
         val delayMs = dueIn.coerceAtLeast(minDelayMs)
         launchRefresh(delayMs)

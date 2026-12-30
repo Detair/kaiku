@@ -266,9 +266,10 @@ export function setBrowserToken(serverUrl: string, accessToken: string, expiresI
   browserState.accessToken = accessToken;
   browserState.tokenExpiresAt = Date.now() + expiresIn * 1000;
   // A new sign-in: the cookie is this session's, not a signed-out one's.
-  setLogoutPending(false);
+  storePendingLogouts([]);
   setSessionHint(true);
   sessionRefused = false;
+  lastSessionId = sessionIdOf(accessToken);
 }
 
 /** Browser: the server told this tab that its session is over. */
@@ -282,7 +283,26 @@ export function wasSessionRefused(): boolean {
   return sessionRefused;
 }
 
-/** localStorage: signed out here, but the server has not confirmed it yet. */
+/** The session id (`sid`) an access token belongs to. */
+export function sessionIdOf(token: string): string | null {
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(payload)) as { sid?: unknown };
+    return typeof claims.sid === "string" ? claims.sid : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Browser: the last session this tab had a token of. */
+let lastSessionId: string | null = null;
+
+/** Browser: this tab's session, also while its access token is missing. */
+export function currentSessionId(): string | null {
+  return browserState.accessToken ? sessionIdOf(browserState.accessToken) : lastSessionId;
+}
+
+/** localStorage: ids of the sessions signed out here but not yet on the server. */
 const LOGOUT_PENDING_KEY = "kaiku:logout-pending";
 /** localStorage: this browser had a session when it last heard from the server. */
 const SESSION_HINT_KEY = "kaiku:had-session";
@@ -304,13 +324,46 @@ function hasFlag(key: string): boolean {
   }
 }
 
-/** Browser: mark a sign-out the server still has to confirm (`pendingLogout.ts`). */
-export function setLogoutPending(pending: boolean): void {
-  setFlag(LOGOUT_PENDING_KEY, pending);
+/** Stands for the session id if a signed-out session's token carried none. */
+export const UNKNOWN_SESSION = "?";
+
+/** Browser: the sessions the server still has to end (`pendingLogout.ts`). */
+export function pendingLogouts(): string[] {
+  try {
+    const ids: unknown = JSON.parse(localStorage.getItem(LOGOUT_PENDING_KEY) ?? "[]");
+    return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
-export function isLogoutPending(): boolean {
-  return hasFlag(LOGOUT_PENDING_KEY);
+function storePendingLogouts(ids: string[]): void {
+  try {
+    if (ids.length > 0) localStorage.setItem(LOGOUT_PENDING_KEY, JSON.stringify(ids));
+    else localStorage.removeItem(LOGOUT_PENDING_KEY);
+  } catch {
+    // Storage blocked: only this page knows.
+  }
+}
+
+export function addPendingLogout(sessionId: string): void {
+  storePendingLogouts([...pendingLogouts().filter((id) => id !== sessionId), sessionId]);
+}
+
+/** Only this one: another tab may have signed out another session meanwhile. */
+export function removePendingLogout(sessionId: string): void {
+  storePendingLogouts(pendingLogouts().filter((id) => id !== sessionId));
+}
+
+/** Whether any sign-out, or that of `sessionId`, is still to be confirmed. */
+export function isLogoutPending(sessionId?: string): boolean {
+  const ids = pendingLogouts();
+  return sessionId === undefined ? ids.length > 0 : ids.includes(sessionId);
+}
+
+/** The localStorage key other tabs watch for sign-outs. */
+export function isLogoutPendingKey(key: string | null): boolean {
+  return key === LOGOUT_PENDING_KEY;
 }
 
 /** Browser: remember whether there is a session to come back to. */
@@ -692,7 +745,15 @@ async function doRefreshAccessToken(): Promise<boolean> {
   if (isTauri()) return doRefreshNative();
   refreshUnanswered = false;
   // Signed out here: the cookie only waits for the server to end its session.
-  if (browserState.accessToken === null && isLogoutPending()) return false;
+  const before = browserState.accessToken;
+  if (before === null && isLogoutPending()) return false;
+  // Signed out in another tab, which could not reach the server.
+  if (before !== null && isLogoutPending(sessionIdOf(before) ?? UNKNOWN_SESSION)) {
+    endBrowserSession("revoked");
+    return false;
+  }
+  // Signed out or in while the request ran: its answer is not this tab's any more.
+  const overtaken = () => before !== null && browserState.accessToken !== before;
   try {
     console.log("[Auth] Refreshing access token...");
 
@@ -706,6 +767,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
 
+    if (overtaken()) return browserState.accessToken !== null;
     if (!response.ok) {
       console.error("[Auth] Token refresh failed:", response.status);
       // Only an explicit rejection ends the session. Other statuses (e.g. a
@@ -745,6 +807,9 @@ async function doRefreshAccessToken(): Promise<boolean> {
       return refreshWithoutAnswer();
     }
 
+    if (overtaken()) return browserState.accessToken !== null;
+    if (isLogoutPending(sessionIdOf(data.access_token) ?? UNKNOWN_SESSION)) return false;
+
     // Store access token in memory; browser mode relies on HttpOnly cookie
     // for the refresh token so we don't keep it in JS-accessible memory.
     browserState.accessToken = data.access_token;
@@ -752,6 +817,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
     browserState.tokenExpiresAt = Date.now() + data.expires_in * 1000;
     refreshFailures = 0;
     sessionRefused = false;
+    lastSessionId = sessionIdOf(data.access_token);
     setSessionHint(true);
 
     console.log("[Auth] Token refreshed successfully");

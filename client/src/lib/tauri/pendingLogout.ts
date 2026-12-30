@@ -1,71 +1,91 @@
 /**
- * Browser: a sign-out the server has not confirmed yet.
+ * Browser: sign-outs the server has not confirmed yet.
  *
  * The page cannot delete the HttpOnly refresh cookie, so while the server is
- * unreachable the session lives on. A marker in `localStorage` keeps this
- * browser from restoring it (`isLogoutPending`, checked by the refresh), and
- * the sign-out is repeated here until the server has ended the session, also
- * after a reload. A new sign-in replaces the cookie and drops the marker.
+ * unreachable the session lives on. Its id is kept in `localStorage`: that
+ * keeps this browser from restoring it (`isLogoutPending`, checked by the
+ * refresh), and the sign-out is repeated here until the server has ended the
+ * session, also after a reload.
+ *
+ * Only the session signed out is ever ended: requests carry its own bearer and
+ * no cookies. A bearer obtained through the cookie is used only if it belongs
+ * to that session, not to a newer sign-in that replaced the cookie.
  */
 
 import {
   browserState,
+  endBrowserSession,
   isLogoutPending,
+  isLogoutPendingKey,
   isTauri,
+  pendingLogouts,
   REFRESH_TIMEOUT_MS,
-  setLogoutPending,
+  removePendingLogout,
+  sessionIdOf,
+  UNKNOWN_SESSION,
   withRefreshLock,
 } from "./common";
 
 /** Waits between attempts; the last one repeats. */
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000, 30_000];
 
-/** The signed-out session's own token, while this page still knows it. */
-let held: { base: string; token: string } | null = null;
+/** How long a sign-out waits for the server before it goes on by itself. */
+export const LOGOUT_WAIT_MS = 3_000;
+
+/** Tokens of signed-out sessions, by session id, while this page knows them. */
+const held = new Map<string, { base: string; token: string }>();
 let timer: ReturnType<typeof setTimeout> | null = null;
 let attempt = 0;
-let running: Promise<void> | null = null;
+let running: Promise<void> = Promise.resolve();
 
 /** The server could not be told about the sign-out; it is being repeated. */
 export class LogoutPendingError extends Error {
-  constructor(cause: unknown) {
-    super("Server logout pending", { cause });
+  constructor() {
+    super("Server logout pending");
     this.name = "LogoutPendingError";
   }
 }
 
-/** Remember an unconfirmed sign-out and keep trying. */
-export function holdLogout(base: string, token: string): void {
-  held = { base, token };
-  setLogoutPending(true);
+/** Remember the token of a signed-out session, to end exactly that one. */
+export function holdLogout(sessionId: string, base: string, token: string): void {
+  held.set(sessionId, { base, token });
   attempt = 0;
-  schedule();
 }
 
-/** Repeat a pending sign-out now (page load, back online). Never rejects. */
+export function isLogoutUnconfirmed(sessionId: string): boolean {
+  return held.has(sessionId) || isLogoutPending(sessionId);
+}
+
+/** Repeat the pending sign-outs now (sign-out, page load, back online). Never rejects. */
 export function settlePendingLogout(): Promise<void> {
-  if (isTauri() || (!held && !isLogoutPending())) return Promise.resolve();
-  running ??= settle().finally(() => {
-    running = null;
-  });
+  if (isTauri() || (held.size === 0 && !isLogoutPending())) return Promise.resolve();
+  running = running.then(settle);
   return running;
 }
 
 async function settle(): Promise<void> {
   if (timer) clearTimeout(timer);
   timer = null;
-  let done = false;
-  try {
-    done = await tryOnce();
-  } catch (err) {
-    console.warn("[Auth] Pending sign-out not delivered:", err instanceof Error ? err.message : err);
+  let open = false;
+  for (const sessionId of new Set([...held.keys(), ...pendingLogouts()])) {
+    let done = false;
+    try {
+      done = await tryOnce(sessionId);
+    } catch (err) {
+      console.warn("[Auth] Pending sign-out not delivered:", err instanceof Error ? err.message : err);
+    }
+    if (done) {
+      held.delete(sessionId);
+      removePendingLogout(sessionId);
+    } else {
+      open = true;
+    }
   }
-  if (done) {
-    held = null;
+  if (open) {
+    schedule();
+  } else {
     attempt = 0;
     window.removeEventListener("online", onOnline);
-  } else {
-    schedule();
   }
 }
 
@@ -82,46 +102,55 @@ function schedule(): void {
 }
 
 /** `true` once nothing is left to end. */
-async function tryOnce(): Promise<boolean> {
-  if (held) {
-    const status = await endSession(held);
-    if (status >= 200 && status < 300) {
-      setLogoutPending(false);
-      return true;
-    }
+async function tryOnce(sessionId: string): Promise<boolean> {
+  let session = held.get(sessionId);
+  if (session) {
+    const status = await endSession(session);
+    if (status >= 200 && status < 300) return true;
     if (status !== 401 && status !== 403) return false;
     // The token ran out (or its session is over): ask with the cookie.
-    held = null;
+    held.delete(sessionId);
   }
-  // Signed in again meanwhile: the cookie belongs to the new session.
-  if (!isLogoutPending() || browserState.accessToken !== null) return true;
 
+  const answer = await tokenFromCookie(sessionId);
+  if (answer === "over") return true;
+  if (answer === "unanswered") return false;
+  session = answer;
+  held.set(sessionId, session);
+  const status = await endSession(session);
+  return status >= 200 && status < 300;
+}
+
+/** A fresh token of `sessionId`, if the cookie still belongs to it. */
+async function tokenFromCookie(
+  sessionId: string,
+): Promise<{ base: string; token: string } | "over" | "unanswered"> {
   const base = browserState.serverUrl.replace(/\/+$/, "");
-  let over = false;
+  let answer: { base: string; token: string } | "over" | "unanswered" = "unanswered";
   await withRefreshLock(async () => {
+    // Signed in again meanwhile: the cookie belongs to the new session.
+    if (!isLogoutPending(sessionId) || browserState.accessToken !== null) {
+      answer = "over";
+      return false;
+    }
     const response = await fetch(`${base}/auth/refresh`, {
       method: "POST",
       credentials: "include",
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
     if (response.status === 401 || response.status === 403) {
-      over = true;
+      answer = "over";
       return false;
     }
     if (!response.ok) return false;
-    const body = (await response.json()) as { access_token?: string };
-    if (body.access_token) held = { base, token: body.access_token };
-    return true;
+    const token = ((await response.json()) as { access_token?: string }).access_token;
+    if (!token) return false;
+    const owner = sessionIdOf(token);
+    const other = sessionId !== UNKNOWN_SESSION && owner !== null && owner !== sessionId;
+    answer = other ? "over" : { base, token };
+    return !other;
   });
-  if (over) {
-    setLogoutPending(false);
-    return true;
-  }
-  if (!held) return false;
-  const status = await endSession(held);
-  if (status < 200 || status >= 300) return false;
-  setLogoutPending(false);
-  return true;
+  return answer;
 }
 
 /**
@@ -136,4 +165,19 @@ async function endSession(session: { base: string; token: string }): Promise<num
     signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
   });
   return response.status;
+}
+
+// Another tab signed this tab's session out: stop using it here too, and help
+// to end it, since the other tab may be closed before the server answers.
+if (typeof window !== "undefined" && !isTauri()) {
+  window.addEventListener("storage", (event) => {
+    if (!isLogoutPendingKey(event.key)) return;
+    const token = browserState.accessToken;
+    if (token === null) return;
+    const sessionId = sessionIdOf(token) ?? UNKNOWN_SESSION;
+    if (!isLogoutPending(sessionId)) return;
+    holdLogout(sessionId, (browserState.tokenServerUrl ?? browserState.serverUrl).replace(/\/+$/, ""), token);
+    endBrowserSession("revoked");
+    schedule();
+  });
 }

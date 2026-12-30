@@ -379,13 +379,14 @@ async fn deliver_once(
     (app, webhook_id, entries)
 }
 
-async fn dead_letters(pool: &PgPool, webhook_id: uuid::Uuid) -> i64 {
+/// The attempts of each dead letter.
+async fn dead_letters(pool: &PgPool, webhook_id: uuid::Uuid) -> Vec<i32> {
     sqlx::query_scalar(
-        "SELECT COUNT(*) FROM webhook_dead_letters
+        "SELECT attempts FROM webhook_dead_letters
           WHERE webhook_id = $1 AND event_type = 'message.created'",
     )
     .bind(webhook_id)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await
     .unwrap()
 }
@@ -399,7 +400,7 @@ async fn blocked_delivery_is_in_the_log(pool: PgPool) {
     let message = entries[0]["error_message"].as_str().unwrap();
     assert!(message.starts_with("SSRF blocked"), "{message}");
     // A blocked target is final: neither a retry nor a dead letter.
-    assert_eq!(dead_letters(&app.pool, webhook_id).await, 0);
+    assert!(dead_letters(&app.pool, webhook_id).await.is_empty());
 }
 
 #[sqlx::test]
@@ -409,5 +410,6 @@ async fn unresolvable_host_is_logged_and_dead_lettered_after_the_last_attempt(po
     assert_eq!(entries.len(), 1, "{entries:?}");
     let message = entries[0]["error_message"].as_str().unwrap();
     assert!(message.starts_with("DNS resolution"), "{message}");
-    assert_eq!(dead_letters(&app.pool, webhook_id).await, 1);
+    // Attempts 0 to 5 are six.
+    assert_eq!(dead_letters(&app.pool, webhook_id).await, [6]);
 }

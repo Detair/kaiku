@@ -461,7 +461,8 @@ async fn handle_retry(db: &PgPool, redis: &Client, mut item: WebhookDeliveryItem
             item.event_type,
             item.event_id,
             &item.payload,
-            item.attempt as i32,
+            // `attempt` counts from 0.
+            item.attempt as i32 + 1,
             Some(error),
             item.event_time,
         )

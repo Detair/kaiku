@@ -20,6 +20,11 @@ import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.domain.model.AuthResponse
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,6 +74,9 @@ class KaikuHttpClient @Inject constructor(
         const val CLIENT_HEADER = "X-Kaiku-Client"
         const val CLIENT_ANDROID = "android"
 
+        /** Limit for one refresh request with its whole answer, however slowly that trickles in. */
+        internal const val REFRESH_TIMEOUT_MS = 10_000L
+
         /** Pause before a refresh without a usable answer is sent once more. */
         internal const val REFRESH_REPEAT_MS = 1_000L
 
@@ -103,6 +111,12 @@ class KaikuHttpClient @Inject constructor(
     }
 
     private val refreshMutex = Mutex()
+
+    /** The refresh token whose refresh got no answer. */
+    @Volatile
+    private var owedFor: String? = null
+    private val _refreshOwed = MutableStateFlow(false)
+    override val refreshOwed: StateFlow<Boolean> = _refreshOwed.asStateFlow()
 
     val httpClient: HttpClient = createConfiguredClient(OkHttp.create {
         config {
@@ -313,6 +327,8 @@ class KaikuHttpClient @Inject constructor(
 
     private fun isValidFor(minValidityMs: Long): Boolean {
         if (tokenStorage.getAccessToken() == null) return false
+        val owed = owedFor
+        if (owed != null && owed == tokenStorage.getRefreshToken()) return false
         val remaining = tokenStorage.getAccessTokenExpiresAtMillis() - System.currentTimeMillis()
         return remaining >= minValidityMs
     }
@@ -354,17 +370,24 @@ class KaikuHttpClient @Inject constructor(
         // caller that goes away (screen left, worker stopped) must not lose
         // the new one: the refresh finishes and is stored regardless.
         return withContext(NonCancellable) {
-            val outcome = performRefresh(refreshToken)
-            if (outcome != Outcome.NETWORK_ERROR || tokenStorage.getRefreshToken() != refreshToken) {
-                outcome
-            } else {
+            var outcome = refreshInTime(refreshToken)
+            if (outcome == Outcome.NETWORK_ERROR && tokenStorage.getRefreshToken() == refreshToken) {
                 // The answer may have been lost on the way: the server repeats
                 // it for the same token for two minutes, so ask again at once.
                 delay(REFRESH_REPEAT_MS)
-                if (tokenStorage.getRefreshToken() == refreshToken) performRefresh(refreshToken) else changedSession()
+                outcome = if (tokenStorage.getRefreshToken() == refreshToken) refreshInTime(refreshToken) else changedSession()
             }
+            owedFor = refreshToken.takeIf { outcome == Outcome.NETWORK_ERROR }
+            _refreshOwed.value = owedFor != null
+            outcome
         }
     }
+
+    /** [performRefresh] with a limit in real time; the read timeout only bounds the gaps between bytes. */
+    private suspend fun refreshInTime(refreshToken: String): Outcome =
+        withContext(Dispatchers.IO) {
+            withTimeoutOrNull(REFRESH_TIMEOUT_MS) { performRefresh(refreshToken) } ?: Outcome.NETWORK_ERROR
+        }
 
     /**
      * Performs the token refresh request through the configured client.
