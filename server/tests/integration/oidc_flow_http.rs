@@ -795,3 +795,56 @@ async fn test_exchange_span_has_no_request_secrets(pool: PgPool) {
     .await;
     assert_no_secrets(&logs, "oidc_desktop_exchange");
 }
+
+/// The callback's log lines name the provider and the purpose, never a
+/// request header.
+#[sqlx::test]
+async fn test_callback_span_has_no_request_secrets(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let st = store_flow(&app, &flow(None, None)).await;
+    let logs = capture(async {
+        let resp = get_with(
+            &app,
+            &format!("/auth/oidc/callback?code=abc&state={st}"),
+            &[("cookie", SECRET_COOKIE), ("authorization", SECRET_BEARER)],
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    })
+    .await;
+    assert_no_secrets(&logs, "oidc_callback");
+    assert!(
+        logs.contains("oidc_callback{provider=\"not-loaded\" purpose=\"login\"}"),
+        "{logs}"
+    );
+}
+
+/// The typed name of a sign-in is not logged.
+#[sqlx::test]
+async fn test_login_span_has_no_typed_name(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let typed = format!("typed-{}", Uuid::new_v4().simple());
+    let logs = capture(async {
+        let resp = app
+            .router
+            .clone()
+            .oneshot(
+                Request::post("/auth/login")
+                    .header("content-type", "application/json")
+                    .header("cookie", SECRET_COOKIE)
+                    .body(Body::from(
+                        serde_json::json!({ "username": typed, "password": "pw-do-not-log" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+    assert!(logs.contains("login"), "captured nothing: {logs}");
+    assert!(!logs.contains(&typed), "{logs}");
+    assert!(!logs.contains("pw-do-not-log"), "{logs}");
+    assert!(!logs.contains("cookie-secret-do-not-log"), "{logs}");
+}

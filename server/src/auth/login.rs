@@ -66,7 +66,8 @@ pub const fn neutral_answer() -> AuthError {
     ),
     security(()),
 )]
-#[tracing::instrument(skip(state, jar, headers, body, normalized_ip), fields(username = %body.username))]
+// No field from the request: the typed name may be anything, also a password.
+#[tracing::instrument(skip_all)]
 pub async fn login(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -832,7 +833,8 @@ pub async fn start_oidc_flow_with(
         (status = 400, description = "Invalid or unknown state"),
     ),
 )]
-#[tracing::instrument(skip(state, jar, query))]
+// Request headers, cookies and the query carry sign-in secrets: none is a field.
+#[tracing::instrument(skip_all, fields(provider = tracing::field::Empty, purpose = tracing::field::Empty))]
 pub async fn oidc_callback(
     State(state): State<AppState>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -873,6 +875,9 @@ pub async fn oidc_callback(
 
     let flow_state: OidcFlowState =
         serde_json::from_str(&flow_json).map_err(|e| AuthError::Internal(e.to_string()))?;
+    let span = tracing::Span::current();
+    span.record("provider", flow_state.slug.as_str());
+    span.record("purpose", flow_state.purpose.kind());
 
     // From here on the state is valid and consumed: failures go back to the
     // sign-in origin (desktop loopback / browser popup) with a generic code

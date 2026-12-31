@@ -48,7 +48,11 @@ pub async fn find_user_by_username(pool: &PgPool, username: &str) -> sqlx::Resul
         .bind(username)
         .fetch_optional(pool)
         .await
-        .map_err(db_error!("find_user_by_username", username = %username))
+        .map_err(|e| {
+            // The name is what someone typed, which can be a password: not logged.
+            error!(query = "find_user_by_username", error = %e, "Database query failed");
+            e
+        })
 }
 
 // ============================================================================
