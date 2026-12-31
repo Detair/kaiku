@@ -15,7 +15,7 @@ use vc_server::auth::oidc::link_key;
 use super::helpers::{create_session_with_token, grant_step_up, make_admin, wait_for_lock_waiters};
 use super::oidc_mock::{
     another_issuer, callback_response, change_issuer, client, create_user, follow, fresh, issue,
-    link, setup, Ctx, DESKTOP_RETURN,
+    link, setup, switch_and_provider_wait_for, Ctx, DESKTOP_RETURN,
 };
 
 /// Per-flow value the desktop puts in its return address.
@@ -338,6 +338,19 @@ async fn the_link_is_decided_after_the_lock_wait(pool: PgPool) {
     });
     assert_eq!(answer, refused(403, "ELEVATION_REQUIRED"));
     assert_eq!(identities(&ctx).await, vec![]);
+}
+
+/// The switch and the provider cannot change between the decision on a link
+/// and its row.
+#[sqlx::test]
+async fn a_link_holds_the_switch_and_the_provider(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let (user, sid, token) = person(&ctx).await;
+    let code = proven(&ctx, sid, &token, "sub-hold").await;
+    let answer =
+        switch_and_provider_wait_for(&pool, "user_identities", redeem(&ctx, &token, &code)).await;
+    assert_eq!(answer, (204, None));
+    assert_eq!(identities(&ctx).await, vec![(user, false)]);
 }
 
 /// The provider's issuer changed between the callback and the redemption:

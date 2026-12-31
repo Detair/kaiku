@@ -218,7 +218,7 @@ async fn start_bootstrap(
             return Err(neutral());
         }
     }
-    // An OIDC factor keeps its sign-in time and provider, both re-checked
+    // An OIDC factor keeps its sign-in time and identity, both re-checked
     // after the account-lock wait.
     let mut provider: Option<super::recovery::OidcFactor> = None;
     let (first_ok, oidc) = match (&body.first, place) {
@@ -324,7 +324,7 @@ async fn start_bootstrap(
         let fresh =
             (chrono::Utc::now() - f.auth_time).num_seconds() <= super::recovery::OIDC_FRESH_SECS;
         if !fresh
-            || !super::recovery::provider_still_signs_in(&mut tx, user.id, &f.provider_slug).await?
+            || !super::recovery::provider_still_signs_in(&mut tx, user.id, f.identity_id).await?
         {
             return Err(neutral());
         }

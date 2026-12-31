@@ -28,7 +28,8 @@ pub const STARTS_PER_PERIOD: i64 = 3;
 #[derive(Debug, Clone)]
 pub struct OidcFactor {
     pub user_id: Uuid,
-    pub provider_slug: String,
+    /// The linked identity (`user_identities.id`) that signed in.
+    pub identity_id: Uuid,
     pub auth_time: DateTime<Utc>,
 }
 
@@ -211,7 +212,7 @@ pub async fn start_recovery(
             match redeem_oidc_code(ctx, oidc_code, verifier.as_deref()).await {
                 Err(AuthError::ServiceUnavailable) => return Err(AuthError::ServiceUnavailable),
                 Ok(f) if f.user_id == user.id => {
-                    provider_still_signs_in(&mut tx, user.id, &f.provider_slug).await?
+                    provider_still_signs_in(&mut tx, user.id, f.identity_id).await?
                 }
                 _ => false,
             }
@@ -292,7 +293,9 @@ pub const OIDC_FRESH_SECS: i64 = 300;
 pub struct RequestOidcGrant {
     /// `None`: a stale or unlinked sign-in (the code redeems to nothing).
     pub user_id: Option<Uuid>,
-    pub slug: String,
+    /// The linked identity that signed in; without it the code redeems to
+    /// nothing.
+    pub identity_id: Option<Uuid>,
     pub auth_time: Option<DateTime<Utc>>,
     /// Native starts bind the code to this S256 challenge.
     pub client_challenge: Option<String>,
@@ -331,14 +334,14 @@ pub async fn redeem_oidc_code(
             return Err(AuthError::InvalidCredentials);
         }
     }
-    match (grant.user_id, grant.auth_time) {
+    match (grant.user_id, grant.identity_id, grant.auth_time) {
         // Codex r2: still fresh at redemption, not only at the callback.
-        (Some(user_id), Some(auth_time))
+        (Some(user_id), Some(identity_id), Some(auth_time))
             if (Utc::now() - auth_time).num_seconds() <= OIDC_FRESH_SECS =>
         {
             Ok(OidcFactor {
                 user_id,
-                provider_slug: grant.slug,
+                identity_id,
                 auth_time,
             })
         }
@@ -346,18 +349,20 @@ pub async fn redeem_oidc_code(
     }
 }
 
-/// Whether the account can still sign in with `provider_slug`: provider
-/// sign-in is switched on and its identity of that provider is active. Read
-/// under the account lock when a request starts with a provider code, so a
-/// code from before an unlink starts nothing after it.
+/// Whether the account can still sign in with the identity `identity_id`:
+/// provider sign-in is switched on and exactly this identity is still active.
+/// Read under the account lock when a request starts with a provider code, so
+/// a code from before an unlink starts nothing after it, also when another
+/// identity of the provider was linked since. The switch and the provider
+/// stay as they are until the request is written.
 pub(super) async fn provider_still_signs_in(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
-    provider_slug: &str,
+    identity_id: Uuid,
 ) -> AuthResult<bool> {
     use crate::db;
-    Ok(db::get_auth_methods_allowed(&mut *conn).await?.oidc
-        && db::identity_is_active(conn, user_id, db::IdentityRef::Provider(provider_slug)).await?)
+    Ok(db::get_auth_methods_allowed_shared(conn).await?.oidc
+        && db::identity_is_active(conn, user_id, identity_id).await?)
 }
 
 /// `POST /auth/account-requests/oidc/authorize/{provider_id}` body (native

@@ -196,9 +196,10 @@ pub async fn link_complete(
         return Err(AuthError::OidcLinkInvalid);
     }
 
-    // The account lock, then the session row: an end of the session, a ban or
-    // an unlink commits either before this (and is seen) or after it. All that
-    // decides is read after the locks.
+    // The account lock, then the session row, then the switch and the
+    // provider (shared): an end of the session, a ban, an unlink or a change
+    // by an admin commits either before this (and is seen) or after it. All
+    // that decides is read after the locks.
     let mut tx = state.db.begin().await?;
     let locked = crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
     let sid = step_up::lock_full_session(&mut tx, &auth_user).await?;
@@ -206,12 +207,12 @@ pub async fn link_complete(
     if account.banned {
         return Err(AuthError::AccountBanned);
     }
-    if !db::get_auth_methods_allowed(&mut *tx).await?.oidc {
+    if !db::get_auth_methods_allowed_shared(&mut tx).await?.oidc {
         return Err(AuthError::AuthMethodDisabled);
     }
     // The identity belongs to its issuer: a provider changed since the
     // callback proves nothing about it.
-    let current = db::find_enabled_oidc_provider(&mut *tx, &grant.slug).await?;
+    let current = db::find_enabled_oidc_provider_shared(&mut tx, &grant.slug).await?;
     if current.is_none_or(|provider| provider.identity_issuer() != grant.issuer) {
         tracing::info!(provider = %grant.slug, "identity link code refused (provider changed)");
         return Err(AuthError::OidcLinkInvalid);

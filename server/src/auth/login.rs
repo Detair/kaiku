@@ -401,11 +401,13 @@ pub(super) enum AttemptBasis {
 /// Create the `password`/`oidc` attempt of a correct first factor and its
 /// `LoginStep` (202; the attempt cookie for a browser).
 ///
-/// A provider identity is checked again under the account lock: provider
-/// sign-in is switched on (else `AuthMethodDisabled`), and the identity is
-/// still linked and of its provider's current issuer (else
-/// `OidcHandoffInvalid`). Unlinking expires the account's open attempts under
-/// the same lock, so none can appear after it.
+/// A provider identity is checked again under the account lock: the account
+/// is not banned (else `AccountBanned`), provider sign-in is switched on
+/// (else `AuthMethodDisabled`), and the identity is still linked and of its
+/// provider's current issuer (else `OidcHandoffInvalid`). Unlinking expires
+/// the account's open attempts under the same lock, so none can appear after
+/// it; the switch and the provider stay as they are until the attempt is
+/// written. The identity counts as used once the attempt exists.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_attempt(
     state: &AppState,
@@ -423,15 +425,22 @@ pub(super) async fn start_attempt(
     let client = SessionClient::from_request(state, headers, addr);
     let ctx = AuthCtx::from(state);
     let mut tx = state.db.begin().await?;
+    let identity = match &basis {
+        AttemptBasis::Password(_) => None,
+        AttemptBasis::Identity(id) => Some(*id),
+    };
     let first_factor = match basis {
         AttemptBasis::Password(factor) => Some(factor),
         AttemptBasis::Identity(id) => {
             // The account before any attempt row (the PC side's lock order).
-            crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
-            if !get_auth_methods_allowed(&mut *tx).await?.oidc {
+            let locked = crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
+            if locked.get(&user_id).is_some_and(|account| account.banned) {
+                return Err(AuthError::AccountBanned);
+            }
+            if !db::get_auth_methods_allowed_shared(&mut tx).await?.oidc {
                 return Err(AuthError::AuthMethodDisabled);
             }
-            if !db::identity_is_active(&mut tx, user_id, db::IdentityRef::Id(id)).await? {
+            if !db::identity_is_active(&mut tx, user_id, id).await? {
                 return Err(AuthError::OidcHandoffInvalid);
             }
             None
@@ -455,6 +464,12 @@ pub(super) async fn start_attempt(
     )
     .await?;
     tx.commit().await?;
+    if let Some(id) = identity {
+        // Best-effort, and only for a sign-in that really started.
+        if let Err(e) = db::touch_user_identity_last_used(&state.db, id).await {
+            tracing::warn!(error = %e, "Failed to update identity last_used_at");
+        }
+    }
     let jar = match &created.cookie {
         Some(secret) => jar.add(handlers::attempt_cookie(
             &secret.to_b64u(),
@@ -577,6 +592,7 @@ pub async fn oidc_providers(State(state): State<AppState>) -> AuthResult<Json<se
         .as_ref()
         .ok_or(AuthError::OidcNotConfigured)?;
 
+    oidc_manager.retry_missing(&state.db);
     let providers = oidc_manager.list_public().await;
 
     Ok(Json(serde_json::json!({ "providers": providers })))
@@ -592,7 +608,6 @@ pub async fn oidc_providers(State(state): State<AppState>) -> AuthResult<Json<se
     params(
         ("provider" = String, Path, description = "OIDC provider name"),
         ("redirect_uri" = Option<String>, Query, description = "Optional desktop loopback return address (Tauri): `http://{127.0.0.1|localhost}[:port]/callback`, optionally with one per-flow value `?flow=<base64url, 22-128 chars>` that is handed back unchanged; the provider always returns to the server callback"),
-    oidc_manager.retry_missing(&state.db);
         ("client_challenge" = Option<String>, Query, description = "Required with `redirect_uri`, refused without it: S256 challenge (unpadded base64url SHA-256, 43 chars) of the desktop's verifier. The loopback then receives `?code=` (one-time, 60 s), redeemed at `POST /auth/oidc/desktop/exchange`"),
         ("response" = Option<String>, Query, description = "`json` returns `{\"url\": ...}` instead of a 307 (always JSON for a desktop start)"),
         ("X-Kaiku-Client" = Option<String>, Header, description = "Must be `desktop` for a desktop start (`redirect_uri` or `client_challenge` given); otherwise 400 `OIDC_CLIENT_OUTDATED`"),
@@ -742,6 +757,7 @@ pub async fn start_oidc_flow_with(
         .ok_or(AuthError::OidcNotConfigured)?;
 
     // Verify provider exists
+    oidc_manager.ensure_loaded(&state.db, provider).await;
     if oidc_manager.get_provider_row(provider).await.is_none() {
         return Err(AuthError::OidcProviderNotFound);
     }
@@ -757,7 +773,6 @@ pub async fn start_oidc_flow_with(
                 )
             }
             FlowRedirectError::MissingPublicUrl => {
-    oidc_manager.ensure_loaded(&state.db, provider).await;
                 tracing::error!("PUBLIC_URL env var is not set; required for OIDC");
                 AuthError::Internal("Server misconfiguration: PUBLIC_URL is not set".to_string())
             }
@@ -937,6 +952,10 @@ pub async fn oidc_callback(
         }
     };
 
+    oidc_manager
+        .ensure_loaded(&state.db, &flow_state.slug)
+        .await;
+
     if matches!(flow_state.purpose, OidcFlowPurpose::RequestFactor) {
         return Ok(request_factor_callback(&state, &flow_state, code).await);
     }
@@ -952,10 +971,6 @@ pub async fn oidc_callback(
         )
         .await
     {
-    oidc_manager
-        .ensure_loaded(&state.db, &flow_state.slug)
-        .await;
-
         Ok(user_info) => user_info,
         Err(e) => {
             tracing::warn!(error = %e, provider = %flow_state.slug, "OIDC code exchange failed");
@@ -1003,11 +1018,6 @@ pub async fn oidc_callback(
     // A banned account cannot start a new session.
     if queries::is_user_globally_banned(&state.db, user.id).await? {
         return Err(AuthError::AccountBanned);
-    }
-
-    // Best-effort: record that this identity was just used to log in.
-    if let Err(e) = db::touch_user_identity_last_used(&state.db, identity_id).await {
-        tracing::warn!(error = %e, provider = %flow_state.slug, "Failed to update identity last_used_at");
     }
 
     // v1.0 (F3 OIDC variant): no session; the account's second step.
@@ -1178,16 +1188,17 @@ async fn request_factor_callback(
         (now - t).num_seconds() <= OIDC_FRESH_SECS && (t - now).num_seconds() <= 60
     });
     let linked = find_linked_identity(&state.db, &flow_state.slug, &claims.issuer, &claims.subject);
-    let user = match linked.await {
-        Ok(linked) => linked.map(|l| l.user_id),
+    // Only a fresh sign-in of a linked identity is worth anything.
+    let linked = match linked.await {
+        Ok(linked) => linked.filter(|_| fresh),
         Err(_) => return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"),
     };
     if !fresh {
         tracing::info!(provider = %flow_state.slug, "request factor: sign-in not fresh");
     }
     let grant = RequestOidcGrant {
-        user_id: if fresh { user } else { None },
-        slug: flow_state.slug.clone(),
+        user_id: linked.map(|l| l.user_id),
+        identity_id: linked.map(|l| l.id),
         auth_time: claims.auth_time,
         client_challenge: flow_state.client_challenge.clone(),
     };

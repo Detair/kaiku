@@ -93,58 +93,48 @@ pub async fn find_linked_identity(
     .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))
 }
 
-/// The enabled provider `slug` as PostgreSQL has it now.
+/// The enabled provider `slug` as PostgreSQL has it now, kept as it is until
+/// the caller's transaction ends (`FOR SHARE`).
 ///
 /// For decisions inside a transaction; the provider manager's copy may be
-/// older.
-pub async fn find_enabled_oidc_provider(
-    exec: impl sqlx::PgExecutor<'_>,
+/// older. Lock order: accounts, sessions, the configuration
+/// ([`get_auth_methods_allowed_shared`]), then the provider.
+pub async fn find_enabled_oidc_provider_shared(
+    conn: &mut sqlx::PgConnection,
     slug: &str,
 ) -> sqlx::Result<Option<OidcProviderRow>> {
-    sqlx::query_as::<_, OidcProviderRow>("SELECT * FROM oidc_providers WHERE slug = $1 AND enabled")
-        .bind(slug)
-        .fetch_optional(exec)
-        .await
-        .map_err(db_error!("find_enabled_oidc_provider", slug = %slug))
+    sqlx::query_as::<_, OidcProviderRow>(
+        "SELECT * FROM oidc_providers WHERE slug = $1 AND enabled FOR SHARE",
+    )
+    .bind(slug)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error!("find_enabled_oidc_provider_shared", slug = %slug))
 }
 
-/// Which linked identity of an account is meant.
-#[derive(Debug, Clone, Copy)]
-pub enum IdentityRef<'a> {
-    /// The row `user_identities.id`.
-    Id(Uuid),
-    /// The account's identity of this provider (there is at most one).
-    Provider(&'a str),
-}
-
-/// Whether `user_id` still has this identity linked and it is valid for
+/// Whether `user_id` still has the identity `id` linked and it is valid for
 /// signing in: its provider is enabled and still has the identity's issuer.
 ///
 /// Callers decide under the account lock, so an unlink is seen or comes
-/// after the decision.
+/// after the decision; the provider stays as it is until their transaction
+/// ends ([`find_enabled_oidc_provider_shared`]).
 pub async fn identity_is_active(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
-    identity: IdentityRef<'_>,
+    id: Uuid,
 ) -> sqlx::Result<bool> {
-    let (id, slug) = match identity {
-        IdentityRef::Id(id) => (Some(id), None),
-        IdentityRef::Provider(slug) => (None, Some(slug)),
-    };
     let found: Option<(String, Option<String>)> = sqlx::query_as(
-        "SELECT provider_slug, issuer FROM user_identities
-          WHERE user_id = $1 AND (id = $2 OR provider_slug = $3)",
+        "SELECT provider_slug, issuer FROM user_identities WHERE user_id = $1 AND id = $2",
     )
     .bind(user_id)
     .bind(id)
-    .bind(slug)
     .fetch_optional(&mut *conn)
     .await
     .map_err(db_error!("identity_is_active", user_id = %user_id))?;
     let Some((slug, Some(issuer))) = found else {
         return Ok(false);
     };
-    Ok(find_enabled_oidc_provider(conn, &slug)
+    Ok(find_enabled_oidc_provider_shared(conn, &slug)
         .await?
         .is_some_and(|provider| provider.identity_issuer() == issuer))
 }

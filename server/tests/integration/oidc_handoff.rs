@@ -20,7 +20,8 @@ use vc_server::auth::oidc::{handoff_key, OidcFlowState};
 
 use super::oidc_mock::{
     another_issuer, callback_response, change_issuer, change_provider, client, create_user, follow,
-    form_fields, fresh, issue, link, query_of, setup, setup_with, Ctx, DESKTOP_RETURN,
+    form_fields, fresh, issue, link, query_of, setup, setup_with, switch_and_provider_wait_for,
+    Ctx, DESKTOP_RETURN,
 };
 
 /// RFC 7636 appendix B verifier and its S256 challenge.
@@ -497,7 +498,6 @@ async fn the_identity_comes_from_the_verified_id_token(pool: PgPool) {
     assert!(fields.contains_key("code"), "the unchanged answer signs in");
 }
 
-/// Whether each of `user`'s listed links is said to sign in.
 /// A provider with an issuer address is asked for the user info only where
 /// its discovery says, whatever address is entered next to it.
 #[sqlx::test]
@@ -526,6 +526,7 @@ async fn an_entered_user_info_address_is_not_used_with_an_issuer(pool: PgPool) {
     assert_eq!(asked.load(Ordering::SeqCst), 0);
 }
 
+/// Whether each of `user`'s listed links is said to sign in.
 async fn active_links(ctx: &Ctx, user: Uuid) -> Vec<bool> {
     let (_, token) = super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
     let list: Value = client()
@@ -704,7 +705,6 @@ async fn an_issuer_without_discovery_is_not_available(pool: PgPool) {
     assert!(fields.contains_key("code"), "{fields:?}");
 }
 
-/// The switch and the provider are read after the wait for the account lock,
 /// A provider whose discovery failed when it was loaded becomes available
 /// without another load: a start tries it again after a pause, and so does
 /// listing the providers, which is what the sign-in page asks for.
@@ -762,6 +762,7 @@ async fn a_missing_provider_comes_back_by_itself(pool: PgPool) {
     assert_eq!(active_links(&ctx, user).await, vec![true]);
 }
 
+/// The switch and the provider are read after the wait for the account lock,
 /// from the database: what changed meanwhile keeps the sign-in from starting.
 #[sqlx::test]
 async fn a_sign_in_is_decided_after_the_lock_wait(pool: PgPool) {
@@ -786,6 +787,14 @@ async fn a_sign_in_is_decided_after_the_lock_wait(pool: PgPool) {
             "UPDATE oidc_providers SET issuer_url = 'https://moved.example'".to_string(),
             format!("UPDATE oidc_providers SET issuer_url = '{}'", ctx.issuer),
             (400, "OIDC_HANDOFF_INVALID"),
+        ),
+        (
+            format!(
+                "INSERT INTO global_bans (user_id, banned_by, reason)
+                 VALUES ('{user}', '{user}', 'test')"
+            ),
+            "DELETE FROM global_bans".to_string(),
+            (403, "ACCOUNT_BANNED"),
         ),
     ] {
         let (_, fields) = handoff(&ctx, "sub-wait").await;
@@ -816,8 +825,36 @@ async fn a_sign_in_is_decided_after_the_lock_wait(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(attempts, 0);
+    // The link counts as used only once a sign-in started.
+    let used = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT last_used_at IS NOT NULL FROM user_identities WHERE user_id = $1",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
     let (_, fields) = handoff(&ctx, "sub-wait").await;
+    assert!(!used().await);
     let (status, step) = exchange(&ctx, &fields["code"], VERIFIER).await;
+    assert_eq!(status, 202, "{step}");
+    assert!(used().await);
+}
+
+/// The switch and the provider cannot change between the decision on a
+/// sign-in and its attempt.
+#[sqlx::test]
+async fn a_starting_sign_in_holds_the_switch_and_the_provider(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    linked_user(&ctx, "sub-hold").await;
+    let (_, fields) = handoff(&ctx, "sub-hold").await;
+    let (status, step) = switch_and_provider_wait_for(
+        &pool,
+        "login_attempts",
+        exchange(&ctx, &fields["code"], VERIFIER),
+    )
+    .await;
     assert_eq!(status, 202, "{step}");
 }
 
