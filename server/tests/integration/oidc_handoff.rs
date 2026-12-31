@@ -19,8 +19,8 @@ use vc_server::auth::mfa_crypto::{decrypt_mfa_secret, encrypt_mfa_secret};
 use vc_server::auth::oidc::{handoff_key, OidcFlowState};
 
 use super::oidc_mock::{
-    another_issuer, callback_response, change_issuer, client, create_user, follow, form_fields,
-    fresh, issue, link, query_of, setup, setup_with, Ctx, DESKTOP_RETURN,
+    another_issuer, callback_response, change_issuer, change_provider, client, create_user, follow,
+    form_fields, fresh, issue, link, query_of, setup, setup_with, Ctx, DESKTOP_RETURN,
 };
 
 /// RFC 7636 appendix B verifier and its S256 challenge.
@@ -589,6 +589,91 @@ async fn a_link_without_an_issuer_never_signs_in(pool: PgPool) {
     link(&ctx, user, "sub-old").await;
     let (_, fields) = handoff(&ctx, "sub-old").await;
     assert!(fields.contains_key("code"), "linked again: {fields:?}");
+}
+
+/// A provider with an issuer address is used only through its discovery:
+/// while that fails, its manual addresses sign nobody in and link nothing,
+/// neither for a flow already on its way nor for a new one.
+#[sqlx::test]
+async fn an_issuer_without_discovery_is_not_available(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-down").await;
+    let (sid, token) =
+        super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
+    let start_link = || async {
+        super::helpers::grant_step_up(&ctx.pool, sid, "identity.link", "").await;
+        let resp = client()
+            .get(format!(
+                "{}/auth/me/identities/authorize/{}?response=json",
+                ctx.server.url, ctx.slug
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json::<Value>().await.unwrap())
+    };
+    let (sign_in, _) = provider_url(&ctx).await;
+    let (_, linking) = start_link().await;
+    issue(&ctx, fresh("sub-down"));
+
+    // Nothing listens at the issuer; the manual addresses work.
+    let issuer = &ctx.issuer;
+    change_provider(
+        &ctx,
+        json!({
+            "issuer_url": "http://127.0.0.1:9",
+            "authorization_url": format!("{issuer}/authorize"),
+            "token_url": format!("{issuer}/token"),
+            "userinfo_url": format!("{issuer}/userinfo"),
+        }),
+    )
+    .await;
+    // Even a link that names the configured issuer.
+    sqlx::query("UPDATE user_identities SET issuer = 'http://127.0.0.1:9'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let html = callback_response(&sign_in).await.text().await.unwrap();
+    let fields = form_fields(&html);
+    assert_eq!(
+        fields.get("error").map(String::as_str),
+        Some("OIDC_EXCHANGE_FAILED")
+    );
+    assert!(!fields.contains_key("code"));
+    let html = callback_response(linking["url"].as_str().unwrap())
+        .await
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        html.contains("\"error_code\":\"OIDC_EXCHANGE_FAILED\""),
+        "{html}"
+    );
+    let (status, body) = start_desktop_login(&ctx, Some(CHALLENGE)).await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("OIDC_PROVIDER_NOT_FOUND")),
+        "{body}"
+    );
+    let (status, body) = start_link().await;
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (404, Some("OIDC_PROVIDER_NOT_FOUND")),
+        "{body}"
+    );
+
+    // Reachable again and loaded again: it works.
+    change_issuer(&ctx, issuer).await;
+    sqlx::query("UPDATE user_identities SET issuer = $1")
+        .bind(issuer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, fields) = handoff(&ctx, "sub-down").await;
+    assert!(fields.contains_key("code"), "{fields:?}");
 }
 
 /// The switch and the provider are read after the wait for the account lock,

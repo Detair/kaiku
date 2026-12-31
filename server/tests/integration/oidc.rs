@@ -473,6 +473,108 @@ async fn test_load_providers_from_database(pool: PgPool) {
         .ok();
 }
 
+/// A server that answers `/redirect` with 307 to `/target`, `/refused` with
+/// 403 and `/target` like a token and user-info endpoint; it counts what
+/// reaches `/target`.
+async fn redirecting_provider() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Redirect};
+    use axum::routing::any;
+    let answer = || {
+        axum::Json(
+            serde_json::json!({"access_token": "at", "token_type": "Bearer", "sub": "sub-1"}),
+        )
+    };
+    let reached = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = reached.clone();
+    let router = axum::Router::new()
+        .route(
+            "/redirect",
+            any(|| async { Redirect::temporary("/target") }),
+        )
+        .route(
+            "/refused",
+            any(move || async move { (StatusCode::FORBIDDEN, answer()).into_response() }),
+        )
+        .route("/ok", any(move || async move { answer() }))
+        .route(
+            "/target",
+            any(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                answer()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, reached)
+}
+
+/// The token request and the user info of a provider with manual addresses
+/// go to the configured addresses only, and only a 2xx answer counts.
+#[sqlx::test]
+async fn test_manual_provider_calls_follow_no_redirect(pool: PgPool) {
+    let (url, reached) = redirecting_provider().await;
+    let manager = OidcProviderManager::new(test_encryption_key());
+    let secret = manager.encrypt_secret("client-secret").unwrap();
+    for (n, (token, user_info, works)) in [
+        ("ok", "ok", true),
+        ("redirect", "ok", false),
+        ("refused", "ok", false),
+        ("ok", "redirect", false),
+        ("ok", "refused", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug = format!("manual-{n}");
+        let row = vc_server::db::create_oidc_provider(
+            &pool,
+            vc_server::db::CreateOidcProviderParams {
+                slug: &slug,
+                display_name: "Manual",
+                icon_hint: None,
+                provider_type: "custom",
+                issuer_url: None,
+                authorization_url: Some("https://idp.example.com/auth"),
+                token_url: Some(&format!("{url}/{token}")),
+                userinfo_url: Some(&format!("{url}/{user_info}")),
+                client_id: "client-id",
+                client_secret_encrypted: &secret,
+                scopes: "openid",
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        manager.load_providers(&pool).await.unwrap();
+        let identity = manager
+            .identify(
+                &slug,
+                "code",
+                "verifier",
+                "https://chat.example/cb",
+                "nonce",
+            )
+            .await;
+        match identity {
+            Ok(identity) => {
+                assert!(works, "{token}, {user_info}");
+                assert_eq!(identity.subject, "sub-1");
+                assert_eq!(identity.issuer, row.identity_issuer());
+            }
+            Err(e) => assert!(!works, "{token}, {user_info}: {e}"),
+        }
+    }
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing reaches the redirect's target"
+    );
+}
+
 // ============================================================================
 // Redirect URI Validation Tests (Unit tests - no database required)
 // ============================================================================

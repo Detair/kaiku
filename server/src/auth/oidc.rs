@@ -386,8 +386,23 @@ pub fn new_handoff_code() -> String {
 /// Cached provider configuration with pre-built client.
 struct CachedProvider {
     row: OidcProviderRow,
-    /// Pre-built openidconnect client (only for OIDC discovery providers).
+    /// Pre-built openidconnect client: always there for a provider with an
+    /// issuer address, never for a manual one ([`Self::discovered`]).
     oidc_client: Option<DiscoveredClient>,
+}
+
+impl CachedProvider {
+    /// The discovered client, `None` for a manual provider. A provider with
+    /// an issuer address is never used by its manual addresses.
+    fn discovered(&self) -> anyhow::Result<Option<&DiscoveredClient>> {
+        if self.oidc_client.is_none() && self.row.discovery_issuer().is_some() {
+            anyhow::bail!(
+                "Provider {} has an issuer but was not discovered",
+                self.row.slug
+            );
+        }
+        Ok(self.oidc_client.as_ref())
+    }
 }
 
 /// Manages OIDC/OAuth2 providers loaded from the database.
@@ -443,18 +458,22 @@ impl OidcProviderManager {
     }
 
     /// Load (or reload) all enabled providers from the database.
+    ///
+    /// A provider with an issuer address whose discovery fails is not
+    /// available until a later reload discovers it.
     pub async fn load_providers(&self, pool: &PgPool) -> anyhow::Result<()> {
         let rows = db::list_oidc_providers(pool).await?;
         let mut map = HashMap::new();
 
         for row in rows {
+            let slug = row.slug.clone();
             match self.build_cached_provider(row).await {
                 Ok(cached) => {
                     info!(slug = %cached.row.slug, "Loaded OIDC provider");
                     map.insert(cached.row.slug.clone(), Arc::new(cached));
                 }
                 Err(e) => {
-                    warn!(error = %e, "Failed to load OIDC provider, skipping");
+                    warn!(slug = %slug, error = %e, "Failed to load OIDC provider; it is not available until the providers are reloaded");
                 }
             }
         }
@@ -465,20 +484,9 @@ impl OidcProviderManager {
 
     /// Build a cached provider from a database row.
     async fn build_cached_provider(&self, row: OidcProviderRow) -> anyhow::Result<CachedProvider> {
-        let oidc_client = if let Some(ref issuer_url) = row.issuer_url {
-            match self.build_oidc_client(&row, issuer_url).await {
-                Ok(client) => Some(client),
-                Err(e) => {
-                    warn!(
-                        slug = %row.slug,
-                        error = %e,
-                        "Failed to discover OIDC metadata, provider will use manual endpoints"
-                    );
-                    None
-                }
-            }
-        } else {
-            None
+        let oidc_client = match row.discovery_issuer() {
+            Some(issuer_url) => Some(self.build_oidc_client(&row, issuer_url).await?),
+            None => None,
         };
 
         Ok(CachedProvider { row, oidc_client })
@@ -572,7 +580,7 @@ impl OidcProviderManager {
         let state = CsrfToken::new_random();
         let nonce = Nonce::new_random();
 
-        let auth_url = if let Some(ref client) = cached.oidc_client {
+        let auth_url = if let Some(client) = cached.discovered()? {
             // OIDC discovery flow
             let state_clone = state.clone();
             let nonce_clone = nonce.clone();
@@ -685,7 +693,7 @@ impl OidcProviderManager {
         let slug = &cached.row.slug;
         let verifier = PkceCodeVerifier::new(pkce_verifier.to_string());
 
-        if let Some(ref client) = cached.oidc_client {
+        if let Some(client) = cached.discovered()? {
             // OIDC flow — exchange_code returns Result because TokenUrl is MaybeSet
             let token_response = client
                 .exchange_code(AuthorizationCode::new(code.to_string()))
@@ -725,8 +733,11 @@ impl OidcProviderManager {
 
             let client_secret = self.decrypt_secret(&cached.row.client_secret_encrypted)?;
 
-            let http_client = reqwest::Client::new();
-            let resp = http_client
+            // This client follows no redirect: the secret, the code and the
+            // verifier go only to the configured address.
+            let resp = self
+                .http_client
+                .0
                 .post(token_url)
                 .header("Accept", "application/json")
                 .form(&[
@@ -739,6 +750,9 @@ impl OidcProviderManager {
                 ])
                 .send()
                 .await?;
+            if !resp.status().is_success() {
+                anyhow::bail!("Token endpoint answered {}", resp.status());
+            }
 
             let body: serde_json::Value = resp.json().await?;
 
@@ -765,20 +779,24 @@ impl OidcProviderManager {
         // Determine userinfo URL
         let userinfo_url = if let Some(ref url) = cached.row.userinfo_url {
             url.clone()
-        } else if cached.oidc_client.is_some() {
+        } else if cached.discovered()?.is_some() {
             // Use OIDC userinfo endpoint via the client
             return self.extract_from_oidc_client(cached, access_token).await;
         } else {
             anyhow::bail!("No userinfo URL for provider {slug}");
         };
 
-        let http_client = reqwest::Client::new();
-        let resp = http_client
+        let resp = self
+            .http_client
+            .0
             .get(&userinfo_url)
             .header("Authorization", format!("Bearer {access_token}"))
             .header("Accept", "application/json")
             .send()
             .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("User info endpoint answered {}", resp.status());
+        }
 
         let body: serde_json::Value = resp.json().await?;
 

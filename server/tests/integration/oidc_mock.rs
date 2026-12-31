@@ -219,6 +219,12 @@ pub(super) async fn another_issuer(ctx: &Ctx) -> String {
 
 /// An admin changes the provider's issuer address in the admin area.
 pub(super) async fn change_issuer(ctx: &Ctx, issuer: &str) {
+    change_provider(ctx, json!({ "issuer_url": issuer })).await;
+}
+
+/// An admin gives the provider these `addresses` (`issuer_url`,
+/// `authorization_url`, …; one that is not named is emptied).
+pub(super) async fn change_provider(ctx: &Ctx, addresses: Value) {
     let admin = create_user(&ctx.pool, true).await;
     super::helpers::make_admin(&ctx.pool, admin).await;
     let token = super::helpers::create_elevated_session(&ctx.pool, &ctx.config, admin).await;
@@ -227,16 +233,19 @@ pub(super) async fn change_issuer(ctx: &Ctx, issuer: &str) {
         .fetch_one(&ctx.pool)
         .await
         .expect("provider");
+    let mut body = json!({
+        "display_name": "Mock SSO",
+        "client_id": CLIENT_ID,
+        "scopes": "openid",
+        "enabled": true,
+    });
+    for (name, address) in addresses.as_object().expect("addresses") {
+        body[name] = address.clone();
+    }
     let resp = client()
         .put(format!("{}/api/admin/oidc-providers/{id}", ctx.server.url))
         .bearer_auth(token)
-        .json(&json!({
-            "display_name": "Mock SSO",
-            "issuer_url": issuer,
-            "client_id": CLIENT_ID,
-            "scopes": "openid",
-            "enabled": true,
-        }))
+        .json(&body)
         .send()
         .await
         .expect("change the provider");
