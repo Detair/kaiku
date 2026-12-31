@@ -413,6 +413,8 @@
     <!-- Confirming a PC sign-in on the key phone (F2, F3) -->
     <string name="approval_checking">Checking the code…</string>
     <string name="approval_question">Are you signing in on a PC in front of you right now?</string>
+    <string name="approval_question_hint">Only say yes if you opened this code yourself just now, on your own device. Nobody from Kaiku sends you a code.</string>
+    <string name="approval_client_claims">The device says it is</string>
     <string name="approval_client_labelled">%1$s</string>
     <string name="approval_client_desktop">Kaiku desktop</string>
     <string name="approval_client_web">A web browser</string>

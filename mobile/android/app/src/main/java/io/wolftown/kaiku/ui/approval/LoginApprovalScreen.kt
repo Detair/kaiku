@@ -91,11 +91,18 @@ fun LoginApprovalScreen(
 @Composable
 private fun ContextView(ctx: LoginContext, onYes: () -> Unit, onNo: () -> Unit, onReport: () -> Unit) {
     KeyTitle(stringResource(R.string.approval_question))
+    KeyBody(stringResource(R.string.approval_question_hint))
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
     ) {
         Column(Modifier.padding(16.dp)) {
+            // Named by the asking device itself: said as its own word, not as a fact.
+            Text(
+                text = stringResource(R.string.approval_client_claims),
+                fontSize = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Text(
                 text = if (ctx.clientLabel.isNotBlank()) stringResource(clientLine(ctx), ctx.clientLabel) else stringResource(clientLine(ctx)),
                 fontSize = 22.sp,
