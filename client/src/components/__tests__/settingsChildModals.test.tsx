@@ -34,7 +34,7 @@ const children: Array<[string, Component<{ onClose: () => void }>]> = [
     "RecoveryKeyModal",
     (p) => <RecoveryKeyModal keyChunks={["a"]} fullKey="a" onConfirm={() => {}} onClose={p.onClose} />,
   ],
-  ["MfaSetupModal", (p) => <MfaSetupModal onClose={p.onClose} onComplete={() => {}} />],
+  ["MfaSetupModal", (p) => <MfaSetupModal onClose={p.onClose} onVerified={() => {}} />],
 ];
 
 describe("Settings child modals sit on top of Settings", () => {

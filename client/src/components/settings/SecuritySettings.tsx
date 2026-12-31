@@ -123,10 +123,19 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
     }
   };
 
-  const handleMfaSetupComplete = () => {
+  // The set-up counts from here on, whichever way its dialog is left.
+  let offerAfterMfaSetup = false;
+  const handleMfaVerified = () => {
     updateUser({ mfa_enabled: true });
     void refreshMeSecurity();
-    offerSignOutOthers();
+    // The offer is a dialog of its own: not on top of the last step.
+    if (showMfaSetup()) offerAfterMfaSetup = true;
+    else offerSignOutOthers();
+  };
+  const closeMfaSetup = () => {
+    setShowMfaSetup(false);
+    if (offerAfterMfaSetup) offerSignOutOthers();
+    offerAfterMfaSetup = false;
   };
 
   // Clipboard protection settings
@@ -370,8 +379,8 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
       {/* MFA Setup Modal */}
       <Show when={showMfaSetup()}>
         <MfaSetupModal
-          onClose={() => setShowMfaSetup(false)}
-          onComplete={handleMfaSetupComplete}
+          onClose={closeMfaSetup}
+          onVerified={handleMfaVerified}
         />
       </Show>
 

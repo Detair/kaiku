@@ -24,7 +24,8 @@ type Step = "qr" | "verify" | "done";
 
 interface MfaSetupModalProps {
   onClose: () => void;
-  onComplete: () => void;
+  /** The authenticator is on; the dialog still shows its last step. */
+  onVerified: () => void;
 }
 
 const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
@@ -82,6 +83,8 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
         await withStepUp({ action: "totp.set", target: "", targetLabel: "" }, verify);
       }
       setStep("done");
+      // Now, not with the "Close" button: the dialog can be left in other ways.
+      props.onVerified();
       showToast({
         type: "success",
         title: t("security.totp.enabledToast"),
@@ -92,11 +95,6 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleComplete = () => {
-    props.onComplete();
-    props.onClose();
   };
 
   return (
@@ -307,7 +305,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                     <p class="text-sm text-text-primary">{t("security.totp.setup.doneBody")}</p>
                   </div>
                 </div>
-                <button onClick={handleComplete} class="btn-primary w-full min-h-12">
+                <button onClick={() => props.onClose()} class="btn-primary w-full min-h-12">
                   {t("common.close")}
                 </button>
               </div>
