@@ -29,7 +29,9 @@
     <string name="auth_sso_account_not_found">No Kaiku account is linked to this sign-in. Ask your admin for an account, then link it under Settings.</string>
     <string name="auth_login_server">Signing in to %1$s</string>
     <string name="auth_register_check_retry">Couldn\'t check if you can register. Try again</string>
+    <string name="auth_login_sso_unfinished">The sign-in at the provider did not finish. Try again.</string>
     <string name="auth_storage_reset">Please sign in again.</string>
+    <string name="auth_storage_unreadable">Kaiku could not read your saved sign-in just now. Nothing was changed. Try again. If this stays, restart the phone and open Kaiku again.</string>
     <string name="auth_change_server">Change server</string>
 
     <!-- Signing in on a phone that is not a key (F2, F3, F4; Task B14) -->
@@ -57,6 +59,8 @@
     <string name="auth_phone_ended_reported">The sign-in was stopped on your phone (\"I didn\'t start this\").</string>
     <string name="auth_phone_ended_cancelled">The sign-in was cancelled.</string>
     <string name="auth_phone_ended_expired">The sign-in code ran out of time.</string>
+    <string name="auth_phone_ended_consumed">The sign-in was confirmed, but the server\'s answer did not reach this phone. Please sign in again. The unused one can be ended in the security settings, under sessions.</string>
+    <string name="auth_login_not_saved">Kaiku could not save the sign-in on this phone. If the storage is full, free up some space, then sign in again.</string>
     <string name="auth_phone_ended_failed">The sign-in did not finish. Please try again.</string>
     <string name="auth_totp_title">Authenticator code</string>
     <string name="auth_totp_body">Type the code from your authenticator app.</string>
@@ -76,12 +80,25 @@
     <string name="auth_register_username_taken">That username is already taken.</string>
     <string name="auth_register_email_taken">That email address is already in use.</string>
     <string name="auth_register_closed">Ask the person who runs this server to create an account for you.</string>
+    <string name="auth_register_method_off">This server does not take registrations with a password. Ask the person who runs it.</string>
+    <string name="auth_register_check_fields">Check the username (3 to 32 characters: lowercase letters, numbers and underscores), the display name and the email address.</string>
+    <string name="auth_register_password_hint">8 to 128 characters</string>
+    <string name="auth_register_setup_code">Server setup code</string>
+    <string name="auth_register_setup_code_hint">Find it in the server log or run kaiku-admin setup-code on the server.</string>
+    <string name="auth_register_setup_code_needed">The first account of this server needs the server setup code. Enter it and try again.</string>
+    <string name="auth_register_setup_code_wrong">This code is wrong or has expired.</string>
+    <string name="security_password_rejected_length">Use 8 to 128 characters for the password.</string>
+    <string name="security_password_rejected_breached">This password is too common or was leaked. Choose another one.</string>
+    <string name="security_password_rejected_context">Don\'t use your name or the server\'s name in the password.</string>
+    <string name="security_password_rejected_generic">This password can\'t be used. Choose another one.</string>
     <string name="auth_register_failed">Registration failed. Please try again.</string>
     <string name="auth_register_ticket_expired">The registration ran out of time. Please register again.</string>
 
     <!-- QR sign-in -->
     <string name="qr_scanner_permission_required">Camera permission is required to scan QR codes</string>
     <string name="qr_scanner_grant_permission">Grant permission</string>
+    <string name="qr_scanner_permission_in_settings">If Android no longer asks, open the settings, choose Permissions and allow the camera, then come back.</string>
+    <string name="qr_scanner_open_settings">Open settings</string>
     <string name="qr_scanner_camera_failed">Couldn\'t start the camera.</string>
 
     <!-- Request errors -->
@@ -101,20 +118,8 @@
     <string name="auth_server_not_secure">Only secure addresses (https) are allowed.</string>
     <string name="auth_server_not_kaiku">That address doesn\'t seem to be a Kaiku server.</string>
     <string name="auth_server_unreachable">Couldn\'t reach that server. Check the address and your connection.</string>
-
-    <!-- Forced password change (first sign-in) -->
-    <string name="auth_forced_change_title">Choose your own password</string>
-    <string name="auth_forced_change_intro">You signed in with a temporary password. Choose your own password to continue.</string>
-    <string name="auth_forced_change_new_password">New password</string>
-    <string name="auth_forced_change_confirm_password">Confirm new password</string>
-    <string name="auth_password_requirements">At least 8 characters</string>
-    <string name="auth_forced_change_submit">Save password</string>
+    <string name="auth_server_not_saved">Kaiku could not save the server address on this phone. If the storage is full, free up some space, then tap Connect again. If this stays, restart the phone.</string>
     <string name="auth_back_to_sign_in">Back to sign in</string>
-    <string name="auth_forced_change_length">The password must be 8 to 128 characters.</string>
-    <string name="auth_forced_change_mismatch">The passwords do not match.</string>
-    <string name="auth_forced_change_same_as_temporary">Choose a password that differs from the temporary one.</string>
-    <string name="auth_password_change_expired">Your sign-in has expired. Go back and sign in again.</string>
-    <string name="auth_forced_change_failed">Could not save the password. Please try again.</string>
 
     <!-- Chat -->
     <string name="chat_load_earlier">Load earlier messages</string>
@@ -376,6 +381,15 @@
     <string name="security_device_revoked">This phone is no longer your Kaiku key. Ask your admin to set it up again.</string>
     <string name="security_key_invalidated">This phone is no longer your key because its screen lock changed. Ask your admin to set it up again.</string>
     <string name="security_network_error">No connection to the server. Check the internet connection and try again.</string>
+    <string name="security_key_missing">Android could not find this phone\'s Kaiku key just now. Nothing was changed. Restart the phone and try again. If this stays, have this phone removed from your account (on another device, or by an admin) and set it up again.</string>
+    <string name="security_set_up_again">Set this phone up again</string>
+    <string name="security_set_up_again_title">Set this phone up again?</string>
+    <string name="security_set_up_again_explain">Kaiku removes this phone from your account, deletes its key and signs you out here. Then the setup starts. For it you need a setup code from another phone of yours or from an admin. If this phone is your only key, ask your admin first. This cannot be undone.</string>
+    <string name="security_set_up_again_confirm">Remove and set up again</string>
+    <string name="security_set_up_again_key_found">Android found this phone\'s key again. Nothing was changed. Go back and try again.</string>
+    <string name="security_set_up_again_not_removed">The server did not confirm that this phone was removed. The phone keeps its key. Check the internet connection and try again.</string>
+    <string name="security_set_up_again_not_deleted">This phone was removed from your account, but Kaiku could not delete its key on the phone. If the storage is full, free up some space, then choose \"Set this phone up again\" once more.</string>
+    <string name="security_check_clock">Check the date and time of this phone, then try again. They don\'t match the server\'s.</string>
     <string name="security_locked_out">Too many tries. Unlock your phone first, then try again.</string>
     <string name="security_sign_in_failed">That didn\'t work. Try again.</string>
 
@@ -397,6 +411,8 @@
     <!-- Confirming a PC sign-in on the key phone (F2, F3) -->
     <string name="approval_checking">Checking the code…</string>
     <string name="approval_question">Are you signing in on a PC in front of you right now?</string>
+    <string name="approval_question_hint">Only say yes if you opened this code yourself just now, on your own device. Nobody from Kaiku sends you a code.</string>
+    <string name="approval_client_claims">The device says it is</string>
     <string name="approval_client_labelled">%1$s</string>
     <string name="approval_client_desktop">Kaiku desktop</string>
     <string name="approval_client_web">A web browser</string>
@@ -424,8 +440,9 @@
     <string name="approval_mismatch">Something about this sign-in doesn\'t match. Nothing was confirmed.</string>
 
     <!-- Setting up this phone as a key (F5a, F5c, SM2) -->
-    <string name="setup_title">Set up this phone</string>
-    <string name="setup_confirm_server">Set up Kaiku on %1$s (%2$s)?</string>
+    <string name="setup_confirm_server">Set up this phone for the Kaiku server at this address?</string>
+    <string name="setup_confirm_server_name">The server calls itself \"%1$s\".</string>
+    <string name="setup_confirm_server_differs">This is not the server set in this app so far (%1$s). Only go on if you know this address.</string>
     <string name="setup_confirm_server_yes">Yes, set up</string>
     <string name="setup_confirm_subject">Set up Kaiku for %1$s on %2$s?</string>
     <string name="setup_confirm_subject_shown">Shown as %1$s on \"%2$s\"</string>

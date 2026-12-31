@@ -41,6 +41,7 @@ class AuthRepositoryNativeSignInTest {
     private val authApi: AuthApi = mockk(relaxed = true)
     private val tokenStorage: TokenStorage = mockk(relaxed = true) {
         every { getServerUrl() } answers { serverUrl }
+        every { saveSession(any(), any(), any(), any(), any()) } returns true
     }
 
     // UnconfinedTestDispatcher drives AuthState's stateIn synchronously (see app/src/test/AGENTS.md).
@@ -62,7 +63,7 @@ class AuthRepositoryNativeSignInTest {
         coEvery { authApi.authenticatedGetMe("access-pk", any()) } coAnswers {
             // A password sign-in completes while the passkey result is checked (L2b: the
             // password attempt is collected through completeAttempt, the same install point).
-            assertTrue(repository.completeAttempt(serverA, "pw") { response("access-pw") }.isSuccess)
+            assertTrue(repository.completeAttempt(serverA) { response("access-pw") }.isSuccess)
             user("user-a")
         }
 
@@ -70,7 +71,7 @@ class AuthRepositoryNativeSignInTest {
 
         assertTrue(result.isFailure)
         coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pk", "refresh-access-pk") }
-        verify(exactly = 0) { tokenStorage.saveTokens("access-pk", any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), "access-pk", any(), any(), any()) }
         assertEquals("user-a", (authState.session.value as AuthSession.LoggedIn).userId)
     }
 
@@ -83,7 +84,7 @@ class AuthRepositoryNativeSignInTest {
         assertTrue(result.exceptionOrNull() is AlreadySignedInException)
         coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pk", "refresh-access-pk") }
         coVerify(exactly = 0) { authApi.authenticatedGetMe("access-pk", any()) }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -107,7 +108,20 @@ class AuthRepositoryNativeSignInTest {
 
         assertTrue(result.isSuccess)
         coVerify(exactly = 0) { authApi.logoutSession(any(), any(), any()) }
-        verify(exactly = 1) { tokenStorage.saveTokens("access-pk", "refresh-access-pk", 900, "user-a") }
+        verify(exactly = 1) { tokenStorage.saveSession(any(), "access-pk", "refresh-access-pk", 900, "user-a") }
+    }
+
+    @Test
+    fun `a sign-in whose session cannot be stored is not signed in, says so and is ended`() = runTest {
+        coEvery { authApi.authenticatedGetMe(any(), serverA) } returns user("user-a")
+        every { tokenStorage.saveSession(any(), any(), any(), any(), any()) } returns false
+
+        assertTrue(repository.installNativeSignIn(response("access-pk"), serverA).exceptionOrNull() is SessionNotStoredException)
+        assertTrue(repository.completeAttempt(serverA) { response("access-pw") }.exceptionOrNull() is SessionNotStoredException)
+
+        assertEquals(AuthSession.LoggedOut, authState.session.value)
+        coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pk", "refresh-access-pk") }
+        coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pw", "refresh-access-pw") }
     }
 
     @Test
@@ -118,7 +132,7 @@ class AuthRepositoryNativeSignInTest {
 
         assertTrue(result.exceptionOrNull() is IOException)
         coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pk", "refresh-access-pk") }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         assertEquals(AuthSession.LoggedOut, authState.session.value)
     }
 
@@ -138,7 +152,7 @@ class AuthRepositoryNativeSignInTest {
 
         assertTrue(job.isCancelled)
         coVerify(exactly = 1) { authApi.logoutSession(serverA, "access-pk", "refresh-access-pk") }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         assertEquals(AuthSession.LoggedOut, authState.session.value)
     }
 }

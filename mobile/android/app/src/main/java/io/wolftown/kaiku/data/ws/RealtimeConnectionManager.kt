@@ -1,11 +1,12 @@
 package io.wolftown.kaiku.data.ws
 
-import io.wolftown.kaiku.data.api.normalizeErrorCode
 import io.wolftown.kaiku.data.auth.RefreshResult
 import io.wolftown.kaiku.data.auth.TokenRefresher
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
+import io.wolftown.kaiku.data.repository.AuthRepository
 import io.wolftown.kaiku.di.RealtimeCoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /** What the realtime connection is doing, for UI and other observers. */
@@ -49,6 +51,8 @@ class RealtimeConnectionManager internal constructor(
     private val clock: WallClock,
     private val backoff: ReconnectBackoff,
     private val expiryClock: WallClock,
+    /** The ordinary sign-out ([AuthRepository.logoutIfCurrent]) of a session the server keeps refusing. */
+    private val signOut: suspend (AuthSession.LoggedIn) -> Unit,
 ) {
 
     @Inject
@@ -60,11 +64,14 @@ class RealtimeConnectionManager internal constructor(
         connectivity: ConnectivitySignal,
         @RealtimeCoroutineScope scope: CoroutineScope,
         clock: WallClock,
+        // A provider: the sign-out itself closes this connection (session teardown).
+        authRepository: Provider<AuthRepository>,
     ) : this(
         socket, refresher, tokenStorage, authState, connectivity, scope, clock,
         ReconnectBackoff(),
         // Token expiry is stored as wall-clock millis, so compare it against wall-clock time only.
         WallClock(System::currentTimeMillis),
+        signOut = { authRepository.get().logoutIfCurrent(it) },
     )
 
     companion object {
@@ -75,9 +82,6 @@ class RealtimeConnectionManager internal constructor(
         const val CONNECT_TIMEOUT_MS = 20_000L
         const val REFRESH_LEAD_MS = 60_000L
         const val MAX_CONSECUTIVE_AUTH_REJECTS = 3
-
-        /** C4 `error` event code: the password must be changed before connecting. */
-        internal const val PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED"
 
         /**
          * After the app returns to the foreground while Connected, a Ping is sent
@@ -132,8 +136,6 @@ class RealtimeConnectionManager internal constructor(
     private var socketActive = false
     private var consecutiveAuthRejects = 0
 
-    /** Session generation of the token the current socket authenticated with. */
-    private var socketSessionGeneration = -1L
     private var lastPongAt = 0L
 
     /** Pongs received on the current socket; the foreground probe checks it moved. */
@@ -308,11 +310,7 @@ class RealtimeConnectionManager internal constructor(
             val state = socket.connectionState.value
             if (state == ConnectionState.Connecting || state == ConnectionState.Connected) return
         }
-        val url = tokenStorage.getServerUrl() ?: run {
-            logger.warning("no server URL, not connecting")
-            setStatus(RealtimeStatus.Idle)
-            return
-        }
+        if (tokenStorage.getServerUrl() == null) return noServer()
         if (_status.value != RealtimeStatus.Reconnecting) setStatus(RealtimeStatus.Connecting)
 
         when (refresher.ensureFresh(REFRESH_LEAD_MS)) {
@@ -340,9 +338,10 @@ class RealtimeConnectionManager internal constructor(
             setStatus(RealtimeStatus.Offline)
             return
         }
-        // Read the generation before the token (same rule as the HTTP client).
-        val generation = tokenStorage.getSessionGeneration()
-        val token = tokenStorage.getAccessToken() ?: run {
+        // The address, the token and their generation of one moment (same rule as the HTTP client).
+        val stored = tokenStorage.sessionNow()
+        val url = stored.serverUrl ?: return noServer()
+        val token = stored.accessToken ?: run {
             logger.warning("no access token after refresh, not connecting")
             stopAfterSessionEnded()
             return
@@ -351,7 +350,6 @@ class RealtimeConnectionManager internal constructor(
         socket.connect(url, token)
         // Only after connect() returned: if it threw, the actor's catch schedules a retry.
         socketActive = true
-        socketSessionGeneration = generation
         if (!isLoggedIn()) {
             // closeForLogout ran on another thread after the checks above: its
             // direct close found no socket yet, so close this one now.
@@ -363,6 +361,11 @@ class RealtimeConnectionManager internal constructor(
             return
         }
         armConnectTimeout()
+    }
+
+    private fun noServer() {
+        logger.warning("no server URL, not connecting")
+        setStatus(RealtimeStatus.Idle)
     }
 
     private suspend fun onSocketState(state: ConnectionState) {
@@ -398,10 +401,12 @@ class RealtimeConnectionManager internal constructor(
         if (consecutiveAuthRejects >= MAX_CONSECUTIVE_AUTH_REJECTS) {
             logger.warning("socket rejected $consecutiveAuthRejects times in a row, logging out")
             stopAfterSessionEnded()
-            // Same as the refresher's AUTH_REJECTED path: without clearing, every cold
-            // start would restore the session and loop home -> login again.
-            tokenStorage.clear()
-            authState.setLoggedOut()
+            val session = authState.session.value as? AuthSession.LoggedIn ?: return
+            // Closed for this session from here on; a newer sign-in connects normally.
+            closedSessionId = session.sessionId
+            // The ordinary sign-out, which also ends the session on the server. Not on the actor:
+            // it waits for this connection's teardown.
+            scope.launch { signOut(session) }
             return
         }
         setStatus(RealtimeStatus.Reconnecting)
@@ -433,29 +438,8 @@ class RealtimeConnectionManager internal constructor(
                 lastPongAt = clock.nowMillis()
                 pongCount++
             }
-            is ServerEvent.Error -> if (normalizeErrorCode(event.code) == PASSWORD_CHANGE_REQUIRED) onPasswordChangeRequired()
             else -> Unit
         }
-    }
-
-    /**
-     * C4: the server refused the socket because the password must be changed
-     * first (it follows with close 1008). The session is unusable: stop without
-     * a retry, clear the tokens and log out, so the user signs in again and
-     * gets the change-password screen. LoggedOut keeps everything stopped.
-     */
-    private fun onPasswordChangeRequired() {
-        if (!isLoggedIn()) return
-        // Read the refresh token before the session check and clear only if it is
-        // still stored: a newer login (new generation / token) is never wiped.
-        val refreshToken = tokenStorage.getRefreshToken()
-        if (tokenStorage.getSessionGeneration() != socketSessionGeneration) {
-            logger.info("password-change refusal from an older session, ignored")
-            return
-        }
-        logger.warning("server requires a password change, logging out")
-        stopAfterSessionEnded()
-        if (tokenStorage.clearIfRefreshTokenIs(refreshToken)) authState.setLoggedOut()
     }
 
     /** Step 6: offline pauses, online reconnects now. */

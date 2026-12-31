@@ -46,6 +46,7 @@ import io.wolftown.kaiku.ui.shared.KeyPrimaryButton
 import io.wolftown.kaiku.ui.shared.KeyScreenSizes
 import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,6 +82,7 @@ fun AdminUsersScreen(onBack: () -> Unit, onOpenUser: (String) -> Unit, viewModel
 
     AdminScaffold(stringResource(R.string.admin_title), onBack) {
         ui.message?.let { KeyNotice(stringResource(it), warning = true) }
+        SetUpAgainAction(ui.message)
         if (!ui.elevated) {
             KeyBody(stringResource(R.string.admin_enter_explain))
             KeyPrimaryButton(stringResource(R.string.admin_enter), onClick = { activity?.let(viewModel::enter) }, working = ui.working)
@@ -161,6 +163,7 @@ fun AdminUserScreen(onBack: () -> Unit, onSetUpPhone: (String) -> Unit, viewMode
     val u = ui.user
     AdminScaffold(u?.displayName?.ifEmpty { u.username } ?: stringResource(R.string.admin_title), onBack) {
         ui.message?.let { KeyNotice(stringResource(it), warning = true) }
+        SetUpAgainAction(ui.message)
         if (u == null) return@AdminScaffold
         Text(stringResource(R.string.security_key_devices), style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onBackground, modifier = Modifier.padding(top = 16.dp))

@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dagger.hilt.android.AndroidEntryPoint
+import io.wolftown.kaiku.data.auth.OwedWriter
 import io.wolftown.kaiku.data.call.CallController
 import io.wolftown.kaiku.data.call.CallInput
 import io.wolftown.kaiku.data.call.CallRef
@@ -55,6 +56,8 @@ class CallActivity : ComponentActivity() {
     @Inject lateinit var authState: AuthState
 
     @Inject lateinit var tokenStorage: TokenStorage
+
+    @Inject lateinit var owedWriter: OwedWriter
 
     @Inject lateinit var realtimeConnectionManager: RealtimeConnectionManager
 
@@ -111,6 +114,7 @@ class CallActivity : ComponentActivity() {
         // Not visible: nothing to turn off at the ear.
         isStarted = false
         proximity.release()
+        owedWriter.now()
         super.onStop()
     }
 

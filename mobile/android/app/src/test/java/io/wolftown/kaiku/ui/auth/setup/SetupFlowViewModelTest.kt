@@ -131,6 +131,13 @@ class SetupFlowViewModelTest {
         assertTrue(enroll.calls.isEmpty())
     }
 
+    @Test fun `a code for another server than the one set in the app says so`() = runTest {
+        val (v, _) = vm()
+        env.stored = "https://chat.example.com"
+        v.start(entry.copy(origin = "https://other.example.org"))
+        assertEquals(SetupUi.ConfirmServer("Familie Müller", "other.example.org", otherThan = "chat.example.com"), v.ui.value)
+    }
+
     @Test fun `unconfigured app shows the server name before the subject`() = runTest {
         val (v, _) = vm()
         v.start(entry.copy(origin = "https://other.example.org"))

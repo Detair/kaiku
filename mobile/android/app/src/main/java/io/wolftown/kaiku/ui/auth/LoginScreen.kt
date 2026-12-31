@@ -9,12 +9,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import android.content.Context
 import android.net.Uri
+import androidx.activity.compose.LocalActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -33,7 +38,6 @@ import io.wolftown.kaiku.R
 fun LoginScreen(
     onNavigateToRegister: () -> Unit,
     onLoginSuccess: () -> Unit,
-    onPasswordChangeRequired: () -> Unit = {},
     onChangeServer: () -> Unit = {},
     onSetUpPhone: () -> Unit = {},
     viewModel: LoginViewModel = hiltViewModel(),
@@ -50,17 +54,26 @@ fun LoginScreen(
     }
 
     LaunchedEffect(uiState.loginSuccess, attempt.signedIn) {
-        if (uiState.loginSuccess || attempt.signedIn) {
-            viewModel.clearPassword()
-            onLoginSuccess()
+        if (uiState.loginSuccess || attempt.signedIn) onLoginSuccess()
+    }
+
+    // Leaving for another screen; a rotation only rebuilds this one (also behind the provider's page).
+    val activity = LocalActivity.current
+    DisposableEffect(Unit) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                attemptViewModel.screenLeft()
+                viewModel.clearPassword()
+            }
         }
     }
 
-    LaunchedEffect(attempt.passwordChangeRequired) {
-        if (attempt.passwordChangeRequired) {
+    val autofill = LocalAutofillManager.current
+    val signInWithPassword = {
+        // The typed values leave the form with the request: password managers are asked before that.
+        if (attemptViewModel.signInWithPassword(uiState.username, uiState.password)) {
+            autofill?.commit()
             viewModel.clearPassword()
-            attemptViewModel.onPasswordChangeNavigated()
-            onPasswordChangeRequired()
         }
     }
 
@@ -86,6 +99,7 @@ fun LoginScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -161,7 +175,10 @@ fun LoginScreen(
 
         // F2 on a second phone: the key phone scans this phone's code.
         OutlinedButton(
-            onClick = attemptViewModel::startQr,
+            onClick = {
+                viewModel.clearPassword()
+                attemptViewModel.startQr()
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             enabled = !busy
         ) {
@@ -179,7 +196,7 @@ fun LoginScreen(
                 keyboardType = KeyboardType.Text,
                 imeAction = ImeAction.Next
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
             enabled = !busy
         )
 
@@ -196,9 +213,9 @@ fun LoginScreen(
                 imeAction = ImeAction.Done
             ),
             keyboardActions = KeyboardActions(
-                onDone = { if (!busy) attemptViewModel.signInWithPassword(uiState.username, uiState.password) }
+                onDone = { if (!busy) signInWithPassword() }
             ),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
             enabled = !busy
         )
 
@@ -218,7 +235,7 @@ fun LoginScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Button(
-            onClick = { attemptViewModel.signInWithPassword(uiState.username, uiState.password) },
+            onClick = { signInWithPassword() },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             enabled = !busy && uiState.username.isNotBlank() && uiState.password.isNotEmpty()
         ) {
@@ -250,7 +267,10 @@ fun LoginScreen(
 
             uiState.oidcProviders.forEach { provider ->
                 OutlinedButton(
-                    onClick = { attemptViewModel.startOidc(context, provider.slug) },
+                    onClick = {
+                        viewModel.clearPassword()
+                        attemptViewModel.startOidc(context, provider.slug)
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     enabled = !busy
                 ) {

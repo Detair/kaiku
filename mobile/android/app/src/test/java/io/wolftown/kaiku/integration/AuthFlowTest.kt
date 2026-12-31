@@ -59,6 +59,7 @@ class AuthFlowTest {
         webSocket = mockk(relaxed = true)
 
         every { tokenStorage.getServerUrl() } returns SERVER
+        every { tokenStorage.saveSession(any(), any(), any(), any(), any()) } returns true
         authRepository = AuthRepository(authApi, tokenStorage, authState, mockk<PushRegistrar>(relaxed = true), noTeardown(authState))
     }
 
@@ -74,7 +75,7 @@ class AuthFlowTest {
     fun `login stores tokens and sets auth state to logged in`() = runTest {
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns testUser
 
-        val result = authRepository.completeAttempt(SERVER, "pass") { testAuthResponse }
+        val result = authRepository.completeAttempt(SERVER) { testAuthResponse }
 
         assertTrue(result.isSuccess)
         assertEquals(testUser, result.getOrNull())
@@ -82,7 +83,8 @@ class AuthFlowTest {
         // Since #525, tokens are persisted exactly once — after authenticatedGetMe
         // succeeds — with the real userId. No placeholder empty-userId write.
         verify(exactly = 1) {
-            tokenStorage.saveTokens(
+            tokenStorage.saveSession(
+                serverUrl = null,
                 accessToken = "access-token-abc",
                 refreshToken = "refresh-token-xyz",
                 expiresIn = 900,
@@ -97,13 +99,13 @@ class AuthFlowTest {
 
     @Test
     fun `login failure does not store tokens or update auth state`() = runTest {
-        val result = authRepository.completeAttempt(SERVER, "wrong") { throw Exception("Invalid credentials") }
+        val result = authRepository.completeAttempt(SERVER) { throw Exception("Invalid credentials") }
 
         assertTrue(result.isFailure)
         assertEquals("Invalid credentials", result.exceptionOrNull()?.message)
 
         // No tokens should be saved
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
 
         // Auth state should remain logged out
         assertFalse(authState.isLoggedIn.value)
@@ -113,13 +115,13 @@ class AuthFlowTest {
     @Test
     fun `register returns the ticket and installs no session`() = runTest {
         coEvery {
-            authApi.register("newuser", "pass", null, null, any())
+            authApi.register("newuser", "pass", null, null, any(), any())
         } returns io.wolftown.kaiku.domain.model.RegistrationTicket("u", "newuser", "2026-11-03T12:30:00Z", "ticket")
 
         val result = authRepository.register("newuser", "pass", null, null, "https://chat.example.com")
 
         assertEquals("ticket", result.getOrThrow().ticket)
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
     }
 
     // ========================================================================
@@ -131,7 +133,7 @@ class AuthFlowTest {
         // First login
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns testUser
         coEvery { authApi.logoutSession(any(), any(), any()) } just Runs
-        authRepository.completeAttempt(SERVER, "pass") { testAuthResponse }
+        authRepository.completeAttempt(SERVER) { testAuthResponse }
 
         assertTrue(authState.isLoggedIn.value)
 
@@ -148,7 +150,7 @@ class AuthFlowTest {
         // First login
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns testUser
         coEvery { authApi.logoutSession(any(), any(), any()) } throws Exception("Network error")
-        authRepository.completeAttempt(SERVER, "pass") { testAuthResponse }
+        authRepository.completeAttempt(SERVER) { testAuthResponse }
 
         // Logout should still clear local state
         authRepository.logout()
@@ -209,7 +211,7 @@ class AuthFlowTest {
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns testUser
         every { tokenStorage.getAccessToken() } returns "access-token-abc"
 
-        authRepository.completeAttempt(SERVER, "pass") { testAuthResponse }
+        authRepository.completeAttempt(SERVER) { testAuthResponse }
 
         // After login, the app would call webSocket.connect()
         webSocket.connect("https://kaiku.example.com", "access-token-abc")
@@ -225,7 +227,7 @@ class AuthFlowTest {
     fun `OIDC login stores tokens and sets auth state`() = runTest {
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns testUser
 
-        val result = authRepository.completeAttempt(SERVER, null) {
+        val result = authRepository.completeAttempt(SERVER) {
             AuthResponse(accessToken = "oidc-access-token", refreshToken = "oidc-refresh-token", expiresIn = 3600, tokenType = "Bearer")
         }
 
@@ -233,7 +235,8 @@ class AuthFlowTest {
         assertEquals(testUser, result.getOrNull())
 
         verify {
-            tokenStorage.saveTokens(
+            tokenStorage.saveSession(
+                serverUrl = null,
                 accessToken = "oidc-access-token",
                 refreshToken = "oidc-refresh-token",
                 expiresIn = 3600,

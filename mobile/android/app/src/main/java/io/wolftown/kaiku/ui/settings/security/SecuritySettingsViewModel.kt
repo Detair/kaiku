@@ -24,6 +24,7 @@ import io.wolftown.kaiku.domain.model.MeSecurity
 import io.wolftown.kaiku.domain.model.SessionItem
 import io.wolftown.kaiku.domain.model.StepUpAction
 import io.wolftown.kaiku.ui.approval.canAddPhone
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -268,13 +269,7 @@ class SecuritySettingsViewModel internal constructor(
     private fun failedText(code: String): Int = when (code) {
         "LAST_STRONG_AUTHENTICATOR" -> R.string.security_last_strong
         "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
-        "NETWORK" -> R.string.security_network_error
-        "KEY_INVALIDATED" -> R.string.security_key_invalidated
-        // The confirmation prompt stayed open past its challenge: nothing changed, a retry asks anew.
-        "APPROVAL_EXPIRED" -> R.string.security_took_too_long
-        // A passkey request for another website than this server was stopped (as on sign-in).
-        "PASSKEY_WRONG_SERVER" -> R.string.passkeys_error_wrong_server
-        else -> R.string.security_sign_in_failed
+        else -> stepUpFailedText(code)
     }
 
     fun clearMessage() = _ui.update { it.copy(message = null) }

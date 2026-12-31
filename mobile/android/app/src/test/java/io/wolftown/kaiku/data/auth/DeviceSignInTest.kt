@@ -276,6 +276,14 @@ class DeviceSignInTest {
         assertFalse(keyStore.hasKey())
     }
 
+    @Test fun `a key that cannot be found keeps the device here and on the server`() = runTest {
+        val (signIn, repo) = setUp(loggedIn = true)
+        keyStore.delete()
+        assertEquals(DeviceSignInResult.Failed("KEY_MISSING"), signIn.signIn(activity))
+        assertFalse(api.calls.any { it.startsWith("reportInvalidated") })
+        assertTrue(repo.record.value != null)
+    }
+
     @Test fun `invalidated key without a session just forgets`() = runTest {
         val (signIn, repo) = setUp(loggedIn = false)
         keyStore.invalidated = true
@@ -318,6 +326,18 @@ class DeviceSignInTest {
 
         assertEquals(DeviceSignInResult.Failed("SESSION_NOT_INSTALLED"), signIn.signIn(activity))
 
+        assertEquals(KeyDeviceState.Lapsed(SigFixtures.USER_ID), repo.current())
+    }
+
+    @Test fun `a session that could not be stored is said as that`() = runTest {
+        val (signIn, repo) = setUp()
+        coEvery { authRepository.installDeviceSession(any(), any(), any(), any(), any()) } returns
+            Result.failure(io.wolftown.kaiku.data.repository.SessionNotStoredException())
+
+        val r = signIn.signIn(activity)
+
+        assertEquals(DeviceSignInResult.Failed("SESSION_NOT_STORED"), r)
+        assertEquals(io.wolftown.kaiku.R.string.auth_login_not_saved, io.wolftown.kaiku.ui.auth.confirmSignInText(r))
         assertEquals(KeyDeviceState.Lapsed(SigFixtures.USER_ID), repo.current())
     }
 

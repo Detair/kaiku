@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release note structure source: `docs/developer-guide/project/RELEASE_NOTES_TEMPLATE.md`
 
 ### Added
+- Android: the first account of a new server can be created in the app; it asks for the server setup code.
+- Android: password managers can fill in and save the user name and password on the sign-in and registration screens, and the screen stays on while a setup or sign-in code is shown.
 - **Your own server in one step:** `infra/scripts/setup.sh` writes the settings with fresh secrets, starts the services and prepares the storage for uploads. New guide with ports, home router and first account: `docs/admin-guide/ops/own-server.md`.
 - Desktop app: choose your Kaiku server. The app asks for the server address before the first sign-in, checks that a Kaiku server answers there, and remembers it. If you are signed in already, you stay with your server.
 - `VOICE_ADVERTISE_ADDRESSES`: further addresses for voice, as IPs or host names. A server at home can be reached from the home network and from outside at the same time, also when its public address changes.
@@ -213,6 +215,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a file with the access token in the address (`/api/messages/attachments/{id}/download?token=…`) still works for one more release but is deprecated; apps should send the `Authorization` header (now accepted on this route) or use `/api/messages/attachments/{id}/url`. The server no longer writes such a token into its request logs or traces.
 
 ### Security
+- Android: a setup code shows the server's address first and large; the name the server gives itself comes after it, and Kaiku says when the address is not the server set in the app.
+- Android: when you confirm a sign-in, the phone reminds you to say yes only to a code you opened yourself, and shows the name of the other device as what that device says about itself.
+- Android: the live connection follows no redirect, so the sign-in token only ever goes to the server set in the app.
+- Android: only the answer to your own single sign-on ends it; a link that reports a failure, or brings a code the server refuses, no longer does. The app waits ten minutes at most and stops when you sign in another way or leave the screen. While nothing waits, such a link does nothing.
+- Android: the typed password and the setup code leave the app's memory as soon as they were sent.
 - Desktop app: the app window never leaves Kaiku any more. Links to other sites open in your browser, however they are written, also in messages.
 - Links in messages, bot embeds, bot buttons, server rules and pins lead only to web pages and mail addresses. Any other link, for example a phone number or a path within Kaiku, is shown as text. Links from one information page to another still work; other paths within Kaiku are text there too.
 - The bundled web setup tells browsers to use only `https` for your server (`Strict-Transport-Security`, one year, this host only).
@@ -337,6 +344,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Android app no longer accepts sign-in tokens from a link; single sign-on returns only a one-time code.
 
 ### Removed
+- Android: the screen for choosing a new password after signing in with a temporary one. The server no longer hands out such passwords.
 - The channel member API (`GET` and `POST /api/channels/{id}/members`, `DELETE /api/channels/{id}/members/{user_id}`) is gone; it had no effect on who can see a channel. Bots now send into a channel when their roles give them "View channel" and "Send messages" there, like members.
 - The unused REST endpoints `POST /api/channels/{id}/screenshare/check`, `/start` and `/stop`. Screen sharing is started and stopped over the WebSocket voice connection, as all clients already do.
 - Temporary passwords for admin-created accounts (`POST /api/admin/users` refuses `temporary_password`).
@@ -349,6 +357,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Android: the phone no longer gives up its key when Android does not find it for a moment. Only a removed screen lock ends the key; otherwise Kaiku says that nothing was changed and what to do, wherever the key is asked for.
+- Android: if the key stays missing on a phone that is signed in, "Set this phone up again" removes the phone from your account and starts the setup, after asking. If the storage is full at that moment, Kaiku signs out, says so and finishes on the next try.
+- Android: a sign-in survives a moment in which Android's key storage does not answer. Kaiku no longer signs you out or closes itself then, but says so, tries again by itself and offers "Try again". The same holds when the server address or a sign-in cannot be saved. It also reads the key storage less often.
+- Android: creating an account says what to change when the server refuses it (password too short, too common or with your name in it, user name or email address, registration switched off) instead of only "Registration failed".
+- Android: the scanner leads to the phone's settings when Android no longer asks for the camera, and starts as soon as the camera is allowed there.
+- Android: a proxy or filter that refuses the live connection no longer signs the phone out; Kaiku tries again. When the server itself keeps refusing the sign-in, it is also ended on the server.
+- Android: when the phone's date or time is wrong, confirming with the phone's key says so instead of "That didn't work".
+- Android: a sign-in that cannot be saved on the phone (for example with a full storage) says so and is ended again, instead of being gone at the next start. A sign-in whose answer got lost on the way has its own message.
+- Android: a sign-out that could not be written to a full storage is completed as soon as the storage takes it, at the latest at the next start.
+- Android: renewed sign-in tokens that could not be saved are saved within seconds, so an app that ends right afterwards stays signed in.
+- Android: a setup link opened while a confirmation runs, over an open request to change your sign-in, while scanning or while adding a phone waits until that is done.
+- Android: buttons and text on the sign-in, server address, setup and confirmation screens no longer lie under the system bars or the keyboard, and the server address screen scrolls.
 - Signing out in the browser while the server cannot be reached no longer looks finished: the page says that this device is still signed in there. Opening Kaiku again finishes the sign-out first, and nothing but a completed sign-in brings a session back.
 - The "session ended" notice in one browser tab no longer signs out the new sign-in of another tab.
 - Signing out in one browser tab signs out the other tabs reliably, and none of them brings the account back. A sign-out that is still being repeated no longer ends a sign-in made meanwhile in another tab, and signing out in a tab that has not loaded your account yet signs out the other tabs as well.

@@ -25,12 +25,19 @@ class DeviceSigner(
     private val keyStore: ApprovalKeyStore,
     private val verifier: UserVerifier,
     private val checks: ChallengeVerifier,
-    /** Runs whenever the key named to [sign] turns out to be invalidated or missing (report + forget that key). */
+    /** Runs whenever Android invalidated the key named to [sign] (report + forget that key); never for a missing one. */
     private val onKeyInvalidated: suspend (keyId: String?) -> Unit = {},
 ) {
     /** Runs only the checks, for screens that show the context before asking to confirm. */
     fun check(ch: ApprovalChallenge, expected: SigKind, userId: String, deviceId: String, ceremonyOrigin: String? = null): VerifiedChallenge =
         checks.verify(ch, expected, userId, deviceId, ceremonyOrigin)
+
+    /** The key in the alias; null when there is none or it cannot be read now. */
+    private fun presentKey(): String? = try {
+        keyStore.keyId()
+    } catch (_: Exception) {
+        null
+    }
 
     suspend fun sign(
         activity: FragmentActivity,
@@ -54,8 +61,11 @@ class DeviceSigner(
         val message = KaikuSig.message(verified.prefix, decision, response)
         val r = try {
             when {
-                !keyStore.hasKey() -> UvResult.KeyInvalidated
-                keyId == null || keyStore.keyId() != keyId -> KEY_CHANGED
+                keyId == null -> KEY_CHANGED
+                // Only a key that can be read and is another one. With no key, or one whose public
+                // key cannot be read now, the verifier tells a removed screen lock (the key is
+                // invalidated) from a key that merely cannot be found ([KEY_MISSING]).
+                presentKey().let { it != null && it != keyId } -> KEY_CHANGED
                 else -> verifier.sign(activity, prompt, message, keyId)
             }
         } catch (e: CancellationException) {

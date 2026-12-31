@@ -53,6 +53,16 @@ class ServerProbeTest {
     }
 
     @Test
+    fun `a server without accounts says that it needs its setup code`() = runTest {
+        val (probe, _) = serverProbeFor { path ->
+            if (path == "/health") HttpStatusCode.OK to "ok"
+            else HttpStatusCode.OK to """{"registration_policy":"closed","setup_code_required":true}"""
+        }
+
+        assertEquals(ProbeResult.Ok(registrationOpen = false, setupCodeRequired = true), probe.probe("https://k.example"))
+    }
+
+    @Test
     fun `invite only and unknown policies are not open`() = runTest {
         for (policy in listOf("invite_only", "weird")) {
             val (probe, _) = serverProbeFor { path ->

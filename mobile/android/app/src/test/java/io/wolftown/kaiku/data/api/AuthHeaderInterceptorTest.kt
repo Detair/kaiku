@@ -20,6 +20,9 @@ class AuthHeaderInterceptorTest {
     ): TokenStorage = mockk {
         every { getServerUrl() } returns serverUrl
         every { getAccessToken() } returns token
+        every { getRefreshToken() } returns null
+        every { getSessionGeneration() } returns 1L
+        every { isWriteOwed() } returns false
     }
 
     /** Runs the interceptor on a fake chain and returns the request it forwarded. */
@@ -111,5 +114,18 @@ class AuthHeaderInterceptorTest {
             header("Authorization", "Bearer other")
         }
         assertEquals(listOf("Bearer other"), sent.headers("Authorization"))
+    }
+
+    @Test
+    fun `tokens that could not be written are written before the request goes out`() {
+        val disk = io.wolftown.kaiku.testutil.InMemorySharedPreferences()
+        val storage = TokenStorage(disk).apply { saveSession("https://kaiku.example.com", "access-1", "refresh-1", 900, "u1") }
+        disk.failingCommits = 1
+        storage.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "u1")
+
+        assertEquals("Bearer access-2", forwarded(storage, "https://kaiku.example.com/a").header("Authorization"))
+
+        disk.restart()
+        assertEquals("refresh-2", TokenStorage(disk).getRefreshToken())
     }
 }

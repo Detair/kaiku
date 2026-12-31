@@ -26,6 +26,13 @@ object StorageModule {
     /** The old `security-crypto` store, read once for the move and then deleted. */
     private const val LEGACY_FILE = "kaiku_secure_prefs"
 
+    /** The key-device record, encrypted under the same Keystore key; it outlives sign-outs and lapses. */
+    internal const val KEY_DEVICE_FILE = "kaiku_key_device"
+
+    /** Whether anything is stored that only the present storage key can read. */
+    internal fun holdsEncryptedValues(context: Context): Boolean =
+        listOf(SESSION_FILE, KEY_DEVICE_FILE).any { context.getSharedPreferences(it, Context.MODE_PRIVATE).all.isNotEmpty() }
+
     private const val APP_STATE_FILE = "kaiku_app_state"
 
     private fun legacyFile(context: Context) = File(context.applicationInfo.dataDir, "shared_prefs/$LEGACY_FILE.xml")
@@ -48,7 +55,7 @@ object StorageModule {
     ): SharedPreferences {
         val prefs = KeystoreWrappedPreferences(
             context.getSharedPreferences(SESSION_FILE, Context.MODE_PRIVATE),
-            KeystoreValueCipher(context),
+            KeystoreValueCipher(context) { holdsEncryptedValues(context) },
         )
         val appState = context.getSharedPreferences(APP_STATE_FILE, Context.MODE_PRIVATE)
         val migrated = LegacyTokenMigration.run(

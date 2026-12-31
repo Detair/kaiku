@@ -536,6 +536,10 @@ class ConfirmItsYouViewModelTest {
         assertEquals(R.string.setup_not_this_key, signInResultText(DeviceSignInResult.Failed("NOT_THIS_KEY")))
         assertEquals(R.string.confirm_install_unknown, signInResultText(DeviceSignInResult.Failed("INSTALL_ID_LOST")))
         assertEquals(R.string.security_sign_in_failed, signInResultText(DeviceSignInResult.Failed("SOMETHING_ELSE")))
+        assertEquals(R.string.security_key_missing, signInResultText(DeviceSignInResult.Failed("KEY_MISSING")))
+        // A fresh challenge that this phone takes for expired: the phone's clock is ahead.
+        assertEquals(R.string.security_check_clock, signInResultText(DeviceSignInResult.Failed("CHALLENGE_EXPIRED")))
+        assertEquals(R.string.security_check_clock, removalFailedText("CHALLENGE_EXPIRED"))
         // At the end of a setup the first one is asked again, not left as a dead end.
         assertEquals(
             io.wolftown.kaiku.ui.auth.setup.SetupUi.Ended(R.string.setup_not_this_key, canRetry = true),

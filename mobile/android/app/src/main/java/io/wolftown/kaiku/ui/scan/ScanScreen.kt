@@ -3,6 +3,7 @@ package io.wolftown.kaiku.ui.scan
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -77,12 +78,12 @@ fun ScanScreen(
         },
     ) { padding ->
         when (val u = ui) {
-            is ScanUi.Refused -> KeyScreen(Modifier.padding(padding)) {
+            is ScanUi.Refused -> KeyScreen(Modifier.padding(padding).consumeWindowInsets(padding)) {
                 KeyNotice(stringResource(u.msg), warning = true)
                 KeyPrimaryButton(stringResource(R.string.scan_again), onClick = viewModel::rescan)
                 KeySecondaryButton(stringResource(R.string.common_back), onClick = onBack)
             }
-            else -> Box(Modifier.fillMaxSize().padding(padding)) {
+            else -> Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 QrCameraView(onCode = viewModel::onCode, modifier = Modifier.fillMaxSize())
                 Column(
                     Modifier

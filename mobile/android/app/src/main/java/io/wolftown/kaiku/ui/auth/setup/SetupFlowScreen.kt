@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -133,8 +134,12 @@ private fun SetupFlowSteps(
         when (val u = ui) {
             SetupUi.Opening, SetupUi.Claiming -> Progress(stringResource(R.string.approval_checking))
             is SetupUi.ConfirmServer -> {
-                KeyTitle(stringResource(R.string.setup_title))
-                KeyBody(stringResource(R.string.setup_confirm_server, u.serverName, u.host))
+                // The address first and large: it is what the phone will talk to. The name is only
+                // what that server says about itself.
+                KeyBody(stringResource(R.string.setup_confirm_server))
+                KeyTitle(u.host)
+                if (u.serverName.isNotBlank()) KeyBody(stringResource(R.string.setup_confirm_server_name, u.serverName), secondary = true)
+                u.otherThan?.let { KeyNotice(stringResource(R.string.setup_confirm_server_differs, it), warning = true) }
                 KeyPrimaryButton(stringResource(R.string.setup_confirm_server_yes), onClick = viewModel::confirmServer)
                 KeySecondaryButton(stringResource(R.string.common_cancel), onClick = { viewModel.cancel() })
             }
@@ -318,7 +323,8 @@ private fun SetupCode(code: String) {
         fontFamily = FontFamily.Monospace,
         textAlign = TextAlign.Center,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
+        // The other person types it in: the screen stays on meanwhile.
+        modifier = Modifier.fillMaxWidth().keepScreenOn().semantics { contentDescription = description },
     )
     KeyBody(stringResource(R.string.setup_show_code_body))
     CircularProgressIndicator()

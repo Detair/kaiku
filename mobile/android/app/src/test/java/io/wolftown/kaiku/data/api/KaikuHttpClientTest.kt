@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.api
 
+import io.wolftown.kaiku.testutil.saveTokens
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
@@ -843,6 +844,23 @@ class KaikuHttpClientTest {
         verify(exactly = 0) { authState.setLoggedOut() }
     }
 
+    /** The server changes after the request got its address and before it goes out: it is not sent with the new token. */
+    @Test
+    fun `a request built for one server never carries the token of another`() = runTest {
+        val storage = realStorage()
+        var sent = 0
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { sent++; unauthorized() }).activeClient()
+        client.requestPipeline.intercept(io.ktor.client.request.HttpRequestPipeline.State) {
+            storage.saveSession("https://other.example.com", "login-access-token", "login-refresh-token", 900, "user-456")
+        }
+
+        val failure = runCatching { client.get("/api/test") }.exceptionOrNull()
+
+        assertTrue("$failure", failure is SessionChangedException)
+        assertEquals(0, sent)
+        assertEquals("login-refresh-token", storage.getRefreshToken())
+    }
+
     @Test
     fun `401 retry happens after the same session rotated`() = runTest {
         val storage = realStorage()
@@ -873,134 +891,83 @@ class KaikuHttpClientTest {
         assertEquals("new-refresh-token", storage.getRefreshToken())
     }
 
-    // ========================================================================
-    // C4: pending password change ends the stored session
-    // ========================================================================
-
     @Test
-    fun `403 PASSWORD_CHANGE_REQUIRED clears the session and logs out`() = runTest {
-        every { tokenStorage.getAccessToken() } returns "access-1"
-        every { tokenStorage.getRefreshToken() } returns "refresh-1"
-        val paths = mutableListOf<String>()
-
-        val mockEngine = MockEngine { request ->
-            paths += request.url.encodedPath
-            respond(
-                content = """{"error":"PASSWORD_CHANGE_REQUIRED","message":"server text"}""",
-                status = HttpStatusCode.Forbidden,
-                headers = headersOf(HttpHeaders.ContentType, "application/json")
-            )
+    fun `tokens that could not be written are written before the next request goes out`() = runTest {
+        val disk = InMemorySharedPreferences()
+        val storage = TokenStorage(disk).apply {
+            saveServerUrl("https://kaiku.example.com")
+            saveTokens("access-1", "refresh-1", 900, "user-123")
         }
+        disk.failingCommits = 1
+        storage.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "user-123")
+        assertTrue(storage.isWriteOwed())
+        var storedAtRequest: String? = null
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine {
+            disk.restart()
+            storedAtRequest = TokenStorage(disk).getRefreshToken()
+            respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
 
-        val response = createClient(mockEngine).activeClient().get("/api/guilds")
+        client.activeClient().get("/api/test")
 
-        assertEquals(HttpStatusCode.Forbidden, response.status)
-        // The caller can still read the error body after the client inspected it.
-        assertTrue(response.bodyAsText().contains("PASSWORD_CHANGE_REQUIRED"))
-        assertEquals(listOf("/api/guilds"), paths) // no refresh, no retry
-        verifyOrder {
-            tokenStorage.clearIfRefreshTokenIs("refresh-1")
-            authState.setLoggedOut()
-        }
-        verify(exactly = 0) { tokenStorage.clear() }
+        assertEquals("refresh-2", storedAtRequest)
     }
 
     @Test
-    fun `stale 403 PASSWORD_CHANGE_REQUIRED keeps a newer login`() = runTest {
-        var generation = 1L
-        var refreshToken: String? = "refresh-old"
-        every { tokenStorage.getSessionGeneration() } answers { generation }
-        every { tokenStorage.getAccessToken() } returns "access-old"
-        every { tokenStorage.getRefreshToken() } answers { refreshToken }
-        every { tokenStorage.clearIfRefreshTokenIs(any()) } answers { firstArg<String?>() == refreshToken }
-
-        val mockEngine = MockEngine {
-            // A newer login lands while the old session's request is in flight.
-            generation = 2L
-            refreshToken = "refresh-new"
-            respond(
-                content = """{"error":"PASSWORD_CHANGE_REQUIRED","message":"server text"}""",
-                status = HttpStatusCode.Forbidden,
-                headers = headersOf(HttpHeaders.ContentType, "application/json")
-            )
-        }
-
-        createClient(mockEngine).activeClient().get("/api/guilds")
-
-        verify(exactly = 0) { tokenStorage.clearIfRefreshTokenIs(any()) }
-        verify(exactly = 0) { tokenStorage.clear() }
-        verify(exactly = 0) { authState.setLoggedOut() }
-    }
-
-    @Test
-    fun `403 PASSWORD_CHANGE_REQUIRED on the retry after refresh ends the session`() = runTest {
-        var accessToken: String? = "expired-token"
-        var refreshToken: String? = "refresh-1"
-        every { tokenStorage.getAccessToken() } answers { accessToken }
-        every { tokenStorage.getRefreshToken() } answers { refreshToken }
-        every { tokenStorage.getUserId() } returns "user-1"
-        every {
-            tokenStorage.saveTokensIfRefreshTokenIs(any(), any(), any(), any(), any())
-        } answers {
-            accessToken = secondArg()
-            refreshToken = thirdArg()
-            true
-        }
-        val paths = mutableListOf<String>()
-
-        val mockEngine = MockEngine { request ->
-            paths += request.url.encodedPath
-            val json = headersOf(HttpHeaders.ContentType, "application/json")
-            when {
-                request.url.encodedPath == "/auth/refresh" -> respond(
-                    content = """{
-                        "access_token": "access-2",
-                        "refresh_token": "refresh-2",
-                        "expires_in": 900,
-                        "token_type": "Bearer",
-                        "setup_required": false
-                    }""",
-                    status = HttpStatusCode.OK,
-                    headers = json
-                )
-                request.headers[HttpHeaders.Authorization] == "Bearer expired-token" -> respond(
-                    content = """{"error":"TOKEN_ERROR"}""",
-                    status = HttpStatusCode.Unauthorized,
-                    headers = json
-                )
-                else -> respond(
-                    content = """{"error":"PASSWORD_CHANGE_REQUIRED","message":"server text"}""",
-                    status = HttpStatusCode.Forbidden,
-                    headers = json
-                )
+    fun `a refresh sends nothing once the session it read is signed out and the server changed`() = runTest {
+        val storage = spyk(realStorage())
+        var changed = false
+        every { storage.getRefreshToken() } answers {
+            val token = callOriginal()
+            if (!changed) {
+                changed = true
+                storage.clear()
+                storage.saveServerUrl("https://other.example.com")
             }
+            token
         }
+        val hosts = mutableListOf<String>()
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { request ->
+            hosts += request.url.host
+            refreshOk()
+        })
 
-        val response = createClient(mockEngine).activeClient().get("/api/guilds")
+        client.forceRefresh()
 
-        assertEquals(HttpStatusCode.Forbidden, response.status)
-        assertEquals(listOf("/api/guilds", "/auth/refresh", "/api/guilds"), paths) // no further retry
-        verify { tokenStorage.clearIfRefreshTokenIs("refresh-2") }
-        verify { authState.setLoggedOut() }
+        assertTrue(changed)
+        assertEquals(emptyList<String>(), hosts)
     }
 
     @Test
-    fun `403 PASSWORD_CHANGE_REQUIRED without a stored session does nothing`() = runTest {
-        // The in-memory pending-change flow sends explicit bearer headers and stores nothing.
-        every { tokenStorage.getAccessToken() } returns null
-        every { tokenStorage.getRefreshToken() } returns null
+    fun `a refresh repeated after a lost answer stays on the server its token is for`() = runTest {
+        val storage = realStorage()
+        val hosts = mutableListOf<String>()
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { request ->
+            hosts += request.url.host
+            storage.saveServerUrl("https://other.example.com")
+            throw IOException("connection reset")
+        })
 
-        val mockEngine = MockEngine {
-            respond(
-                content = """{"error":"PASSWORD_CHANGE_REQUIRED","message":"server text"}""",
-                status = HttpStatusCode.Forbidden,
-                headers = headersOf(HttpHeaders.ContentType, "application/json")
-            )
-        }
+        client.forceRefresh()
 
-        createClient(mockEngine).activeClient().get("/api/guilds")
+        assertEquals(listOf("kaiku.example.com"), hosts)
+    }
 
-        verify(exactly = 0) { tokenStorage.clear() }
+    @Test
+    fun `without a known server neither a refresh nor a token goes out`() = runTest {
+        val storage = TokenStorage(InMemorySharedPreferences()).apply { saveTokens("access-1", "refresh-1", 0, "user-123") }
+        var sent = 0
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine {
+            sent++
+            refreshOk()
+        })
+
+        assertEquals(RefreshResult.NETWORK_ERROR, client.forceRefresh())
+        val failure = runCatching { client.activeClient().get("https://kaiku.example.com/api/test") }.exceptionOrNull()
+
+        assertTrue("$failure", failure is SessionChangedException)
+        assertEquals(0, sent)
+        assertEquals("refresh-1", storage.getRefreshToken())
         verify(exactly = 0) { authState.setLoggedOut() }
     }
 
@@ -1022,37 +989,6 @@ class KaikuHttpClientTest {
         assertEquals(HttpStatusCode.Forbidden, response.status)
         verify(exactly = 0) { tokenStorage.clear() }
         verify(exactly = 0) { authState.setLoggedOut() }
-    }
-
-    @Test
-    fun `refresh reporting password change ends the session`() = runTest {
-        every { tokenStorage.getAccessToken() } returns "access-1"
-        every { tokenStorage.getRefreshToken() } returns "refresh-1"
-        every { tokenStorage.getUserId() } returns "user-1"
-
-        val mockEngine = MockEngine {
-            respond(
-                content = """{
-                    "access_token": "access-2",
-                    "refresh_token": "refresh-2",
-                    "expires_in": 900,
-                    "token_type": "Bearer",
-                    "setup_required": false,
-                    "password_change_required": true
-                }""",
-                status = HttpStatusCode.OK,
-                headers = headersOf(HttpHeaders.ContentType, "application/json")
-            )
-        }
-
-        val result = createClient(mockEngine).forceRefresh()
-
-        assertEquals(RefreshResult.AUTH_REJECTED, result)
-        verify { tokenStorage.clearIfRefreshTokenIs("refresh-1") }
-        verify { authState.setLoggedOut() }
-        verify(exactly = 0) {
-            tokenStorage.saveTokensIfRefreshTokenIs(any(), any(), any(), any(), any())
-        }
     }
 
     // ========================================================================

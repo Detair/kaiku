@@ -13,6 +13,7 @@ import io.wolftown.kaiku.data.auth.AccountStepUp
 import io.wolftown.kaiku.domain.model.AccountRequestSummary
 import io.wolftown.kaiku.domain.model.Part2Factor
 import io.wolftown.kaiku.domain.model.StepUpAction
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -98,12 +99,12 @@ class OpenRequestViewModel @Inject constructor(
             var cancelled = false
             try {
                 if (part2 == null) {
-                    when (stepUp.stepUp(activity, StepUpAction.REQUEST_CANCEL, r.id)) {
+                    when (val out = stepUp.stepUp(activity, StepUpAction.REQUEST_CANCEL, r.id)) {
                         is StepUpOutcome.Granted -> Unit
                         StepUpOutcome.Cancelled -> return@launch
                         StepUpOutcome.ProbationSession -> return@launch fail(R.string.security_probation_read_only)
                         StepUpOutcome.NotKeyDevice -> return@launch fail(R.string.security_step_up_none)
-                        is StepUpOutcome.Failed -> return@launch fail(R.string.security_sign_in_failed)
+                        is StepUpOutcome.Failed -> return@launch fail(stepUpFailedText(out.code))
                     }
                 }
                 securityApi.cancelRequest(r.id, part2)

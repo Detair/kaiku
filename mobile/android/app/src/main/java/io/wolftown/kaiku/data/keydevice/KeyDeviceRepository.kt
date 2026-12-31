@@ -104,7 +104,10 @@ sealed interface Change {
 enum class Forget {
     /** A server answer, decided by [KeyAnswers.settle]. */
     SERVER_ANSWER,
-    /** Android invalidated this key (screen lock removed), found by a signature with it. */
+    /**
+     * Android invalidated this key (screen lock removed), found by a signature with it; or it stays
+     * missing and the person has this phone set up again ([KeyInvalidation.setUpAgain]).
+     */
     KEY_INVALIDATED,
     /** The person discarded a setup that can never finish and whose server stayed silent for long ([SetupDiscard]). */
     DISCARDED_BY_PERSON,
@@ -265,6 +268,24 @@ class KeyDeviceRepository @Inject constructor(
             check(keyStore.delete(keyStore.keyId())) { "unclaimed key not deleted" }
         }
         return NewKey.Made(keyStore.generate(attestationChallenge, d))
+    }
+
+    /**
+     * Whether the alias holds the key of [record] now. False: it shows no key, or another one; that
+     * alone never costs the record. Null: the Keystore gives no answer.
+     */
+    @Synchronized
+    fun keyPresent(record: StoredKeyDevice): Boolean? = try {
+        val present = keyStore.keyId()
+        when {
+            present != null -> present == record.keyId
+            // There is a key, but which one cannot be read.
+            keyStore.hasKey() -> null
+            else -> false
+        }
+    } catch (e: Exception) {
+        logger.warning("Key not readable: ${e.javaClass.simpleName}")
+        null
     }
 
     /** Deletes a key no record names, only if it is [keyId]; true when it did. */

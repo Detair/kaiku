@@ -29,6 +29,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import io.wolftown.kaiku.data.keydevice.AppEntry
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
+import io.wolftown.kaiku.navigation.PhoneSetupRequest
 import io.wolftown.kaiku.ui.auth.ConfirmItsYouScreen
 import io.wolftown.kaiku.domain.ScanMode
 import io.wolftown.kaiku.navigation.ScanHandoff
@@ -53,7 +54,6 @@ import io.wolftown.kaiku.ui.auth.setup.SetupScanScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import io.wolftown.kaiku.navigation.PendingNavigationRules
-import io.wolftown.kaiku.ui.auth.ChangePasswordScreen
 import io.wolftown.kaiku.ui.auth.LoginScreen
 import io.wolftown.kaiku.ui.auth.RegisterScreen
 import io.wolftown.kaiku.ui.auth.ServerUrlScreen
@@ -115,13 +115,26 @@ fun KaikuNavGraph(
 
     // A setup code from a link, the scanner or this app's own registration (L2-A15).
     val pendingSetup by PendingSetupLinks.pending.collectAsState()
-    LaunchedEffect(pendingSetup, currentRoute) {
-        if (pendingSetup != null && currentRoute != null && currentRoute != SETUP_FLOW_ROUTE) {
+    var confirming by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingSetup, currentRoute, confirming) {
+        if (pendingSetup != null && setupLinkOpensOver(currentRoute, confirming)) {
             // One setup screen: the waiting screen, if it is open, gives way to it.
             navController.navigate(SETUP_FLOW_ROUTE) {
                 popUpTo(SETUP_PENDING_ROUTE) { inclusive = true }
                 launchSingleTop = true
             }
+        }
+    }
+
+    // "Set this phone up again" removed the phone from the account and signed out: over the sign-in
+    // the scanner for setup codes opens.
+    val setUpAgain by PhoneSetupRequest.pending.collectAsState()
+    LaunchedEffect(setUpAgain, isLoggedIn, entry, currentRoute) {
+        if (setUpAgain && setupRequestOver(authState.session.value, currentRoute)) {
+            PhoneSetupRequest.done()
+        } else if (setUpAgain && opensSetupScanner(isLoggedIn, entry, currentRoute)) {
+            PhoneSetupRequest.done()
+            navController.navigate(SCAN_SETUP_ROUTE) { launchSingleTop = true }
         }
     }
 
@@ -237,9 +250,6 @@ fun KaikuNavGraph(
                                 popUpTo("login") { inclusive = true }
                             }
                         },
-                        onPasswordChangeRequired = {
-                            navController.navigate("change_password")
-                        },
                         onChangeServer = {
                             // Replace login so no screen below keeps the old server's state.
                             navController.navigate("server_url") {
@@ -247,17 +257,6 @@ fun KaikuNavGraph(
                             }
                         },
                         onSetUpPhone = { navController.navigate(SCAN_SETUP_ROUTE) },
-                    )
-                }
-
-                composable("change_password") {
-                    ChangePasswordScreen(
-                        onPasswordChanged = {
-                            navController.navigate("home") {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-                        onCancel = { navController.popBackStack() }
                     )
                 }
 
@@ -346,6 +345,7 @@ fun KaikuNavGraph(
                         onSignedOut = {
                             navController.navigate("login") { popUpTo(0) { inclusive = true } }
                         },
+                        onWorking = { confirming = it },
                     )
                 }
 
@@ -511,7 +511,7 @@ internal fun entryRoute(entry: AppEntry): String? = when (entry) {
 internal val SETUP_ROUTES = setOf(SCAN_SETUP_ROUTE, SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE)
 
 /** The routes of a sign-in without this phone's key, and of choosing its server. */
-internal val SIGN_IN_ROUTES = setOf("login", "register", "change_password", "server_url")
+internal val SIGN_IN_ROUTES = setOf("login", "register", "server_url")
 
 /** Every route a signed-out phone may be on. */
 internal val SIGNED_OUT_ROUTES = SIGN_IN_ROUTES + SETUP_ROUTES + CONFIRM_ROUTE
@@ -569,6 +569,28 @@ const val OPEN_REQUEST_ROUTE = "open_request"
 val CEREMONY_ROUTES = setOf(
     SCAN_ROUTE, APPROVE_LOGIN_ROUTE, ADD_PHONE_ROUTE, CONFIRM_RENEW_ROUTE, "admin/user/{userId}/setup",
 )
+
+/** Whether a phone that is to be set up again has arrived where its setup starts: signed out, no key left, at the sign-in. */
+internal fun opensSetupScanner(isLoggedIn: Boolean, entry: AppEntry, route: String?): Boolean =
+    !isLoggedIn && entry == AppEntry.SIGN_IN && route == "login"
+
+/**
+ * Whether the request to open that scanner is settled another way: somebody is signed in (the
+ * session itself, which is ahead of `isLoggedIn`), or a setup is open already.
+ */
+internal fun setupRequestOver(session: AuthSession, route: String?): Boolean =
+    session is AuthSession.LoggedIn || route in SETUP_ROUTES
+
+/**
+ * Whether a waiting setup link may open its screen over [route]: not before the first route is
+ * known, not over itself, never over a running ceremony, and not over an open account
+ * request, where the person is in the middle of an answer (it follows once that ends). A signed-out
+ * key phone rests on "Confirm it's you": there it waits only while a confirmation runs ([confirming]).
+ */
+internal fun setupLinkOpensOver(route: String?, confirming: Boolean): Boolean =
+    route != null && route !in SETUP_LINK_WAITS && !(route == CONFIRM_ROUTE && confirming)
+
+private val SETUP_LINK_WAITS = CEREMONY_ROUTES + SETUP_FLOW_ROUTE + OPEN_REQUEST_ROUTE
 
 /** The small admin area on the admin's own key phone (F5c, coordinator call 1). */
 const val ADMIN_ROUTE = "admin"

@@ -27,6 +27,7 @@ import io.wolftown.kaiku.data.keydevice.Verdict
 import io.wolftown.kaiku.data.keydevice.isNoAnswer
 import io.wolftown.kaiku.domain.KaikuPayloads
 import io.wolftown.kaiku.data.repository.AuthRepository
+import io.wolftown.kaiku.data.repository.SessionNotStoredException
 import java.io.IOException
 import java.time.Duration
 import java.time.Instant
@@ -151,11 +152,14 @@ class DeviceSignIn @Inject constructor(
                     )
                         .getOrElse {
                             logger.warning("Device session not installed: ${it.javaClass.simpleName}")
-                            return if (keyDevices.record.value sameAsRecord rec) {
-                                DeviceSignInResult.Failed("SESSION_NOT_INSTALLED")
-                            } else {
-                                DeviceSignInResult.Failed("NO_KEY_DEVICE")
-                            }
+                            return DeviceSignInResult.Failed(
+                                when {
+                                    !(keyDevices.record.value sameAsRecord rec) -> "NO_KEY_DEVICE"
+                                    // The server accepted the key; its session (ended there again) did not fit into storage.
+                                    it is SessionNotStoredException -> "SESSION_NOT_STORED"
+                                    else -> "SESSION_NOT_INSTALLED"
+                                },
+                            )
                         }
                     val cap = auth.absoluteExpiresAt?.let { runCatching { Instant.parse(it) }.getOrNull() }
                     val taken = keyDevices.update(rec) {

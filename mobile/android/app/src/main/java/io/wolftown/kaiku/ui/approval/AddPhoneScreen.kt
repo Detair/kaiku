@@ -9,6 +9,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -24,6 +25,7 @@ import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
 import io.wolftown.kaiku.ui.shared.QrImage
 import io.wolftown.kaiku.ui.shared.SecureScreen
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 import java.time.Duration
 import java.time.Instant
@@ -59,7 +61,7 @@ fun AddPhoneScreen(
             IssuerUi.Starting, IssuerUi.Confirming -> CircularProgressIndicator()
             is IssuerUi.ShowSetup -> {
                 KeyBody(stringResource(R.string.issuer_show_setup))
-                QrImage(u.setupUrl, stringResource(R.string.issuer_qr_description), Modifier.fillMaxWidth())
+                QrImage(u.setupUrl, stringResource(R.string.issuer_qr_description), Modifier.fillMaxWidth().keepScreenOn())
                 u.expiresAt?.let {
                     val minutes = Duration.between(Instant.now(), it).toMinutes().coerceAtLeast(0)
                     KeyBody(pluralStringResource(R.plurals.issuer_minutes_left, minutes.toInt(), minutes.toInt()), secondary = true)
@@ -96,6 +98,7 @@ fun AddPhoneScreen(
             }
             is IssuerUi.Ended -> {
                 KeyNotice(stringResource(u.msg), warning = true)
+                SetUpAgainAction(u.msg)
                 KeyPrimaryButton(stringResource(R.string.common_back), onClick = onDone)
             }
         }

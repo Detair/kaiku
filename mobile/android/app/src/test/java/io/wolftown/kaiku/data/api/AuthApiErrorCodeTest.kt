@@ -44,6 +44,16 @@ class AuthApiErrorCodeTest {
     }
 
     @Test
+    fun `the setup code goes along only when there is one`() = runTest {
+        val rec = io.wolftown.kaiku.testutil.ApiRecorder(body = """{"user_id":"u","username":"anna","ticket_expires_at":"t","registration_ticket":"x"}""")
+        val api = AuthApiImpl(rec.client)
+        api.register("anna", "pw-long-enough", origin = "https://chat.example.com", setupCode = "abcd")
+        org.junit.Assert.assertTrue(rec.last.body.contains("\"setup_code\":\"abcd\""))
+        api.register("anna", "pw-long-enough", origin = "https://chat.example.com")
+        org.junit.Assert.assertFalse(rec.last.body.contains("abcd"))
+    }
+
+    @Test
     fun `oidc exchange error carries the server code`() = runTest {
         val engine = MockEngine {
             respond("""{"error":"INVALID_CREDENTIALS","message":"Bad code"}""", HttpStatusCode.Unauthorized,

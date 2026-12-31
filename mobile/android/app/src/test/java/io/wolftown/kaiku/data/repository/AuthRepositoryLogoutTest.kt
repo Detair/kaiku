@@ -309,7 +309,10 @@ class AuthRepositoryLogoutTest {
         )
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns
             io.wolftown.kaiku.domain.model.User(id = "user-b", username = "b", displayName = "B")
-        every { tokenStorage.saveTokens(any(), any(), any(), any()) } answers { generation++ }
+        every { tokenStorage.saveSession(any(), any(), any(), any(), any()) } answers {
+            generation++
+            true
+        }
         val repository = AuthRepository(authApi, tokenStorage, authState, pushRegistrar, runner)
         runner.start()
 
@@ -317,7 +320,7 @@ class AuthRepositoryLogoutTest {
         // teardown keeps running while the login screen is already reachable.
         authState.setLoggedOut()
         runCurrent() // session a's teardown is in step 10
-        val login = async { repository.completeAttempt("https://kaiku.example.com", "pw") { collected } }
+        val login = async { repository.completeAttempt("https://kaiku.example.com") { collected } }
         runCurrent()
         assertTrue(authState.session.value is AuthSession.LoggedOut) // login b is waiting
         assertTrue(log.none { it == "teardown-20" })

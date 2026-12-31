@@ -47,6 +47,7 @@ import io.wolftown.kaiku.ui.auth.setup.readyText
 import io.wolftown.kaiku.ui.settings.PasskeysSection
 import io.wolftown.kaiku.ui.shared.KeyNotice
 import io.wolftown.kaiku.ui.shared.KeyScreenSizes
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 import kotlinx.coroutines.launch
 
@@ -96,6 +97,7 @@ fun SecuritySettingsScreen(
         ) {
             if (ui.showsReadOnlyNotice) KeyNotice(stringResource(R.string.security_probation_read_only), warning = false)
             ui.message?.let { KeyNotice(stringResource(it), warning = true) }
+            SetUpAgainAction(ui.message)
 
             // Nothing is shown as fact before it is loaded (no "not your key", no "0 codes").
             if (ui.me == null) {

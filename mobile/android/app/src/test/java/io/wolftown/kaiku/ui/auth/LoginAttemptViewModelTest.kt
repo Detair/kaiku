@@ -46,22 +46,25 @@ class LoginAttemptViewModelTest {
     private val tokenStorage: TokenStorage = mockk(relaxed = true)
     private val repo: AuthRepository = mockk(relaxed = true)
     private val user = User("u-1", "anna", "Anna")
-    /** Every session [AuthRepository.completeAttempt] was asked to install, with the typed password it got. */
-    private val installs = mutableListOf<Pair<AuthResponse, String?>>()
+    /** Every session [AuthRepository.completeAttempt] was asked to install. */
+    private val installs = mutableListOf<AuthResponse>()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(StandardTestDispatcher())
         every { tokenStorage.getServerUrl() } returns server
-        coEvery { repo.completeAttempt(any(), any(), any()) } coAnswers {
-            val collect = thirdArg<suspend () -> AuthResponse>()
-            installs += collect() to secondArg<String?>()
+        coEvery { repo.completeAttempt(any(), any()) } coAnswers {
+            val collect = secondArg<suspend () -> AuthResponse>()
+            installs += collect()
             Result.success(user)
         }
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        PendingOidcCallback.reset()
+        Dispatchers.resetMain()
+    }
 
     private fun TestScope.vm() = LoginAttemptViewModel(api, repo, tokenStorage, mockk(relaxed = true), appScope = backgroundScope)
 
@@ -112,8 +115,7 @@ class LoginAttemptViewModelTest {
         assertEquals(listOf("login:anna", "poll:a-pw", "totp:a-pw:123456"), api.calls)
         assertEquals(1, api.verifiers.toSet().size)
         assertTrue(v.state.value.signedIn)
-        // The typed password stays with the attempt (C4: a forced change needs it).
-        assertEquals("pw", installs.single().second)
+        assertEquals(1, installs.size)
     }
 
     @Test fun `phone not at hand is only offered with totp`() = runTest {
@@ -128,7 +130,7 @@ class LoginAttemptViewModelTest {
 
     @Test fun `a wrong totp code stays on the code step`() = runTest {
         api.loginStep = LoginStep(LoginStepStatus.TOTP_REQUIRED, attempt("a-pw", "password"))
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(apiError(401, "INVALID_MFA"))
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(apiError(401, "INVALID_MFA"))
         val v = vm()
         v.signInWithPassword("anna", "pw")
         advanceUntilIdle()
@@ -136,7 +138,7 @@ class LoginAttemptViewModelTest {
         advanceUntilIdle()
         assertEquals(LoginAttemptUi.Totp(error = R.string.auth_login_mfa_invalid), v.state.value.screen)
 
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(apiError(403, "TOTP_UNAVAILABLE"))
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(apiError(403, "TOTP_UNAVAILABLE"))
         v.submitTotp("111111")
         advanceUntilIdle()
         assertEquals(LoginAttemptUi.Totp(error = R.string.auth_totp_unavailable), v.state.value.screen)
@@ -162,7 +164,6 @@ class LoginAttemptViewModelTest {
 
         assertEquals(1, api.calls.count { it == "collect:a-qr" })
         assertEquals(1, installs.size)
-        assertNull(installs.single().second)
         assertTrue(v.state.value.signedIn)
         assertEquals(s256(api.verifiers.first()), api.challenges.single())
     }
@@ -216,7 +217,7 @@ class LoginAttemptViewModelTest {
         val after = api.calls.size
         advanceTimeBy(60_000)
         assertEquals(after, api.calls.size)
-        coVerify(exactly = 0) { repo.completeAttempt(any(), any(), any()) }
+        coVerify(exactly = 0) { repo.completeAttempt(any(), any()) }
     }
 
     @Test fun `neutral answer text for INVALID_CREDENTIALS`() = runTest {
@@ -233,6 +234,29 @@ class LoginAttemptViewModelTest {
                 "Use a passkey or 'Sign in with phone', or ask an admin.",
             appString("auth_login_invalid_credentials"),
         )
+    }
+
+    /** The first collect made the session, its answer got lost, and the repeat finds the attempt used up. */
+    @Test fun `an attempt already used up says that the answer got lost`() = runTest {
+        api.polls += { attempt("a-qr", "qr", state = AttemptState.APPROVED) }
+        coEvery { repo.completeAttempt(any(), any()) } returnsMany listOf(
+            Result.failure(java.io.IOException("lost")),
+            Result.failure(apiError(410, "LOGIN_ATTEMPT_ENDED", ApiErrorFields(state = "consumed"))),
+        )
+        val v = vm()
+        v.startQr()
+        advanceUntilIdle()
+        assertEquals(LoginAttemptUi.Ended(R.string.auth_phone_ended_consumed, AttemptVia.OTHER_PHONE), v.state.value.screen)
+    }
+
+    @Test fun `a collected session that cannot be stored ends the attempt and says so`() = runTest {
+        api.polls += { attempt("a-qr", "qr", state = AttemptState.APPROVED) }
+        coEvery { repo.completeAttempt(any(), any()) } returns
+            Result.failure(io.wolftown.kaiku.data.repository.SessionNotStoredException())
+        val v = vm()
+        v.startQr()
+        advanceUntilIdle()
+        assertEquals(LoginAttemptUi.Ended(R.string.auth_login_not_saved, AttemptVia.OTHER_PHONE), v.state.value.screen)
     }
 
     @Test fun `too many attempts says how long to wait`() = runTest {
@@ -263,15 +287,26 @@ class LoginAttemptViewModelTest {
         assertFalse(v.state.value.screen.toString().contains("T1"))
     }
 
+    /** Real callbacks, so that the one that is dropped is one the form would otherwise act on. */
     @Test fun `a callback after an abandoned SSO start disturbs no running sign-in`() = runTest {
+        fun callback(name: String, value: String): android.net.Uri = mockk {
+            every { scheme } returns "kaiku"
+            every { host } returns "auth"
+            every { path } returns "/callback"
+            every { queryParameterNames } returns setOf(name)
+            every { getQueryParameter(any()) } answers { value.takeIf { firstArg<String>() == name } }
+        }
+        val handler = io.mockk.spyk(OidcHandler())
+        every { handler.openProvider(any(), any()) } returns Unit
         api.loginStep = confirmationStep()
-        val v = vm()
+        val v = LoginAttemptViewModel(api, repo, tokenStorage, handler, appScope = backgroundScope)
         v.startOidc(mockk(relaxed = true), "google")
         runCurrent() // the start answered and the Custom Tab opened; it is closed without signing in
         v.signInWithPassword("anna", "pw")
         runCurrent()
         val before = v.state.value
-        v.onOidcCallback(mockk(relaxed = true)) // a late or foreign kaiku://auth/callback
+        v.onOidcCallback(callback("code", "late-code"))
+        v.onOidcCallback(callback("error", "ACCOUNT_BANNED"))
         runCurrent()
         assertTrue(api.calls.none { it.startsWith("exchangeOidc") })
         assertEquals(before, v.state.value)
@@ -287,8 +322,9 @@ class LoginAttemptViewModelTest {
             }
         }
         val v = LoginAttemptViewModel(slow, repo, tokenStorage, mockk(relaxed = true), appScope = backgroundScope)
-        v.signInWithPassword("anna", "pw")
-        v.signInWithPassword("anna", "pw")
+        // Told apart for the form: only the start that was made takes the typed password with it.
+        assertTrue(v.signInWithPassword("anna", "pw"))
+        assertFalse(v.signInWithPassword("anna", "pw"))
         v.startQr()
         runCurrent()
         gate.complete(Unit)
@@ -319,7 +355,7 @@ class LoginAttemptViewModelTest {
     /** A sign-in refused because this phone is a key for another server says so, on the code step and at the end. */
     @Test fun `a sign-in refused for a key on another server says why`() = runTest {
         api.loginStep = LoginStep(LoginStepStatus.TOTP_REQUIRED, attempt("a-pw", "password"))
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(io.wolftown.kaiku.data.repository.KeyOnOtherServerException())
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(io.wolftown.kaiku.data.repository.KeyOnOtherServerException())
         val v = vm()
         v.signInWithPassword("anna", "pw")
         advanceUntilIdle()

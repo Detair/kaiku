@@ -186,4 +186,17 @@ class AdminUserViewModelTest {
         v.load()
         assertFalse(v.ui.value.canSetUpPhone)
     }
+
+    @Test fun `a key that is not found and a wrong clock are said as that`() = runTest {
+        coEvery { admin.user("u2") } returns detail
+        for ((code, text) in listOf(
+            "KEY_MISSING" to io.wolftown.kaiku.R.string.security_key_missing,
+            "CHALLENGE_EXPIRED" to io.wolftown.kaiku.R.string.security_check_clock,
+        )) {
+            coEvery { stepUp.stepUp(any(), any(), any()) } returns StepUpOutcome.Failed(code)
+            val v = AdminUserViewModel(admin, stepUp, "u2", myUserId = { "u1" })
+            v.removeNow(activity, detail.keyDevices.single())
+            assertEquals(code, text, v.ui.value.message)
+        }
+    }
 }

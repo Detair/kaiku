@@ -12,6 +12,7 @@ import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.LoginAttemptApi
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
+import io.wolftown.kaiku.data.repository.SessionNotStoredException
 import io.wolftown.kaiku.di.AuthCoroutineScope
 import io.wolftown.kaiku.domain.model.AttemptState
 import io.wolftown.kaiku.domain.model.AuthResponse
@@ -74,8 +75,6 @@ data class LoginAttemptState(
     /** `TOO_MANY_ATTEMPTS` with `Retry-After`: "Try again in N minutes" instead of [formError]. */
     val retryMinutes: Int? = null,
     val signedIn: Boolean = false,
-    /** C4: the collected session must choose its own password first. */
-    val passwordChangeRequired: Boolean = false,
 )
 
 /**
@@ -118,6 +117,9 @@ class LoginAttemptViewModel @Inject constructor(
         private const val CANCEL_TIMEOUT_MS = 5_000L
         private const val COLLECT_TRIES = 3
 
+        /** How long an SSO start waits for its callback. */
+        const val OIDC_WAIT_MS = 600_000L
+
         /** Network retries: after 1 s, 2 s, then every 5 s while the attempt is live. */
         fun retryDelayMs(failures: Int): Long = when (failures) {
             0 -> 1_000L
@@ -127,15 +129,14 @@ class LoginAttemptViewModel @Inject constructor(
     }
 
     /** What a password or SSO start sends before its [LoginStep] arrives. */
-    private class PendingStart(val secret: AttemptSecret, val via: AttemptVia, val serverUrl: String, val password: String?)
+    private class PendingStart(val secret: AttemptSecret, val via: AttemptVia, val serverUrl: String)
 
-    /** The attempt on screen. [password] only for a password attempt (C4). */
+    /** The attempt on screen. */
     private class Attempt(
         val id: String,
         val secret: AttemptSecret,
         val via: AttemptVia,
         val serverUrl: String,
-        val password: String?,
     ) {
         var expiresAt: Instant = Instant.MAX
         var totpAvailable = false
@@ -161,15 +162,28 @@ class LoginAttemptViewModel @Inject constructor(
 
     private var current: Attempt? = null
     private var pendingStart: PendingStart? = null
-    /** The SSO start's secret while the Custom Tab is open. */
-    private var oidcSecret: AttemptSecret? = null
+    /** An SSO start whose callback has not come: its verifier, its server, and how long it waits. */
+    private class OidcWait(val secret: AttemptSecret, val serverUrl: String, val until: Instant)
+
+    private var oidcWait: OidcWait? = null
+    private var oidcTimeout: Job? = null
+    /** Codes that came while one of the waiting SSO start was being redeemed. */
+    private val laterCodes = ArrayDeque<String>()
+
+    /** The wall clock; the time limit of a wait also holds after the phone slept. */
+    internal var now: () -> Instant = Instant::now
+
     private var stepJob: Job? = null
+    /** The [stepJob] of an SSO sign-in: its start, or the redeeming of its code. */
+    private var oidcJob: Job? = null
     private var pollJob: Job? = null
 
     init {
         // OIDC callbacks reach the screen that holds the verifier (MainActivity posts them).
         viewModelScope.launch {
-            PendingOidcCallback.pending.collect { uri -> if (uri != null) PendingOidcCallback.take()?.let(::onOidcCallback) }
+            PendingOidcCallback.pending.collect {
+                while (true) onOidcCallback(PendingOidcCallback.take(oidcWait ?: break) ?: break)
+            }
         }
     }
 
@@ -179,18 +193,24 @@ class LoginAttemptViewModel @Inject constructor(
         val secret = AttemptSecret.create()
         begin {
             val attempt = api.createQr(secret.challenge)
-            val a = Attempt(attempt.attemptId, secret, AttemptVia.OTHER_PHONE, server, null)
+            val a = Attempt(attempt.attemptId, secret, AttemptVia.OTHER_PHONE, server)
             current = a
             showQr(a, attempt)
         }
     }
 
-    /** F3: username and password → a [LoginStep] (or F3's neutral answer on the form). */
-    fun signInWithPassword(username: String, password: String) {
-        val server = tokenStorage.getServerUrl() ?: return formFailure(IllegalStateException("no server"))
+    /**
+     * F3: username and password → a [LoginStep] (or F3's neutral answer on the form). True when it
+     * was started: the form then drops the password.
+     */
+    fun signInWithPassword(username: String, password: String): Boolean {
+        val server = tokenStorage.getServerUrl() ?: run {
+            formFailure(IllegalStateException("no server"))
+            return false
+        }
         val secret = AttemptSecret.create()
-        begin {
-            pendingStart = PendingStart(secret, AttemptVia.PASSWORD, server, password)
+        return begin {
+            pendingStart = PendingStart(secret, AttemptVia.PASSWORD, server)
             applyStep(api.login(username, password, secret.challenge))
         }
     }
@@ -201,50 +221,115 @@ class LoginAttemptViewModel @Inject constructor(
      * Tab then opens. A refused start shows its error on the form.
      */
     fun startOidc(context: Context, providerSlug: String) {
+        val server = tokenStorage.getServerUrl() ?: return formFailure(IllegalStateException("no server"))
         val secret = AttemptSecret.create()
-        begin(map = AuthErrorMapper::oidc) {
+        beginOidc(keepWait = false) {
             val url = api.oidcAuthorizeUrl(providerSlug, secret.challenge)
             oidcHandler.openProvider(context, url)
-            oidcSecret = secret
+            waitForCallback(OidcWait(secret, server, now().plusMillis(OIDC_WAIT_MS)))
             _state.update { it.copy(busy = false) }
         }
     }
 
     /**
-     * The `kaiku://auth/callback` of the SSO start: only a one-time code, redeemed
-     * with this attempt's verifier. Tokens in the link, a link without a waiting
-     * SSO sign-in or a provider error install nothing.
+     * The `kaiku://auth/callback` of the SSO start: a one-time code, redeemed with this start's
+     * verifier. Without a waiting SSO sign-in a callback does nothing.
+     *
+     * The callback names no flow, so it cannot be told whether it belongs to the sign-in that
+     * waits. Nothing but a code the server takes for this verifier therefore ends the wait: after
+     * an error, or a code the server refuses, the sign-in still waits for its own.
      */
     fun onOidcCallback(uri: Uri) {
-        val secret = oidcSecret
-        if (secret == null) {
-            // Nobody waits for it (a stale or foreign link): a running sign-in is never touched.
-            if (!_state.value.busy && _state.value.screen == null) {
-                _state.update { it.copy(formError = R.string.auth_login_sso_failed, retryMinutes = null) }
+        val wait = oidcWait ?: return
+        if (!stillWaits(wait)) return cancelOidc()
+        when (val callback = oidcHandler.handleCallback(uri)) {
+            is OidcCallback.Error -> {
+                if (_state.value.busy) return
+                _state.update { it.copy(formError = providerErrorText(callback.code), retryMinutes = null) }
             }
-            return
-        }
-        oidcSecret = null
-        val server = tokenStorage.getServerUrl()
-        val callback = oidcHandler.handleCallback(uri)
-        if (callback is OidcCallback.Error) {
-            // The server's reason (C27 OIDC hand-back), worded like a refused start.
-            val e = callback.code?.let { code ->
-                val status = if (code == "SERVICE_UNAVAILABLE") HttpStatusCode.ServiceUnavailable else HttpStatusCode.BadRequest
-                ApiException(status, "oidc callback error", code = code)
-            } ?: IllegalStateException("oidc callback error")
-            _state.update { it.copy(formError = AuthErrorMapper.oidc(e), retryMinutes = null, busy = false) }
-            return
-        }
-        if (server == null || callback !is OidcCallback.Code) {
-            _state.update { it.copy(formError = R.string.auth_login_sso_failed, retryMinutes = null, busy = false) }
-            return
-        }
-        begin(map = AuthErrorMapper::oidc) {
-            pendingStart = PendingStart(secret, AttemptVia.OIDC, server, null)
-            applyStep(api.exchangeOidc(callback.code, secret.verifier))
+            is OidcCallback.Code -> when {
+                // One exchange at a time; this code is tried if the server refuses the one before it.
+                _state.value.busy -> {
+                    if (laterCodes.size < PendingOidcCallback.MAX_CODES) laterCodes.addLast(callback.code)
+                }
+                else -> exchange(wait, callback.code)
+            }
+            // Neither a code nor an error (tokens in the link, or nothing): not an answer to this sign-in.
+            null -> Unit
         }
     }
+
+    /** [wait] is still the sign-in that waits, in its time and on its server. */
+    private fun stillWaits(wait: OidcWait): Boolean =
+        oidcWait === wait && now().isBefore(wait.until) && tokenStorage.getServerUrl() == wait.serverUrl
+
+    private fun exchange(wait: OidcWait, first: String) = beginOidc(keepWait = true) {
+        var code = first
+        while (true) {
+            val step = try {
+                api.exchangeOidc(code, wait.secret.verifier)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!stillWaits(wait)) stopOidcWait()
+                code = laterCodes.removeFirstOrNull() ?: throw e
+                continue
+            }
+            val inTime = stillWaits(wait)
+            stopOidcWait()
+            if (inTime) {
+                pendingStart = PendingStart(wait.secret, AttemptVia.OIDC, wait.serverUrl)
+                applyStep(step)
+            } else {
+                // Too late (the phone slept meanwhile): the attempt this made is not used.
+                cancelAtServer(step.attempt.attemptId, wait.secret)
+                _state.update { it.copy(busy = false) }
+            }
+            return@beginOidc
+        }
+    }
+
+    private fun beginOidc(keepWait: Boolean, block: suspend () -> Unit) {
+        if (begin(map = AuthErrorMapper::oidc, keepOidcWait = keepWait, block = block)) oidcJob = stepJob
+    }
+
+    /** The server's reason (C27 OIDC hand-back), worded like a refused start; one fixed sentence for anything else. */
+    @StringRes
+    private fun providerErrorText(code: String?): Int {
+        val status = if (code == "SERVICE_UNAVAILABLE") HttpStatusCode.ServiceUnavailable else HttpStatusCode.BadRequest
+        val text = AuthErrorMapper.oidc(ApiException(status, "oidc callback error", code = code ?: return R.string.auth_login_sso_unfinished))
+        return if (text == R.string.auth_login_sso_failed) R.string.auth_login_sso_unfinished else text
+    }
+
+    private fun waitForCallback(wait: OidcWait) {
+        oidcWait = wait
+        PendingOidcCallback.expect(wait)
+        oidcTimeout = viewModelScope.launch {
+            delay(OIDC_WAIT_MS)
+            if (oidcWait === wait) cancelOidc()
+        }
+    }
+
+    private fun stopOidcWait() {
+        val wait = oidcWait ?: return
+        oidcWait = null
+        laterCodes.clear()
+        oidcTimeout?.cancel()
+        PendingOidcCallback.stopExpecting(wait)
+    }
+
+    /** The provider sign-in is over: its wait, and also its start or the redeeming of a code while that still runs. */
+    private fun cancelOidc() {
+        stopOidcWait()
+        val job = oidcJob ?: return
+        oidcJob = null
+        if (!job.isActive) return
+        job.cancel()
+        _state.update { it.copy(busy = false) }
+    }
+
+    /** The sign-in screen was left (not merely rebuilt): a provider sign-in ends, whatever it is doing. */
+    fun screenLeft() = cancelOidc()
 
     /**
      * The server's answer to a password or SSO start, for the verifier that
@@ -254,7 +339,7 @@ class LoginAttemptViewModel @Inject constructor(
     fun applyStep(step: LoginStep) {
         val start = pendingStart ?: return
         pendingStart = null
-        val a = Attempt(step.attempt.attemptId, start.secret, start.via, start.serverUrl, start.password)
+        val a = Attempt(step.attempt.attemptId, start.secret, start.via, start.serverUrl)
         current = a
         when (step.status) {
             LoginStepStatus.CONFIRMATION_REQUIRED -> showQr(a, step.attempt)
@@ -285,7 +370,7 @@ class LoginAttemptViewModel @Inject constructor(
         _state.update { it.copy(busy = true) }
         stepJob?.cancel()
         stepJob = viewModelScope.launch {
-            val result = authRepository.completeAttempt(a.serverUrl, a.password) { api.totp(a.id, a.secret.verifier, digits) }
+            val result = authRepository.completeAttempt(a.serverUrl) { api.totp(a.id, a.secret.verifier, digits) }
             finish(a, result, totp = true)
         }
     }
@@ -299,13 +384,7 @@ class LoginAttemptViewModel @Inject constructor(
     /** Back or closing the screen (SM1 "close the screen"): cancels the attempt. */
     fun leave() {
         dropAttempt()
-        oidcSecret = null
         _state.update { it.copy(screen = null, busy = false) }
-    }
-
-    /** Called once the screen has navigated to `change_password`. */
-    fun onPasswordChangeNavigated() {
-        _state.update { it.copy(passwordChangeRequired = false) }
     }
 
     fun clearError() {
@@ -323,12 +402,19 @@ class LoginAttemptViewModel @Inject constructor(
 
     fun setPasskeyRunning(running: Boolean) {
         passkeyRunning = running
+        // Another way of signing in was chosen.
+        if (running) cancelOidc()
     }
 
-    private fun begin(map: (Throwable) -> Int = AuthErrorMapper::login, block: suspend () -> Unit) {
+    /** False when it was not started. Any start but the redeeming of its code ends the wait of an SSO start. */
+    private fun begin(
+        map: (Throwable) -> Int = AuthErrorMapper::login,
+        keepOidcWait: Boolean = false,
+        block: suspend () -> Unit,
+    ): Boolean {
         // One start at a time: a double tap, or a passkey sign-in already running, never sends a second.
-        if (_state.value.busy || passkeyRunning) return
-        dropAttempt()
+        if (_state.value.busy || passkeyRunning) return false
+        dropAttempt(keepOidcWait)
         _state.update { it.copy(busy = true, screen = null, formError = null, retryMinutes = null) }
         stepJob = viewModelScope.launch {
             try {
@@ -340,6 +426,7 @@ class LoginAttemptViewModel @Inject constructor(
                 formFailure(e, map)
             }
         }
+        return true
     }
 
     private fun formFailure(e: Throwable, map: (Throwable) -> Int = AuthErrorMapper::login) {
@@ -399,9 +486,9 @@ class LoginAttemptViewModel @Inject constructor(
                 when (polled.state) {
                     AttemptState.OPEN, AttemptState.CLAIMED -> refreshQr(a, polled.qr?.payload)
                     AttemptState.APPROVED -> return@launch collect(a)
-                    AttemptState.DENIED, AttemptState.REPORTED, AttemptState.CANCELLED, AttemptState.EXPIRED ->
+                    AttemptState.DENIED, AttemptState.REPORTED, AttemptState.CANCELLED, AttemptState.EXPIRED, AttemptState.CONSUMED ->
                         return@launch end(a, polled.state)
-                    AttemptState.CONSUMED, AttemptState.UNKNOWN -> return@launch end(a, null)
+                    AttemptState.UNKNOWN -> return@launch end(a, null)
                 }
             }
         }
@@ -429,7 +516,7 @@ class LoginAttemptViewModel @Inject constructor(
         var tries = 0
         var result: Result<User>
         while (true) {
-            result = authRepository.completeAttempt(a.serverUrl, a.password) { api.collect(a.id, a.secret.verifier) }
+            result = authRepository.completeAttempt(a.serverUrl) { api.collect(a.id, a.secret.verifier) }
             val e = result.exceptionOrNull()
             if (e !is IOException || ++tries >= COLLECT_TRIES || current !== a) break
             delay(retryDelayMs(tries - 1))
@@ -445,16 +532,10 @@ class LoginAttemptViewModel @Inject constructor(
                 current = null
                 _state.update { it.copy(screen = null, busy = false, signedIn = true) }
             }
-            e is PasswordChangeRequiredException -> {
-                current = null
-                _state.update { it.copy(screen = null, busy = false, passwordChangeRequired = true) }
-            }
             // This phone is a key for another server: the attempt ends and says why.
-            !totp && e is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> {
-                current = null
-                _state.update { it.copy(screen = LoginAttemptUi.Ended(R.string.auth_key_on_other_server, a.via), busy = false) }
-                pollJob?.cancel()
-            }
+            !totp && e is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> endWith(a, R.string.auth_key_on_other_server)
+            // The attempt is used up, but its session could not be saved here (it was ended again).
+            e is SessionNotStoredException -> endWith(a, R.string.auth_login_not_saved)
             e is ApiException && isUnknown(e) -> end(a, AttemptState.EXPIRED)
             e is ApiException && isEnded(e) -> end(a, endedState(e))
             !totp && e is ApiException && e.normalizedCode == "LOGIN_ATTEMPT_NOT_READY" -> {
@@ -474,25 +555,32 @@ class LoginAttemptViewModel @Inject constructor(
     }
 
     private fun end(a: Attempt, state: AttemptState?) {
-        if (current !== a) return
+        if (current === a) endWith(a, endedText(state))
+    }
+
+    private fun endWith(a: Attempt, @StringRes msg: Int) {
         current = null
-        _state.update { it.copy(screen = LoginAttemptUi.Ended(endedText(state), a.via), busy = false) }
+        _state.update { it.copy(screen = LoginAttemptUi.Ended(msg, a.via), busy = false) }
         pollJob?.cancel()
     }
 
     /** Stops the attempt on screen and cancels it on the server (best effort, bounded). */
-    private fun dropAttempt() {
+    private fun dropAttempt(keepOidcWait: Boolean = false) {
         pollJob?.cancel()
         stepJob?.cancel()
         pendingStart = null
         // An abandoned SSO start is over too: its late callback starts nothing.
-        oidcSecret = null
+        if (!keepOidcWait) stopOidcWait()
         val a = current ?: return
         current = null
+        cancelAtServer(a.id, a.secret)
+    }
+
+    private fun cancelAtServer(attemptId: String, secret: AttemptSecret) {
         appScope.launch {
             withTimeoutOrNull(CANCEL_TIMEOUT_MS) {
                 try {
-                    api.cancel(a.id, a.secret.verifier)
+                    api.cancel(attemptId, secret.verifier)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -517,6 +605,8 @@ class LoginAttemptViewModel @Inject constructor(
         AttemptState.REPORTED -> R.string.auth_phone_ended_reported
         AttemptState.CANCELLED -> R.string.auth_phone_ended_cancelled
         AttemptState.EXPIRED -> R.string.auth_phone_ended_expired
+        // The session was made, but its answer never arrived here: nobody holds it.
+        AttemptState.CONSUMED -> R.string.auth_phone_ended_consumed
         else -> R.string.auth_phone_ended_failed
     }
 }

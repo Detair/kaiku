@@ -14,6 +14,7 @@ import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.domain.model.AdminUserDetail
 import io.wolftown.kaiku.domain.model.AuthenticatorRef
 import io.wolftown.kaiku.domain.model.StepUpAction
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -81,7 +82,7 @@ class AdminUserViewModel internal constructor(
         if (_ui.value.working) return
         _ui.update { it.copy(working = true, message = null) }
         viewModelScope.launch {
-            when (stepUp.stepUp(activity, action, target)) {
+            when (val out = stepUp.stepUp(activity, action, target)) {
                 is StepUpOutcome.Granted -> try {
                     block()
                     _ui.update { it.copy(working = false) }
@@ -94,7 +95,7 @@ class AdminUserViewModel internal constructor(
                 StepUpOutcome.Cancelled -> _ui.update { it.copy(working = false) }
                 StepUpOutcome.NotKeyDevice -> _ui.update { it.copy(working = false, message = R.string.security_step_up_none) }
                 StepUpOutcome.ProbationSession -> _ui.update { it.copy(working = false, message = R.string.security_probation_read_only) }
-                is StepUpOutcome.Failed -> _ui.update { it.copy(working = false, message = R.string.security_sign_in_failed) }
+                is StepUpOutcome.Failed -> _ui.update { it.copy(working = false, message = stepUpFailedText(out.code)) }
             }
         }
     }

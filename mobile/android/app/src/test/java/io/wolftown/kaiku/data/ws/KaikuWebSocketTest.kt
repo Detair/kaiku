@@ -512,13 +512,32 @@ class KaikuWebSocketTest {
     }
 
     @Test
-    fun `handshake 401 reports AuthRejected`() = runTest {
-        assertHandshakeStatusReportsAuthRejected(401)
+    fun `handshake 401 is a failed connect, not a refused session`() = runTest {
+        assertHandshakeStatusReportsDisconnected(401)
     }
 
     @Test
-    fun `handshake 403 reports AuthRejected`() = runTest {
-        assertHandshakeStatusReportsAuthRejected(403)
+    fun `handshake 403 is a failed connect, not a refused session`() = runTest {
+        assertHandshakeStatusReportsDisconnected(403)
+    }
+
+    @Test
+    fun `a redirect of the upgrade is not followed`() = runTest {
+        val other = MockWebServer()
+        other.start()
+        try {
+            mockServer.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/ws").toString()))
+            ws.connectionState.test(timeout = 10.seconds) {
+                assertEquals(ConnectionState.Disconnected, awaitItem())
+                ws.connect(serverUrl(), TOKEN)
+                assertEquals(ConnectionState.Connecting, awaitItem())
+                assertEquals(ConnectionState.Disconnected, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals(0, other.requestCount)
+        } finally {
+            other.shutdown()
+        }
     }
 
     @Test
@@ -536,7 +555,30 @@ class KaikuWebSocketTest {
         }
     }
 
-    private suspend fun assertHandshakeStatusReportsAuthRejected(code: Int) {
+    /** The socket did not take our first frame: nobody has judged the session, whatever the close says. */
+    @Test
+    fun `close 1008 without a sent authenticate is a failed connect`() {
+        for (taken in listOf(false, true)) {
+            lateinit var listener: WebSocketListener
+            val socket: WebSocket = io.mockk.mockk(relaxed = true) { io.mockk.every { send(any<String>()) } returns taken }
+            val built: OkHttpClient = io.mockk.mockk {
+                io.mockk.every { newWebSocket(any(), any()) } answers { listener = secondArg(); socket }
+            }
+            val builder: OkHttpClient.Builder = io.mockk.mockk(relaxed = true) {
+                io.mockk.every { followRedirects(any()) } returns this@mockk
+                io.mockk.every { followSslRedirects(any()) } returns this@mockk
+                io.mockk.every { build() } returns built
+            }
+            val client: OkHttpClient = io.mockk.mockk { io.mockk.every { newBuilder() } returns builder }
+            val w = KaikuWebSocket(client, WsJson)
+            w.connect("https://chat.example.com", TOKEN)
+            listener.onOpen(socket, io.mockk.mockk(relaxed = true))
+            listener.onClosing(socket, 1008, "")
+            assertEquals(if (taken) ConnectionState.AuthRejected else ConnectionState.Disconnected, w.connectionState.value)
+        }
+    }
+
+    private suspend fun assertHandshakeStatusReportsDisconnected(code: Int) {
         // The server refuses the upgrade request itself with an HTTP status.
         mockServer.enqueue(MockResponse().setResponseCode(code))
 
@@ -545,7 +587,7 @@ class KaikuWebSocketTest {
 
             ws.connect(serverUrl(), TOKEN)
             assertEquals(ConnectionState.Connecting, awaitItem())
-            assertEquals(ConnectionState.AuthRejected, awaitItem())
+            assertEquals(ConnectionState.Disconnected, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }

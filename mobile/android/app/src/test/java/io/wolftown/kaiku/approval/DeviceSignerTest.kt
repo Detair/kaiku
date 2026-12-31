@@ -14,7 +14,9 @@ import io.wolftown.kaiku.testutil.SigFixtures.unb64u
 import io.wolftown.kaiku.testutil.SigFixtures.verifyP256
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -62,12 +64,75 @@ class DeviceSignerTest {
         assertEquals(SignOutcome.Uv(UvResult.KeyInvalidated), out)
     }
 
-    @Test fun `missing key maps to KeyInvalidated without a prompt`() = runTest {
+    @Test fun `a key that cannot be found fails without a prompt and forgets nothing`() = runTest {
         val verifier = FakeUserVerifier(keyStore)
-        val out = DeviceSigner(keyStore, verifier, checks)
+        var forgotten = 0
+        val out = DeviceSigner(keyStore, verifier, checks, onKeyInvalidated = { forgotten++ })
+            .sign(activity, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, "some-key")
+        assertEquals(SignOutcome.Uv(UvResult.Failed("KEY_MISSING")), out)
+        assertTrue(verifier.prompts.isEmpty())
+        assertEquals(0, forgotten)
+    }
+
+    @Test fun `a removed screen lock invalidates the key, also when the key cannot be found`() = runTest {
+        val verifier = FakeUserVerifier(keyStore).apply { deviceSecure = false }
+        var forgotten = 0
+        val out = DeviceSigner(keyStore, verifier, checks, onKeyInvalidated = { forgotten++ })
             .sign(activity, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, "some-key")
         assertEquals(SignOutcome.Uv(UvResult.KeyInvalidated), out)
         assertTrue(verifier.prompts.isEmpty())
+        assertEquals(1, forgotten)
+    }
+
+    private suspend fun signWith(keyId: String?, verifier: UserVerifier, onInvalidated: () -> Unit = {}) =
+        DeviceSigner(keyStore, verifier, checks, onKeyInvalidated = { onInvalidated() })
+            .sign(activity, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, keyId)
+
+    /** A key whose public key cannot be read is not "another key": the screen lock and the key itself decide. */
+    @Test fun `a key that cannot be named still shows a removed screen lock or a missing key`() = runTest {
+        val mine = newKey()
+        for (prepare in listOf<() -> Unit>(
+            { keyStore.publicKeyUnreadable = true },
+            { keyStore.publicKeyFailure = java.security.ProviderException("busy") },
+        )) {
+            keyStore.publicKeyUnreadable = false
+            keyStore.publicKeyFailure = null
+            prepare()
+            var forgotten = 0
+            assertEquals(
+                SignOutcome.Uv(UvResult.KeyInvalidated),
+                signWith(mine, FakeUserVerifier(keyStore).apply { deviceSecure = false }) { forgotten++ },
+            )
+            assertEquals(1, forgotten)
+        }
+        keyStore.publicKeyFailure = null
+        keyStore.publicKeyUnreadable = true
+        assertEquals(SignOutcome.Uv(UvResult.Failed("KEY_MISSING")), signWith(mine, FakeUserVerifier(keyStore)))
+    }
+
+    /** The app's own verifier, without an answer from Android about the screen lock: nothing is given up. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun `no answer about the screen lock is a failure that changes nothing`() = runTest {
+        kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler))
+        try {
+            val mine = newKey()
+            keyStore.uvClass = UvClass.WINDOW_10S
+            val secure: android.app.KeyguardManager = mockk { io.mockk.every { isDeviceSecure } returns true }
+            // Missing at the first look, and at the second one, right before the screen-lock question.
+            for (answers in listOf(listOf(null), listOf(secure, null))) {
+                val host: FragmentActivity = mockk(relaxed = true) {
+                    io.mockk.every { getSystemService(android.app.KeyguardManager::class.java) } returnsMany answers
+                }
+                var forgotten = 0
+                val out = DeviceSigner(keyStore, BiometricUserVerifier(keyStore), checks, onKeyInvalidated = { forgotten++ })
+                    .sign(host, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, mine)
+                assertEquals(SignOutcome.Uv(UvResult.Failed("NO_KEYGUARD")), out)
+                assertEquals(0, forgotten)
+                assertTrue(keyStore.hasKey())
+            }
+        } finally {
+            kotlinx.coroutines.Dispatchers.resetMain()
+        }
     }
 
     @Test fun `cancel maps to Cancelled and returns no signature`() = runTest {

@@ -21,7 +21,7 @@ import java.util.Base64
 /** The phone's key K_approve: the key exists but Android invalidated it (screen lock removed). */
 class KeyInvalidatedException : Exception("approval key invalidated")
 
-/** No approval key on this phone. */
+/** The alias shows no approval key: none was made, or the Keystore cannot be reached now. */
 class NoApprovalKeyException : Exception("no approval key")
 
 /** The alias holds another key than the one the caller asked for: nothing is signed or deleted. */
@@ -108,7 +108,9 @@ interface ApprovalKeyStore {
  */
 internal inline fun <K : Any> keyFor(expectedKeyId: String, hasAlias: () -> Boolean, publicId: () -> String?, privateKey: () -> K?): K {
     if (!hasAlias()) throw NoApprovalKeyException()
-    if (publicId() != expectedKeyId) throw KeyChangedException()
+    // A public key that cannot be read names no other key.
+    val present = publicId() ?: throw NoApprovalKeyException()
+    if (present != expectedKeyId) throw KeyChangedException()
     return privateKey() ?: throw NoApprovalKeyException()
 }
 

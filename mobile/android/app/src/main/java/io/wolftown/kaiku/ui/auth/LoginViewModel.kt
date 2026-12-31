@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.wolftown.kaiku.approval.StepUpOutcome
 import io.wolftown.kaiku.data.api.AuthApi
 import io.wolftown.kaiku.data.api.OidcProvider
 import io.wolftown.kaiku.data.api.ProbeResult
@@ -12,8 +13,10 @@ import io.wolftown.kaiku.data.api.ServerProbe
 import io.wolftown.kaiku.data.auth.PasskeyAuth
 import io.wolftown.kaiku.data.auth.PasskeyFailure
 import io.wolftown.kaiku.R
+import io.wolftown.kaiku.data.auth.StepUpFailure
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,7 +35,7 @@ data class LoginUiState(
     val loginSuccess: Boolean = false,
     /** Host of the server this sign-in goes to, for display; empty when unknown. */
     val serverHost: String = "",
-    /** True only when the server's registration policy is `open`; Register is hidden otherwise. */
+    /** The server takes registrations: its policy is `open`, or it has no account yet. Register is hidden otherwise. */
     val registrationOpen: Boolean = false,
     /** The registration check could not reach the server; the screen offers "Try again". */
     val registrationCheckFailed: Boolean = false,
@@ -93,7 +96,8 @@ class LoginViewModel @Inject constructor(
             val result = serverProbe.probe(server)
             _uiState.update {
                 it.copy(
-                    registrationOpen = result is ProbeResult.Ok && result.registrationOpen,
+                    // The first account of a server is made with its setup code, whatever the policy.
+                    registrationOpen = result is ProbeResult.Ok && (result.registrationOpen || result.setupCodeRequired),
                     registrationCheckFailed = result !is ProbeResult.Ok
                 )
             }
@@ -129,14 +133,13 @@ class LoginViewModel @Inject constructor(
     }
 
     /**
-     * Leaves this server: drops any in-flight login and pending password change
-     * (they belong to this server), clears everything typed and learned about it,
+     * Leaves this server: drops any in-flight login (it belongs to this server), clears everything typed and learned about it,
      * and asks the screen to open the server screen.
      */
     fun onChangeServerClicked() {
         probeJob?.cancel()
         loginJob?.cancel()
-        authRepository.cancelPasswordChange()
+        authRepository.cancelSignIn()
         _uiState.value = LoginUiState(changeServerRequested = true)
     }
 
@@ -153,7 +156,7 @@ class LoginViewModel @Inject constructor(
         _uiState.update { it.copy(password = password) }
     }
 
-    /** The typed password leaves the form once its sign-in is done (C4 keeps its own copy). */
+    /** The typed password leaves the form as soon as it was sent, or when another way of signing in starts. */
     fun clearPassword() {
         _uiState.update { it.copy(password = "") }
     }
@@ -178,7 +181,7 @@ class LoginViewModel @Inject constructor(
         if (_uiState.value.isLoading || otherSignInRunning) return
         val username = _uiState.value.username.ifBlank { null }
         _uiState.update {
-            it.copy(isLoading = true, passkeyLoading = true, errorRes = null, passkeyErrorRes = null, passkeyReadyAt = null)
+            it.copy(password = "", isLoading = true, passkeyLoading = true, errorRes = null, passkeyErrorRes = null, passkeyReadyAt = null)
         }
         loginJob?.cancel()
         loginJob = viewModelScope.launch {
@@ -211,6 +214,7 @@ class LoginViewModel @Inject constructor(
 @StringRes
 fun passkeyErrorRes(e: Throwable): Int = when (e) {
     is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> R.string.auth_key_on_other_server
+    is io.wolftown.kaiku.data.repository.SessionNotStoredException -> R.string.auth_login_not_saved
     PasskeyFailure.NoCredential -> R.string.passkeys_android_none_on_device
     PasskeyFailure.NotAssociated -> R.string.passkeys_android_not_set_up_for_app
     PasskeyFailure.WrongServer -> R.string.passkeys_error_wrong_server
@@ -230,5 +234,8 @@ fun passkeyErrorRes(e: Throwable): Int = when (e) {
         "ACCOUNT_BANNED" -> R.string.auth_login_banned
         else -> R.string.passkeys_error_failed
     }
+    // The key's own confirmation gave no grant: the cause where it is a known one.
+    is StepUpFailure -> (e.outcome as? StepUpOutcome.Failed)?.let { stepUpFailedText(it.code) }
+        ?.takeIf { it != R.string.security_sign_in_failed } ?: R.string.passkeys_error_failed
     else -> R.string.passkeys_error_failed
 }

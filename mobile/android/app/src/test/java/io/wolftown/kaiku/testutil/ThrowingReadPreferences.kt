@@ -1,7 +1,7 @@
 package io.wolftown.kaiku.testutil
 
 import android.content.SharedPreferences
-import java.security.GeneralSecurityException
+import javax.crypto.AEADBadTagException
 
 /**
  * [SharedPreferences] that can be told to fail every read the way a damaged
@@ -36,6 +36,6 @@ class ThrowingReadPreferences(
         read { delegate.getLong(key, defValue) }
 
     companion object {
-        fun decryptFailure() = GeneralSecurityException("test")
+        fun decryptFailure() = AEADBadTagException("test")
     }
 }

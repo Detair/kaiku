@@ -6,8 +6,6 @@ import androidx.browser.customtabs.CustomTabsIntent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.getAndUpdate
-import java.util.logging.Level
 import java.util.logging.Logger
 import javax.inject.Inject
 
@@ -61,7 +59,8 @@ class OidcHandler @Inject constructor() {
         try {
             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(providerUrl))
         } catch (e: Exception) {
-            logger.log(Level.WARNING, "Failed to launch OIDC login", e)
+            // Type only: the message names the provider page with the state of this sign-in.
+            logger.warning("Failed to launch OIDC login: ${e.javaClass.simpleName}")
             throw e
         }
     }
@@ -90,17 +89,63 @@ class OidcHandler @Inject constructor() {
 }
 
 /**
- * The latest OIDC callback from a deep link, in memory only, until the sign-in
- * screen that started the flow (and holds its verifier) takes it.
+ * The OIDC callbacks from deep links, in memory only and in the order they came, until the sign-in
+ * screen that started the flow (and holds its verifier) takes them. Only while such a start waits
+ * ([expect]): a callback nobody waits for is dropped, and nothing is left for a later sign-in.
+ *
+ * What waits is never displaced by what comes later: of more than [MAX_CODES] codes the first stay,
+ * and any other callback is kept only while nothing waits yet, beside the codes that follow it.
  */
 object PendingOidcCallback {
-    private val _pending = MutableStateFlow<Uri?>(null)
-    val pending: StateFlow<Uri?> = _pending.asStateFlow()
+    /** How many codes wait at most, here and behind the one that is being redeemed. */
+    const val MAX_CODES = 8
 
-    fun post(uri: Uri) {
-        _pending.value = uri
+    private val handler = OidcHandler()
+
+    private val _pending = MutableStateFlow<List<Uri>>(emptyList())
+    val pending: StateFlow<List<Uri>> = _pending.asStateFlow()
+
+    /** The start that waits; compared by identity. */
+    private var waiting: Any? = null
+
+    /** [start] waits for its callback from now on, in place of any earlier one. */
+    @Synchronized
+    fun expect(start: Any) {
+        waiting = start
+        _pending.value = emptyList()
     }
 
-    /** At most once, also with two takers at the same time. */
-    fun take(): Uri? = _pending.getAndUpdate { null }
+    /** [start] does not wait any more; what came for it goes too. Another start is not touched. */
+    @Synchronized
+    fun stopExpecting(start: Any) {
+        if (waiting === start) reset()
+    }
+
+    /** Nothing waits any more, whatever did. */
+    @Synchronized
+    internal fun reset() {
+        waiting = null
+        _pending.value = emptyList()
+    }
+
+    /** False when [uri] is dropped: nothing waits for it, or there is no room beside what came first. */
+    @Synchronized
+    fun post(uri: Uri): Boolean {
+        if (waiting == null) return false
+        val queued = _pending.value
+        val room = if (isCode(uri)) queued.count(::isCode) < MAX_CODES else queued.isEmpty()
+        if (room) _pending.value = queued + uri
+        return room
+    }
+
+    /** The first of what came for [start], each at most once; null for a start that does not wait (any more). */
+    @Synchronized
+    fun take(start: Any): Uri? {
+        if (waiting !== start) return null
+        val first = _pending.value.firstOrNull() ?: return null
+        _pending.value = _pending.value.drop(1)
+        return first
+    }
+
+    private fun isCode(uri: Uri) = handler.handleCallback(uri) is OidcCallback.Code
 }

@@ -9,8 +9,26 @@ import org.junit.Test
 /** The navigation of a signed-out phone goes by its entry, at every route. */
 class SignedOutRedirectTest {
 
+    @Test fun `a setup link waits for a running ceremony`() {
+        for (route in CEREMONY_ROUTES + SETUP_FLOW_ROUTE + OPEN_REQUEST_ROUTE) assertEquals(route, false, setupLinkOpensOver(route, false))
+        assertEquals(false, setupLinkOpensOver(null, false))
+        for (route in listOf("login", "home", SETUP_PENDING_ROUTE)) assertEquals(route, true, setupLinkOpensOver(route, false))
+    }
+
+    @Test fun `on the confirmation screen a setup link waits only while a confirmation runs`() {
+        assertEquals(true, setupLinkOpensOver(CONFIRM_ROUTE, confirming = false))
+        assertEquals(false, setupLinkOpensOver(CONFIRM_ROUTE, confirming = true))
+    }
+
+    @Test fun `a request to set the phone up ends with a sign-in and with any setup`() {
+        for (route in routes) {
+            assertEquals(route, true, setupRequestOver(AuthSession.LoggedIn("u1", 1), route))
+            assertEquals(route, route in SETUP_ROUTES, setupRequestOver(AuthSession.LoggedOut, route))
+        }
+    }
+
     private val routes = listOf(
-        "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
+        "server_url", "login", "register", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
         SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE, "home", "settings", SECURITY_SETTINGS_ROUTE,
     )
 
@@ -23,7 +41,7 @@ class SignedOutRedirectTest {
 
     @Test fun `a lapsed key device never shows a sign-in without its key`() {
         for (route in routes) {
-            val expected = if (route in setOf("server_url", "login", "register", "change_password")) CONFIRM_ROUTE else null
+            val expected = if (route in setOf("server_url", "login", "register")) CONFIRM_ROUTE else null
             assertEquals(route, expected, signedOutRedirect(AppEntry.CONFIRM_ITS_YOU, route))
         }
     }
@@ -38,7 +56,7 @@ class SignedOutRedirectTest {
     @Test fun `a signed-out phone leaves every screen that needs a session`() {
         for (route in routes) {
             val allowed = route in setOf(
-                "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
+                "server_url", "login", "register", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
                 SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE,
             )
             assertEquals(route, !allowed, needsSignIn(AuthSession.LoggedOut, route))
@@ -55,6 +73,13 @@ class SignedOutRedirectTest {
         assertEquals(true, needsSignIn(AuthSession.LoggedOut, "home"))
         val guard = navGraphSource().substringBefore("if (needsSignIn(").substringAfterLast("LaunchedEffect(")
         assertEquals("isLoggedIn, currentRoute", guard.substringBefore(")"))
+    }
+
+    @Test fun `the setup scanner opens only over the sign-in of a phone without a key`() {
+        for (route in routes) assertEquals(route, route == "login", opensSetupScanner(false, AppEntry.SIGN_IN, route))
+        assertEquals(false, opensSetupScanner(true, AppEntry.SIGN_IN, "login"))
+        assertEquals(false, opensSetupScanner(false, AppEntry.CONFIRM_ITS_YOU, "login"))
+        assertEquals(false, opensSetupScanner(false, AppEntry.SIGN_IN, null))
     }
 
     @Test fun `the start opens the route of the entry`() {

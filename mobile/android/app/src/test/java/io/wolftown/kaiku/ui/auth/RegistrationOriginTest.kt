@@ -78,7 +78,10 @@ class RegistrationOriginTest {
         }).activeClient()
         val repo = AuthRepository(AuthApiImpl(client), tokens, authState, mockk<PushRegistrar>(relaxed = true), noTeardown(authState))
         val registrations = Registrations()
-        val vm = RegisterViewModel(repo, EnrollmentApiImpl(client), tokens, registrations)
+        val probe: io.wolftown.kaiku.data.api.ServerProbe = mockk {
+            io.mockk.coEvery { probe(any()) } returns io.wolftown.kaiku.data.api.ProbeResult.Ok(registrationOpen = true)
+        }
+        val vm = RegisterViewModel(repo, EnrollmentApiImpl(client), tokens, registrations, probe)
 
         vm.onUsernameChanged("anna")
         vm.onPasswordChanged("a long enough password")

@@ -2,6 +2,7 @@ package io.wolftown.kaiku.ui.auth
 
 import io.ktor.http.HttpStatusCode
 import io.wolftown.kaiku.R
+import io.wolftown.kaiku.data.api.ApiErrorFields
 import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.repository.AlreadySignedInException
 import org.junit.Assert.assertEquals
@@ -132,6 +133,20 @@ class AuthErrorMapperTest {
         assertEquals(R.string.auth_login_invalid_credentials,
             AuthErrorMapper.oidc(ApiException(HttpStatusCode.Unauthorized, "server text", "INVALID_CREDENTIALS")))
         assertEquals(R.string.auth_login_sso_failed, AuthErrorMapper.oidc(IllegalStateException("no server")))
+    }
+
+    @Test
+    fun `a refused registration says what to change`() {
+        fun refused(status: HttpStatusCode, code: String, reason: String? = null) =
+            AuthErrorMapper.register(ApiException(status, "server text", code, ApiErrorFields(reason = reason)))
+
+        assertEquals(R.string.auth_register_setup_code_needed, refused(HttpStatusCode.Forbidden, "SETUP_CODE_REQUIRED"))
+        assertEquals(R.string.auth_register_method_off, refused(HttpStatusCode.Forbidden, "AUTH_METHOD_DISABLED"))
+        assertEquals(R.string.auth_register_check_fields, refused(HttpStatusCode.BadRequest, "VALIDATION_ERROR"))
+        assertEquals(R.string.security_password_rejected_length, refused(HttpStatusCode.BadRequest, "PASSWORD_REJECTED", "length"))
+        assertEquals(R.string.security_password_rejected_breached, refused(HttpStatusCode.BadRequest, "PASSWORD_REJECTED", "breached"))
+        assertEquals(R.string.security_password_rejected_context, refused(HttpStatusCode.BadRequest, "PASSWORD_REJECTED", "context"))
+        assertEquals(R.string.security_password_rejected_generic, refused(HttpStatusCode.BadRequest, "PASSWORD_REJECTED", "new"))
     }
 
     @Test

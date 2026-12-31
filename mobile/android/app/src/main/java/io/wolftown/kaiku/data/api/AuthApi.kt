@@ -29,6 +29,8 @@ interface AuthApi {
         displayName: String? = null,
         /** The server the registration is made on (absolute). */
         origin: String,
+        /** The server's own setup code, which its first account needs. */
+        setupCode: String? = null,
     ): RegistrationTicket
     suspend fun refresh(refreshToken: String): AuthResponse
     /**
@@ -52,18 +54,6 @@ interface AuthApi {
      * goes to that origin instead of the configured server.
      */
     suspend fun authenticatedGetMe(accessToken: String, serverUrl: String? = null): User
-    /**
-     * C4: `POST /auth/me/password` on [serverUrl] (absolute) with an explicit
-     * bearer token that the auth interceptor never replaces (the session is not
-     * persisted while a forced change is pending). Throws [ApiException] on a
-     * non-2xx response; its [ApiException.code] carries the server error code.
-     */
-    suspend fun changePassword(
-        serverUrl: String,
-        accessToken: String,
-        currentPassword: String,
-        newPassword: String
-    )
     suspend fun getOidcProviders(): List<OidcProvider>
 }
 
@@ -72,9 +62,10 @@ private data class RegisterRequest(
     val username: String,
     val password: String,
     val email: String? = null,
-    val displayName: String? = null
+    val displayName: String? = null,
+    val setupCode: String? = null,
 ) {
-    // Never print the password (logs, crash reports).
+    // Never print the password or the setup code (logs, crash reports).
     override fun toString(): String = "RegisterRequest(username=$username)"
 }
 
@@ -83,15 +74,6 @@ private data class RefreshTokenRequest(
     val refreshToken: String
 ) {
     override fun toString(): String = "RefreshTokenRequest"
-}
-
-@Serializable
-private data class ChangePasswordRequest(
-    val currentPassword: String,
-    val newPassword: String,
-    val revokeOthers: Boolean
-) {
-    override fun toString(): String = "ChangePasswordRequest(revokeOthers=$revokeOthers)"
 }
 
 class AuthApiImpl @Inject constructor(
@@ -107,13 +89,14 @@ class AuthApiImpl @Inject constructor(
         email: String?,
         displayName: String?,
         origin: String,
+        setupCode: String?,
     ): RegistrationTicket {
         // Pre-session: no stored bearer, no refresh on a 401; the error keeps its fields
         // (`Retry-After`, `PASSWORD_REJECTED {reason}`).
         val response = httpClient.post(at(origin, "/auth/register")) {
             publicRoute()
             sentOnce()
-            setBody(RegisterRequest(username, password, email, displayName))
+            setBody(RegisterRequest(username, password, email, displayName, setupCode))
         }
         response.ensureSuccess("Registration failed")
         return response.body()
@@ -178,30 +161,6 @@ class AuthApiImpl @Inject constructor(
         }
 
         return response.body()
-    }
-
-    override suspend fun changePassword(
-        serverUrl: String,
-        accessToken: String,
-        currentPassword: String,
-        newPassword: String
-    ) {
-        val response = httpClient.post(serverUrl.trimEnd('/') + "/auth/me/password") {
-            attributes.put(KaikuHttpClient.SkipAuthInterceptor, true)
-            headers {
-                set(HttpHeaders.Authorization, "Bearer $accessToken")
-            }
-            setBody(ChangePasswordRequest(currentPassword, newPassword, revokeOthers = false))
-        }
-
-        if (!response.status.isSuccess()) {
-            val errorBody = runCatching { response.body<ApiErrorResponse>() }.getOrNull()
-            throw ApiException(
-                response.status,
-                errorBody?.message ?: "Password change failed",
-                code = errorBody?.error
-            )
-        }
     }
 
     override suspend fun getOidcProviders(): List<OidcProvider> {

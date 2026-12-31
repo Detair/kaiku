@@ -36,6 +36,9 @@ class AttachmentFilesTest {
     private val tokens = mockk<TokenStorage> {
         every { getServerUrl() } returns "https://kaiku.test"
         every { getAccessToken() } returns "secret-token"
+        every { getRefreshToken() } returns null
+        every { getSessionGeneration() } returns 1L
+        every { isWriteOwed() } returns false
     }
     private val seen = mutableListOf<Request>()
 

@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.local
 
+import io.wolftown.kaiku.testutil.saveTokens
 import android.content.SharedPreferences
 import io.wolftown.kaiku.testutil.InMemorySharedPreferences
 import io.wolftown.kaiku.testutil.testValueCipher

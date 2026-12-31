@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.auth
 
+import io.wolftown.kaiku.testutil.saveTokens
 import io.mockk.coEvery
 import io.mockk.mockk
 import io.wolftown.kaiku.approval.SoftwareApprovalKeyStore
@@ -71,7 +72,7 @@ class LegacyRemovalSessionTest {
         assertEquals("left-access", tokenStorage.getAccessToken())
 
         val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
-        val gate = KeyStorageGate(repo, legacy) { "install-1" }
+        val gate = KeyStorageGate(repo, legacy, tokenStorage) { "install-1" }
         assertTrue(gate.unreadable())
         assertFalse(gate.retry())
         assertEquals("left-access", tokenStorage.getAccessToken())
@@ -81,6 +82,51 @@ class LegacyRemovalSessionTest {
         assertFalse(gate.unreadable())
         assertNull(tokenStorage.getAccessToken())
         assertEquals(false, store.legacyRemovalMark())
+    }
+
+    /** The stored session cannot be read right now: the app stays closed and says so, then opens with it. */
+    @Test fun `the gate stays closed while the stored session cannot be read`() = runTest {
+        val prefs = io.wolftown.kaiku.testutil.ThrowingReadPreferences(InMemorySharedPreferences())
+        TokenStorage(prefs).saveTokens("own-access", "own-refresh", 900, "u1")
+        val tokens = TokenStorage(prefs)
+        val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokens, authApi, backgroundScope), tokens) { "install-1" }
+        prefs.failure = java.security.ProviderException("busy")
+        assertFalse(gate.start())
+        assertTrue(gate.unreadable())
+        assertEquals(KeyStorageProblem.SESSION_CANNOT_READ, gate.problem())
+        assertFalse(gate.retry())
+
+        prefs.failure = null
+        assertTrue(gate.retry())
+        assertEquals("own-access", tokens.getAccessToken())
+    }
+
+    /** The sign-out of an earlier process is carried out by whoever reads first once that works; its end at the server is not forgotten. */
+    @Test fun `a session signed out earlier ends at the server also when it is read late`() = runTest {
+        val disk = InMemorySharedPreferences()
+        val notes = InMemorySharedPreferences()
+        TokenStorage(disk, notes).apply {
+            saveSession("https://chat.example.com", "left-access", "left-refresh", 900, "u1")
+            disk.failingCommits = 1
+            assertFalse(clear())
+        }
+        disk.restart()
+        val prefs = io.wolftown.kaiku.testutil.ThrowingReadPreferences(disk)
+        val tokens = TokenStorage(prefs, notes)
+        val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokens, authApi, backgroundScope), tokens) { "install-1" }
+        prefs.failure = java.security.ProviderException("busy")
+        assertFalse(gate.start())
+        testScheduler.runCurrent()
+        assertTrue(ended.isEmpty())
+
+        prefs.failure = null
+        assertFalse(gate.unreadable())
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(Triple("https://chat.example.com", "left-access" as String?, "left-refresh" as String?)), ended)
+        assertNull(tokens.getAccessToken())
     }
 
     @Test fun `the flag stays until the session is really out of storage`() = runTest {
@@ -98,6 +144,31 @@ class LegacyRemovalSessionTest {
         LegacyRemovalSession(store, tokens, authApi, backgroundScope).endIfLeft()
         assertNull(tokens.getAccessToken())
         assertEquals(false, store.legacyRemovalMark())
+    }
+
+    /** "Try again" in the same process, and a new process: the left-over session still ends at the server. */
+    @Test fun `a session whose removal failed is still ended at the server once it is gone`() = runTest {
+        for (sameProcess in listOf(true, false)) {
+            ended.clear()
+            store.legacyMark = true
+            val disk = InMemorySharedPreferences()
+            val notes = InMemorySharedPreferences()
+            val tokens = TokenStorage(disk, notes).apply { saveServerUrl("https://chat.example.com") }
+            tokens.saveTokens("left-access", "left-refresh", 900, "u1")
+            val legacy = LegacyRemovalSession(store, tokens, authApi, backgroundScope)
+            disk.failingCommits = 2
+            assertFalse(legacy.endIfLeft())
+            testScheduler.runCurrent()
+            assertTrue(ended.isEmpty())
+            if (sameProcess) {
+                assertTrue(legacy.endIfLeft())
+            } else {
+                disk.restart()
+                assertTrue(LegacyRemovalSession(store, TokenStorage(disk, notes), authApi, backgroundScope).endIfLeft())
+            }
+            testScheduler.runCurrent()
+            assertEquals(listOf(Triple("https://chat.example.com", "left-access" as String?, "left-refresh" as String?)), ended)
+        }
     }
 
     /** Preferences whose commits can be made to fail (a full disk). */
@@ -131,7 +202,7 @@ class LegacyRemovalSessionTest {
         val repo = KeyDeviceRepository(store, keyStore, AuthState(backgroundScope), backgroundScope)
         var appId = "install-1"
         var asked = 0
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { asked++; appId }
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { asked++; appId }
         gate.bindInstallId()
         assertEquals("install-1", store.stored!!.installId)
         // The app's own id changes later (its file was lost and made anew): the record keeps its own.
@@ -145,7 +216,7 @@ class LegacyRemovalSessionTest {
         store.stored = null
         val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
         var asked = 0
-        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { asked++; "install-1" }.bindInstallId()
+        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { asked++; "install-1" }.bindInstallId()
         assertEquals(0, asked)
         assertTrue(store.writes.isEmpty())
     }
@@ -160,7 +231,7 @@ class LegacyRemovalSessionTest {
         store.flagUnreadable = true
         tokenStorage.saveTokens("left-access", "left-refresh", 900, "u1")
         val repo = KeyDeviceRepository(store, keyStore(), AuthState(backgroundScope), backgroundScope)
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { "install-1" }
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { "install-1" }
         assertFalse(gate.start())
         assertTrue(gate.unreadable())
         // Nothing was decided: the session is still in storage, and nothing may read it.
@@ -193,14 +264,14 @@ class LegacyRemovalSessionTest {
         val repo = KeyDeviceRepository(store, keyStore(), AuthState(backgroundScope), backgroundScope)
         // Fails once: tried again at once, and it is done.
         store.failFlagClears = 1
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { "install-1" }
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { "install-1" }
         assertTrue(gate.start())
         assertEquals(false, store.legacyMark)
         // Fails twice: the gate stays closed.
         store.legacyMark = true
         tokenStorage.saveTokens("left-access-2", "left-refresh-2", 900, "u1")
         store.failFlagClears = 2
-        val next = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { "install-1" }
+        val next = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { "install-1" }
         assertFalse(next.start())
         assertTrue(next.unreadable())
         assertNull(tokenStorage.getAccessToken())
@@ -210,7 +281,7 @@ class LegacyRemovalSessionTest {
     /** The gate is closed until what an earlier version left was looked at in this process. */
     @Test fun `the gate is closed until the start has settled what was left`() = runTest {
         val repo = KeyDeviceRepository(store, keyStore(), AuthState(backgroundScope), backgroundScope)
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { "install-1" }
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { "install-1" }
         assertTrue(gate.unreadable())
         assertTrue(gate.start())
         assertFalse(gate.unreadable())
@@ -228,7 +299,7 @@ class LegacyRemovalSessionTest {
             override fun id(): String = "made-now".also { kept = it }
             override fun storedId(): String? = kept
         }
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), ids)
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage, ids)
         gate.bindInstallId()
         assertTrue(store.stored!!.installIdLost)
         assertNull(store.stored!!.installId)
@@ -254,11 +325,11 @@ class LegacyRemovalSessionTest {
             override fun storedId(): String? = kept
         }
         // A background process starts: the gate runs first, as in every process.
-        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), ids).start()
+        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage, ids).start()
         // Then its push registration makes an id.
         ids.id()
         // Later the app is opened (a new process: the gate runs again).
-        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), ids).start()
+        KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage, ids).start()
         val rec = repo.record.value!!
         assertTrue(rec.installIdLost)
         assertNull(rec.installId)
@@ -283,7 +354,7 @@ class LegacyRemovalSessionTest {
             override fun storedId(): String? = kept
         }
         store.failWrites = true
-        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), ids)
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage, ids)
         assertFalse(gate.start())
         assertTrue(gate.unreadable())
         // Push registration reads the stored session only through the gate (as PushRegistrar does).
@@ -291,7 +362,7 @@ class LegacyRemovalSessionTest {
         assertNull(kept)
         // The disk works again; the app is started anew.
         store.failWrites = false
-        val next = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), ids)
+        val next = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage, ids)
         assertTrue(next.start())
         val rec = repo.record.value!!
         assertTrue(rec.installIdLost)
@@ -321,7 +392,7 @@ class LegacyRemovalSessionTest {
 
     private fun kotlinx.coroutines.test.TestScope.gateOn(disk: Disk, keys: SoftwareApprovalKeyStore, ids: Ids): Pair<KeyStorageGate, KeyDeviceRepository> {
         val repo = KeyDeviceRepository(disk.store, keys, AuthState(backgroundScope), backgroundScope)
-        return KeyStorageGate(repo, LegacyRemovalSession(disk.store, tokenStorage, authApi, backgroundScope), ids) to repo
+        return KeyStorageGate(repo, LegacyRemovalSession(disk.store, tokenStorage, authApi, backgroundScope), tokenStorage, ids) to repo
     }
 
     /**
@@ -445,7 +516,7 @@ class LegacyRemovalSessionTest {
         // Key data that cannot be read: the present text, with its last resort.
         store.unreadable = true
         val repo = KeyDeviceRepository(store, keys, AuthState(backgroundScope), backgroundScope)
-        val unreadable = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope)) { "install-1" }
+        val unreadable = KeyStorageGate(repo, LegacyRemovalSession(store, tokenStorage, authApi, backgroundScope), tokenStorage) { "install-1" }
         assertFalse(unreadable.start())
         assertEquals(KeyStorageProblem.CANNOT_READ, unreadable.problem())
         assertFalse(unreadable.retry())

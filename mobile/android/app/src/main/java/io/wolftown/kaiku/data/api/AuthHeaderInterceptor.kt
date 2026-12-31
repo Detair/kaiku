@@ -1,6 +1,7 @@
 package io.wolftown.kaiku.data.api
 
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
@@ -26,14 +27,18 @@ import okhttp3.Response
 class AuthHeaderInterceptor(private val tokenStorage: TokenStorage) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        // As before every request of the HTTP client; this runs on OkHttp's own thread.
+        if (tokenStorage.isWriteOwed()) tokenStorage.writeOwed()
         val request = chain.request()
         if (request.header(AUTHORIZATION) != null) return chain.proceed(request)
 
-        val server = tokenStorage.getServerUrl()?.toHttpUrlOrNull()
+        // The token and the server it is for, of one moment.
+        val stored = tokenStorage.sessionNow()
+        val server = stored.serverUrl?.toHttpUrlOrNull()
             ?: return chain.proceed(request)
         if (!isSameHttpsOrigin(request.url, server)) return chain.proceed(request)
 
-        val token = tokenStorage.getAccessToken()
+        val token = stored.accessToken
         if (token.isNullOrEmpty()) return chain.proceed(request)
 
         return chain.proceed(

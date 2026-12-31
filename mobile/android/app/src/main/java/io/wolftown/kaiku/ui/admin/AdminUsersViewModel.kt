@@ -12,6 +12,7 @@ import io.wolftown.kaiku.data.api.GuildApi
 import io.wolftown.kaiku.domain.model.Guild
 import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.auth.AccountStepUp
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.Job
 import io.wolftown.kaiku.domain.model.AdminUserSummary
 import io.wolftown.kaiku.domain.model.StepUpAction
@@ -68,12 +69,12 @@ class AdminUsersViewModel @Inject constructor(
         if (_ui.value.working) return
         _ui.update { it.copy(working = true, message = null) }
         viewModelScope.launch {
-            when (stepUp.stepUp(activity, StepUpAction.ADMIN_ELEVATE, "")) {
+            when (val out = stepUp.stepUp(activity, StepUpAction.ADMIN_ELEVATE, "")) {
                 is StepUpOutcome.Granted -> Unit
                 StepUpOutcome.Cancelled -> return@launch _ui.update { it.copy(working = false) }
                 StepUpOutcome.NotKeyDevice -> return@launch _ui.update { it.copy(working = false, message = R.string.security_step_up_none) }
                 StepUpOutcome.ProbationSession -> return@launch _ui.update { it.copy(working = false, message = R.string.security_probation_read_only) }
-                is StepUpOutcome.Failed -> return@launch _ui.update { it.copy(working = false, message = R.string.security_sign_in_failed) }
+                is StepUpOutcome.Failed -> return@launch _ui.update { it.copy(working = false, message = stepUpFailedText(out.code)) }
             }
             try {
                 adminApi.elevate(null)

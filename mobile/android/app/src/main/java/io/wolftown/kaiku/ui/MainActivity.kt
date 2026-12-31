@@ -6,6 +6,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.wolftown.kaiku.data.call.CallController
 import io.wolftown.kaiku.data.call.CallState
 import io.wolftown.kaiku.ui.call.CallIntents
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 import android.content.Intent
@@ -21,11 +22,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.compose.rememberNavController
@@ -33,6 +36,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import io.wolftown.kaiku.data.keydevice.KeyDeviceRepository
 import io.wolftown.kaiku.data.keydevice.AppEntry
 import io.wolftown.kaiku.data.keydevice.KeyDeviceState
+import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.ws.RealtimeConnectionManager
@@ -46,7 +50,9 @@ import io.wolftown.kaiku.ui.auth.OidcHandler
 import io.wolftown.kaiku.ui.shared.KaikuTheme
 import io.wolftown.kaiku.ui.shared.LocalServerBaseUrl
 import io.wolftown.kaiku.data.auth.KeyStorageGate
+import io.wolftown.kaiku.data.auth.OwedWriter
 import io.wolftown.kaiku.ui.auth.KeyStorageUnreadable
+import io.wolftown.kaiku.ui.auth.StorageGateRetry
 import io.wolftown.kaiku.ui.auth.setup.SetupOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +91,9 @@ class MainActivity : FragmentActivity() {
     lateinit var keyStorage: KeyStorageGate
 
     @Inject
+    lateinit var owedWriter: OwedWriter
+
+    @Inject
     lateinit var setupOwner: SetupOwner
 
     @Inject
@@ -109,7 +118,21 @@ class MainActivity : FragmentActivity() {
             setContent {
                 // Why it is closed can change at "Try again" (read again, or a write still fails).
                 var problem by remember { mutableStateOf(keyStorage.problem()) }
-                KeyStorageUnreadable(problem, onRetry = { if (keyStorage.retry()) recreate() else problem = keyStorage.problem() })
+                val scope = rememberCoroutineScope()
+                val retry = remember {
+                    StorageGateRetry(
+                        retry = keyStorage::retry,
+                        onOpen = ::recreate,
+                        onClosed = { problem = keyStorage.problem() },
+                    )
+                }
+                LaunchedEffect(Unit) {
+                    for (ms in KeyStorageGate.RETRY_AFTER_MS) {
+                        delay(ms)
+                        retry.attempt()
+                    }
+                }
+                KeyStorageUnreadable(problem, working = retry.running, onRetry = { scope.launch { retry.attempt() } })
             }
             return
         }
@@ -190,6 +213,8 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         renewalGate.onStopped()
+        // In the background the app can end at any time.
+        owedWriter.now()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -207,7 +232,8 @@ class MainActivity : FragmentActivity() {
     /**
      * Routes a deep link. An OIDC callback (`kaiku://auth/callback`) goes, in
      * memory only, to the sign-in screen that started the flow and holds its
-     * verifier ([PendingOidcCallback]); it never carries tokens (C27).
+     * verifier ([PendingOidcCallback]); it never carries tokens (C27). While no provider sign-in
+     * waits it is dropped.
      */
     private fun handleIntent(intent: Intent?) {
         // Recorded before the consumed link is stripped below: no renewal prompt after a notification tap.
@@ -216,7 +242,8 @@ class MainActivity : FragmentActivity() {
         )
         val uri = intent?.data ?: return
         if (oidcHandler.isOidcCallback(uri)) {
-            PendingOidcCallback.post(uri)
+            // Signed in, no sign-in can be waiting: the link is dropped, not kept for a later one.
+            if (authState.session.value !is AuthSession.LoggedIn) PendingOidcCallback.post(uri)
             // Strip the consumed link so a recreation never replays it.
             intent.data = null
             return
@@ -257,7 +284,12 @@ class MainActivity : FragmentActivity() {
         val saved = tokenStorage.getServerUrl()
         val default = normalizeServerAddress(BuildConfig.DEFAULT_SERVER_URL).getOrNull()
         val entry = keyDevices.entry(hasServer = saved != null || default != null)
-        if (entry == AppEntry.SIGN_IN && saved == null && default != null) tokenStorage.saveServerUrl(default)
+        if (entry == AppEntry.SIGN_IN && saved == null && default != null && !tokenStorage.saveServerUrl(default)) {
+            // Nothing can be signed in to without an address: the address screen (with the default
+            // filled in) saves it again.
+            Toast.makeText(this, R.string.auth_server_not_saved, Toast.LENGTH_LONG).show()
+            return "server_url"
+        }
         return entryRoute(entry) ?: "login"
     }
 }

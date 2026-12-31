@@ -11,6 +11,7 @@ import io.wolftown.kaiku.data.KaikuJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.contentOrNull
 import java.util.logging.Logger
@@ -18,8 +19,12 @@ import javax.inject.Inject
 
 /** What [ServerProbe] found at an address. Carries no server text. */
 sealed interface ProbeResult {
-    /** A Kaiku server; [registrationOpen] is true only for registration policy `open`. */
-    data class Ok(val registrationOpen: Boolean) : ProbeResult
+    /**
+     * A Kaiku server; [registrationOpen] is true only for registration policy `open`.
+     * [setupCodeRequired]: it has no account yet, and the first one needs the server's setup code
+     * (whatever the policy says).
+     */
+    data class Ok(val registrationOpen: Boolean, val setupCodeRequired: Boolean = false) : ProbeResult
 
     /** Something answered, but it is not a Kaiku server. */
     data object NotKaiku : ProbeResult
@@ -60,7 +65,10 @@ class ServerProbe @Inject constructor(private val client: HttpClient) {
             val settings = parseSettings(settingsResponse.bodyAsText()) ?: return ProbeResult.NotKaiku
             // Only the policy "open" shows Register; invite_only, closed and unknown hide it.
             val policy = (settings["registration_policy"] as? JsonPrimitive)?.contentOrNull
-            ProbeResult.Ok(registrationOpen = policy == "open")
+            ProbeResult.Ok(
+                registrationOpen = policy == "open",
+                setupCodeRequired = (settings["setup_code_required"] as? JsonPrimitive)?.booleanOrNull == true,
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

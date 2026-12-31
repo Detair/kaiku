@@ -30,17 +30,21 @@ import javax.inject.Singleton
  */
 @Singleton
 class KaikuWebSocket @Inject constructor(
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val json: Json
 ) : RealtimeSocket {
+    /**
+     * Follows no redirect, like the HTTP client: the first frame carries the access token, which
+     * goes only to the configured server itself. A redirected upgrade is a failed connect.
+     */
+    private val okHttpClient = okHttpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+
     companion object {
         private val logger = Logger.getLogger("KaikuWebSocket")
 
         /** WebSocket close code 1008 (Policy Violation): the server rejected authentication. */
         internal const val AUTH_REJECTED_CLOSE_CODE = 1008
         private const val NORMAL_CLOSURE = 1000
-        private const val HTTP_UNAUTHORIZED = 401
-        private const val HTTP_FORBIDDEN = 403
     }
 
     private val lock = Any()
@@ -182,16 +186,16 @@ class KaikuWebSocket @Inject constructor(
         .trimEnd('/') + "/ws"
 
     /**
-     * Marks [socket] closed with [code] if it is still the current socket.
-     * [AUTH_REJECTED_CLOSE_CODE] (close 1008, or a handshake 401/403) maps to AuthRejected.
+     * Marks [socket] closed if it is still the current socket. [refused]: the server closed it
+     * with 1008 after our Authenticate frame, its one way to refuse the session.
      */
-    private fun handleClosed(socket: WebSocket, code: Int?) {
+    private fun handleClosed(socket: WebSocket, refused: Boolean) {
         synchronized(lock) {
             if (webSocket !== socket) return
             webSocket = null
             socketOpen = false
             setState(
-                if (code == AUTH_REJECTED_CLOSE_CODE) ConnectionState.AuthRejected else ConnectionState.Disconnected
+                if (refused) ConnectionState.AuthRejected else ConnectionState.Disconnected
             )
         }
     }
@@ -199,13 +203,20 @@ class KaikuWebSocket @Inject constructor(
     private val decoder = ServerEventDecoder(json)
 
     private inner class Listener(private val accessToken: String) : WebSocketListener() {
+        /** The Authenticate frame went out on this socket. */
+        @Volatile
+        private var authenticateSent = false
+
+        private fun refuses(code: Int) = authenticateSent && code == AUTH_REJECTED_CLOSE_CODE
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
             synchronized(lock) {
                 if (this@KaikuWebSocket.webSocket !== webSocket) return
                 socketOpen = true
             }
             // Authenticate via the first frame (post-connect auth); stay Connecting until Ready.
-            webSocket.send(json.encodeToString<ClientEvent>(ClientEvent.Authenticate(accessToken)))
+            // Only a frame the socket took counts: a close before it says nothing about the session.
+            authenticateSent = webSocket.send(json.encodeToString<ClientEvent>(ClientEvent.Authenticate(accessToken)))
             logger.info("socket open, awaiting ready")
         }
 
@@ -240,22 +251,22 @@ class KaikuWebSocket @Inject constructor(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             logger.info("socket closing: code=$code")
-            handleClosed(webSocket, code)
+            handleClosed(webSocket, refuses(code))
             webSocket.close(NORMAL_CLOSURE, null)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             logger.info("socket closed: code=$code")
-            handleClosed(webSocket, code)
+            handleClosed(webSocket, refuses(code))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            // Contract C11: a 401/403 answer to the upgrade request is an auth rejection,
-            // same as close 1008. Only the status code is read (OkHttp closes the response).
+            // Any HTTP answer to the upgrade request is a failed connect, a 401/403 too: the token
+            // goes out only in the first frame, so nobody has judged the session yet (a proxy in
+            // front of the server may answer like this). Only the status code is read.
             val httpCode = response?.code
             logger.warning("socket failure: ${t.javaClass.simpleName}" + (httpCode?.let { " http=$it" } ?: ""))
-            val authRejected = httpCode == HTTP_UNAUTHORIZED || httpCode == HTTP_FORBIDDEN
-            handleClosed(webSocket, if (authRejected) AUTH_REJECTED_CLOSE_CODE else null)
+            handleClosed(webSocket, refused = false)
         }
     }
 }

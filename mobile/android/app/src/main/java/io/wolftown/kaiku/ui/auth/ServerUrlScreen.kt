@@ -1,8 +1,10 @@
 package io.wolftown.kaiku.ui.auth
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -102,11 +104,14 @@ class ServerUrlViewModel @Inject constructor(
                         _uiState.update { it.copy(isChecking = false, error = refusalText(why)) }
                         return@launch
                     }
-                    // Nothing from the old server may carry over: drop its pending
-                    // password change and any stored session, then save.
-                    authRepository.cancelPasswordChange()
+                    // Nothing from the old server may carry over: drop a sign-in still in
+                    // flight and any stored session, then save.
+                    authRepository.cancelSignIn()
                     tokenStorage.clear()
-                    tokenStorage.saveServerUrl(address)
+                    if (!tokenStorage.saveServerUrl(address)) {
+                        _uiState.update { it.copy(isChecking = false, error = R.string.auth_server_not_saved) }
+                        return@launch
+                    }
                     _uiState.update { it.copy(isChecking = false, connectSuccess = true) }
                 }
                 ProbeResult.NotKaiku -> _uiState.update {
@@ -141,7 +146,9 @@ fun ServerUrlScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {

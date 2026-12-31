@@ -31,8 +31,12 @@ class BiometricErrorMappingTest {
 
     @Test fun `a phone without a screen lock reports the key invalidated before any prompt`() {
         assertEquals(UvResult.KeyInvalidated, uvPreflight(hasKey = true, deviceSecure = false))
-        assertEquals(UvResult.KeyInvalidated, uvPreflight(hasKey = false, deviceSecure = true))
+        assertEquals(UvResult.KeyInvalidated, uvPreflight(hasKey = false, deviceSecure = false))
         assertNull(uvPreflight(hasKey = true, deviceSecure = true))
+    }
+
+    @Test fun `a key that is not found on a phone with a screen lock is missing, not invalidated`() {
+        assertEquals(UvResult.Failed("KEY_MISSING"), uvPreflight(hasKey = false, deviceSecure = true))
     }
 
     @Test fun `only a real permanent invalidation counts, never a message that reads like one`() {

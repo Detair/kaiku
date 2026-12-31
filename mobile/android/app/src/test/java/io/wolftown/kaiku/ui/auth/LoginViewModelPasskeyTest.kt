@@ -79,6 +79,17 @@ class LoginViewModelPasskeyTest {
     }
 
     @Test
+    fun `a passkey sign-in takes the typed password off the form and keeps the name`() = runTest(dispatcher) {
+        coEvery { credentials.get(any(), any()) } returns PasskeyOutcome.Cancelled
+        vm.onUsernameChanged("anna")
+        vm.onPasswordChanged("typed")
+        vm.onPasskeySignIn(activity)
+        assertEquals("", vm.uiState.value.password)
+        assertEquals("anna", vm.uiState.value.username)
+        advanceUntilIdle()
+    }
+
+    @Test
     fun `cancelled shows no error`() = runTest(dispatcher) {
         coEvery { credentials.get(any(), any()) } returns PasskeyOutcome.Cancelled
         vm.onPasskeySignIn(activity)

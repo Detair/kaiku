@@ -155,7 +155,7 @@ class WakeFetchProcessor @Inject constructor(
         } catch (e: ApiException) {
             when {
                 // The HTTP client clears the tokens before it surfaces a real
-                // rejection (401, 403 PASSWORD_CHANGE_REQUIRED): the session ended.
+                // rejection (a 401 whose refresh is refused): the session ended.
                 !isCurrent(account) -> sessionLost(account)
                 // Lost access to the channel: retrying cannot help.
                 e.status == HttpStatusCode.Forbidden || e.status == HttpStatusCode.NotFound -> WakeOutcome.NOTHING_NEW

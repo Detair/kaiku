@@ -1,7 +1,13 @@
 package io.wolftown.kaiku.ui.scan
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -25,6 +31,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
@@ -33,6 +41,7 @@ import io.wolftown.kaiku.R
 import io.wolftown.kaiku.ui.shared.KeyBody
 import io.wolftown.kaiku.ui.shared.KeyPrimaryButton
 import io.wolftown.kaiku.ui.shared.KeyScreen
+import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import java.util.concurrent.Executors
 import java.util.logging.Level
 import java.util.logging.Logger
@@ -50,11 +59,12 @@ fun QrCameraView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnCode by rememberUpdatedState(onCode)
-    var hasCameraPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED,
-        )
-    }
+    fun permissionGranted() =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    var hasCameraPermission by remember { mutableStateOf(permissionGranted()) }
+    /** Android no longer shows its question: only the app's settings can still allow the camera. */
+    var askInSettings by remember { mutableStateOf(false) }
+    val activity = LocalActivity.current
     var cameraFailed by remember { mutableStateOf(false) }
     val logger = remember { Logger.getLogger("QrCameraView") }
     val barcodeScanner = remember { BarcodeScanning.getClient() }
@@ -75,7 +85,10 @@ fun QrCameraView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasCameraPermission = granted
+        askInSettings = cameraBlocked(granted, activity?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == true)
     }
+    // Back from the settings (or another app) with the permission changed there.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { hasCameraPermission = permissionGranted() }
     LaunchedEffect(Unit) {
         if (!hasCameraPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
     }
@@ -84,10 +97,15 @@ fun QrCameraView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
         cameraFailed -> KeyScreen(modifier) { KeyBody(stringResource(R.string.qr_scanner_camera_failed)) }
         !hasCameraPermission -> KeyScreen(modifier) {
             KeyBody(stringResource(R.string.qr_scanner_permission_required))
-            KeyPrimaryButton(
-                stringResource(R.string.qr_scanner_grant_permission),
-                onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
-            )
+            val ask = { permissionLauncher.launch(Manifest.permission.CAMERA) }
+            if (askInSettings) {
+                KeyBody(stringResource(R.string.qr_scanner_permission_in_settings), secondary = true)
+                KeyPrimaryButton(stringResource(R.string.qr_scanner_open_settings), onClick = { openAppSettings(context) })
+                // Android also answers like this after its question was only dismissed.
+                KeySecondaryButton(stringResource(R.string.qr_scanner_grant_permission), onClick = ask)
+            } else {
+                KeyPrimaryButton(stringResource(R.string.qr_scanner_grant_permission), onClick = ask)
+            }
         }
         else -> Box(modifier) {
             AndroidView(
@@ -132,6 +150,29 @@ fun QrCameraView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxSize(),
             )
         }
+    }
+}
+
+/**
+ * After an answer to the camera question: without a grant and without a reason to explain
+ * ([mayAskAgain]), Android does not show the question again.
+ */
+internal fun cameraBlocked(granted: Boolean, mayAskAgain: Boolean): Boolean = !granted && !mayAskAgain
+
+private fun openAppSettings(context: Context) {
+    startFirst(
+        { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
+        { context.startActivity(Intent(Settings.ACTION_SETTINGS)) },
+    )
+}
+
+/** Runs the first of [starts] that finds an activity; false when none does (a locked-down phone without settings). */
+internal fun startFirst(vararg starts: () -> Unit): Boolean = starts.any { start ->
+    try {
+        start()
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
     }
 }
 

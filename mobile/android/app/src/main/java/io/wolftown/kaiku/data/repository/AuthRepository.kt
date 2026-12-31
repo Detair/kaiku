@@ -5,13 +5,13 @@ import io.wolftown.kaiku.data.keydevice.KeyDevicePolicy
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
 import io.wolftown.kaiku.data.session.SessionTeardownRunner
 import io.wolftown.kaiku.domain.KaikuPayloads
 import io.wolftown.kaiku.domain.model.AuthResponse
 import io.wolftown.kaiku.domain.model.RegistrationTicket
 import io.wolftown.kaiku.domain.model.User
 import io.wolftown.kaiku.push.PushRegistrar
-import io.wolftown.kaiku.ui.auth.PasswordChangeRequiredException
 import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.coroutines.cancellation.CancellationException
@@ -21,24 +21,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Session handed out by a login that still requires a password change (C4).
- * Held in memory only, never persisted, and never logged: [toString] hides
- * the tokens and the temporary password.
- */
-internal data class PendingPasswordChange(
-    /** Server that issued the session; the change goes only there. */
-    val serverUrl: String,
-    val accessToken: String,
-    val refreshToken: String?,
-    val expiresIn: Int,
-    val currentPassword: String
-) {
-    override fun toString(): String = "PendingPasswordChange(expiresIn=$expiresIn)"
-}
-
-// Singleton: the pending password change must survive from LoginViewModel to
-// ChangePasswordViewModel, which would otherwise get separate instances.
 @Singleton
 class AuthRepository @Inject constructor(
     private val authApi: AuthApi,
@@ -64,44 +46,26 @@ class AuthRepository @Inject constructor(
     @set:Inject
     var keyDevicePolicy: KeyDevicePolicy = KeyDevicePolicy.NONE
 
-    /**
-     * Set by [completeAttempt] when the server requires a password change; see
-     * [completePasswordChange]. Guarded by [pendingLock], so a cancel and the
-     * final persist step can't interleave.
-     */
-    private val pendingLock = Any()
-    @Volatile
-    private var pendingPasswordChange: PendingPasswordChange? = null
+    /** Guards [loginAttempt] and the install of a session, so a cancel and the persist step can't interleave. */
+    private val signInLock = Any()
 
     /**
-     * Bumped by every login, cancel and logout (under [pendingLock]). A login
+     * Bumped by every login, cancel and logout (under [signInLock]). A login
      * response only installs or persists anything if its attempt is still the
      * latest, so a late response can't undo a cancel, a logout or a newer login.
      */
     private var loginAttempt = 0L
 
-    /** Swaps the pending state only if it is still [expected] (same instance). */
-    private fun replacePendingIf(expected: PendingPasswordChange, next: PendingPasswordChange?): Boolean =
-        synchronized(pendingLock) {
-            if (pendingPasswordChange === expected) {
-                pendingPasswordChange = next
-                true
-            } else {
-                false
-            }
-        }
+    /** Invalidates any login still in flight. */
+    private fun invalidateLogin(): Long = synchronized(signInLock) { ++loginAttempt }
 
-    /** Drops the pending state and invalidates any login still in flight. */
-    private fun invalidateLogin(): Long = synchronized(pendingLock) {
-        pendingPasswordChange = null
-        ++loginAttempt
+    /** Leaving the server or the sign-in: a login still in flight installs nothing any more. */
+    fun cancelSignIn() {
+        invalidateLogin()
     }
 
     private fun supersededResult(): Result<User> =
         Result.failure(IllegalStateException("Login was cancelled or superseded"))
-
-    /** True while a login is waiting for the user to choose a new password. */
-    fun hasPendingPasswordChange(): Boolean = pendingPasswordChange != null
 
     /**
      * Every sign-in path refuses to replace a running session (e.g. scanning
@@ -116,15 +80,14 @@ class AuthRepository @Inject constructor(
 
     /**
      * The one place a new session is stored and started, used by every
-     * sign-in path: under [pendingLock], refuses while a session runs or if
-     * [precondition] fails, otherwise saves the tokens, runs [onInstalled]
-     * and sets LoggedIn. Two sign-ins racing while logged out (a passkey
+     * sign-in path: under [signInLock], refuses while a session runs or if
+     * [precondition] fails, otherwise saves the session and, only once it is
+     * stored, sets LoggedIn. Two sign-ins racing while logged out (a passkey
      * and a collected attempt) can therefore never both install. While a
      * setup of this phone is stored and not finished (or the key storage
      * cannot be read) it installs nothing: that setup ends first
      * ([KeyDevicePolicy.refusesOtherSignIn]); nor while this phone's key waits for its device
-     * sign-in on another server than [serverUrl] ([KeyDevicePolicy.refusesSignInOn]). Returns
-     * whether it installed.
+     * sign-in on another server than [serverUrl] ([KeyDevicePolicy.refusesSignInOn]).
      */
     private fun installSession(
         serverUrl: String,
@@ -133,10 +96,9 @@ class AuthRepository @Inject constructor(
         expiresIn: Int,
         userId: String,
         precondition: () -> Boolean = { true },
-        onInstalled: () -> Unit = {},
-    ): Boolean = synchronized(pendingLock) {
+    ): Install = synchronized(signInLock) {
         // Not while a setup creates its key record for the session it checked (see SessionKeyLock).
-        synchronized(io.wolftown.kaiku.data.keydevice.SessionKeyLock) { installLocked(serverUrl, accessToken, refreshToken, expiresIn, userId, precondition, onInstalled) }
+        synchronized(io.wolftown.kaiku.data.keydevice.SessionKeyLock) { installLocked(serverUrl, accessToken, refreshToken, expiresIn, userId, precondition) }
     }
 
     /**
@@ -153,21 +115,17 @@ class AuthRepository @Inject constructor(
         expiresIn: Int,
         userId: String,
         precondition: () -> Boolean,
-        onInstalled: () -> Unit,
-    ): Boolean {
+    ): Install {
         if (authState.session.value is AuthSession.LoggedIn || installRefused(serverUrl) || !precondition()) {
-            return false
+            return Install.REFUSED
         }
-        tokenStorage.saveTokens(
-            accessToken = accessToken,
-            refreshToken = refreshToken,
-            expiresIn = expiresIn,
-            userId = userId
-        )
-        onInstalled()
+        // A session that did not reach storage would be gone at the next start and live on at the server.
+        if (!tokenStorage.saveSession(null, accessToken, refreshToken, expiresIn, userId)) return Install.NOT_STORED
         authState.setLoggedIn(userId)
-        return true
+        return Install.DONE
     }
+
+    private enum class Install { DONE, REFUSED, NOT_STORED }
 
     /**
      * Completes a C27 sign-in attempt (SM1): [collect] is the attempt's `collect`
@@ -175,48 +133,20 @@ class AuthRepository @Inject constructor(
      * server the attempt was started on. Every rule of the single install point
      * applies: refused while a session runs, and only the latest sign-in, still
      * on [serverUrl], stores anything (a cancel, logout or newer sign-in while
-     * [collect] is in flight wins). If the server reports
-     * `password_change_required`, nothing is persisted: the session is kept in
-     * memory and [PasswordChangeRequiredException] is returned, and the
-     * [typedPassword] of a password attempt later becomes `current_password` in
-     * [completePasswordChange] (C4; without one the session is installed as is).
+     * [collect] is in flight wins).
      */
     suspend fun completeAttempt(
         serverUrl: String,
-        typedPassword: String?,
         collect: suspend () -> AuthResponse,
     ): Result<User> {
         signedInRefusal()?.let { return it }
         val attempt = invalidateLogin()
         if (tokenStorage.getServerUrl() != serverUrl) return supersededResult()
-        // A collected session that is neither installed, kept pending nor already ended.
+        // A collected session that is neither installed nor already ended.
         var unsettled: AuthResponse? = null
         return try {
             val authResponse = collect()
             unsettled = authResponse
-
-            if (authResponse.passwordChangeRequired && typedPassword != null) {
-                val pending = PendingPasswordChange(
-                    serverUrl = serverUrl,
-                    accessToken = authResponse.accessToken,
-                    refreshToken = authResponse.refreshToken,
-                    expiresIn = authResponse.expiresIn,
-                    currentPassword = typedPassword
-                )
-                val installed = synchronized(pendingLock) {
-                    // Not kept when it could never be installed (a setup of this phone runs, or its
-                    // key waits on another server): nothing is changed on this server.
-                    if (loginAttempt == attempt && tokenStorage.getServerUrl() == serverUrl && !installRefused(serverUrl)) {
-                        pendingPasswordChange = pending
-                        true
-                    } else {
-                        false
-                    }
-                }
-                unsettled = null
-                if (!installed) return superseded(serverUrl, authResponse)
-                return Result.failure(PasswordChangeRequiredException())
-            }
 
             // Server switched while the attempt was collected: don't send server A's
             // token anywhere else (the minted session is ended on A), and leave B alone.
@@ -231,12 +161,12 @@ class AuthRepository @Inject constructor(
 
             // Persist only for the latest attempt and the server it went to: a
             // server change mid-attempt must not store server A's tokens under B.
-            val persisted = installSession(
+            val install = installSession(
                 serverUrl, authResponse.accessToken, authResponse.refreshToken, authResponse.expiresIn, user.id,
                 precondition = { loginAttempt == attempt && tokenStorage.getServerUrl() == serverUrl },
             )
             unsettled = null
-            if (!persisted) return superseded(serverUrl, authResponse)
+            if (install != Install.DONE) return superseded(serverUrl, authResponse, install)
             Result.success(user)
         } catch (e: CancellationException) {
             // Cancelled while the profile loaded or the old teardown ran: the minted session is ended.
@@ -246,7 +176,7 @@ class AuthRepository @Inject constructor(
             unsettled?.let { endUnused(serverUrl, it) }
             // Only the latest attempt may clear, and never under a running session: a stale
             // sign-in failing late must not wipe the session a newer one stored meanwhile.
-            synchronized(pendingLock) {
+            synchronized(signInLock) {
                 if (loginAttempt == attempt && tokenStorage.getServerUrl() == serverUrl &&
                     authState.session.value !is AuthSession.LoggedIn
                 ) {
@@ -258,14 +188,20 @@ class AuthRepository @Inject constructor(
     }
 
     /** A collected session that is not installed is ended on its server, so none is left live. */
-    private suspend fun superseded(serverUrl: String, auth: AuthResponse): Result<User> {
+    private suspend fun superseded(serverUrl: String, auth: AuthResponse, install: Install = Install.REFUSED): Result<User> {
         endUnused(serverUrl, auth)
-        return notInstalled(serverUrl)
+        return notInstalled(serverUrl, install)
     }
 
-    /** Why a sign-in on [serverUrl] was not installed: this phone's key waits on another server, or it was superseded. */
-    private fun notInstalled(serverUrl: String): Result<User> =
-        if (keyDevicePolicy.refusesSignInOn(serverUrl)) Result.failure(KeyOnOtherServerException()) else supersededResult()
+    /**
+     * Why a sign-in on [serverUrl] was not installed: it could not be stored, this phone's key
+     * waits on another server, or it was superseded.
+     */
+    private fun notInstalled(serverUrl: String, install: Install): Result<User> = when {
+        install == Install.NOT_STORED -> Result.failure(SessionNotStoredException())
+        keyDevicePolicy.refusesSignInOn(serverUrl) -> Result.failure(KeyOnOtherServerException())
+        else -> supersededResult()
+    }
 
     /** False while a session runs: a passkey sign-in then starts nothing. */
     fun canStartSignIn(): Boolean = signedInRefusal() == null
@@ -292,13 +228,13 @@ class AuthRepository @Inject constructor(
         return try {
             val user = authApi.authenticatedGetMe(authResponse.accessToken, serverUrl)
             sessionTeardown.awaitIdle()
-            val persisted = installSession(
+            val install = installSession(
                 serverUrl, authResponse.accessToken, authResponse.refreshToken, authResponse.expiresIn, user.id,
                 precondition = { loginAttempt == attempt && tokenStorage.getServerUrl() == serverUrl },
             )
-            if (!persisted) {
+            if (install != Install.DONE) {
                 endUnused(serverUrl, authResponse)
-                notInstalled(serverUrl)
+                notInstalled(serverUrl, install)
             } else {
                 Result.success(user)
             }
@@ -335,84 +271,6 @@ class AuthRepository @Inject constructor(
     }
 
     /**
-     * Sets the user's own password for the pending login, then completes it:
-     * `POST /auth/me/password`, `GET /auth/me`, persist the tokens, log in.
-     * The pending state is cleared on success. Fails with
-     * [IllegalStateException] if no password change is pending, or if it was
-     * cancelled or replaced while a request was in flight: then nothing is
-     * persisted and the user is not logged in. The requests go only to the
-     * server that issued the pending session; if the configured server changed
-     * meanwhile, the pending change is dropped and nothing is sent.
-     */
-    suspend fun completePasswordChange(newPassword: String): Result<User> {
-        signedInRefusal()?.let { return it }
-        val pending = pendingPasswordChange
-            ?: return Result.failure(IllegalStateException("No password change pending"))
-        if (!isSameServer(pending)) {
-            replacePendingIf(pending, null)
-            return cancelledResult()
-        }
-        // The session could never be installed (a setup of this phone runs, or its key waits on
-        // another server): the password there is not changed and the session is ended.
-        if (installRefused(pending.serverUrl)) {
-            if (replacePendingIf(pending, null)) endUnused(pending.serverUrl, pending.asResponse())
-            return if (keyDevicePolicy.refusesSignInOn(pending.serverUrl)) Result.failure(KeyOnOtherServerException()) else cancelledResult()
-        }
-        return try {
-            authApi.changePassword(pending.serverUrl, pending.accessToken, pending.currentPassword, newPassword)
-            // The new password is now the current one: a retry after a failed
-            // getMe must not send the old temporary password again.
-            val changed = pending.copy(currentPassword = newPassword)
-            if (!replacePendingIf(pending, changed)) return cancelledResult()
-            if (!isSameServer(pending)) {
-                replacePendingIf(changed, null)
-                return cancelledResult()
-            }
-
-            val user = authApi.authenticatedGetMe(pending.accessToken, pending.serverUrl)
-
-            // The previous session's teardown finishes before this one starts.
-            sessionTeardown.awaitIdle()
-
-            // Check and persist under the lock: a cancel can't slip in between.
-            val persisted = installSession(
-                pending.serverUrl, pending.accessToken, pending.refreshToken, pending.expiresIn, user.id,
-                precondition = { pendingPasswordChange === changed && isSameServer(pending) },
-                onInstalled = { pendingPasswordChange = null },
-            )
-            if (!persisted) {
-                // Refused because a setup of this phone runs or its key waits on another server: the
-                // session that server minted is ended, and nothing of it stays pending.
-                if (installRefused(pending.serverUrl)) {
-                    if (replacePendingIf(changed, null)) endUnused(pending.serverUrl, pending.asResponse())
-                    return if (keyDevicePolicy.refusesSignInOn(pending.serverUrl)) Result.failure(KeyOnOtherServerException()) else cancelledResult()
-                }
-                return cancelledResult()
-            }
-            Result.success(user)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
-    }
-
-    /** The pending session's tokens, to end it on its server. */
-    private fun PendingPasswordChange.asResponse() =
-        AuthResponse(accessToken = accessToken, refreshToken = refreshToken, expiresIn = expiresIn, tokenType = "Bearer")
-
-    private fun isSameServer(pending: PendingPasswordChange): Boolean =
-        tokenStorage.getServerUrl() == pending.serverUrl
-
-    private fun cancelledResult(): Result<User> =
-        Result.failure(IllegalStateException("Password change was cancelled"))
-
-    /** Drops the pending password change (Back on the change-password screen). */
-    fun cancelPasswordChange() {
-        invalidateLogin()
-    }
-
-    /**
      * F8: registration makes an account without a session; the answer is a
      * 30-minute ticket that binds this phone as the account's key (the setup
      * flow claims with it and then signs in with the key).
@@ -424,10 +282,12 @@ class AuthRepository @Inject constructor(
         displayName: String?,
         /** The server the registration is made on; its ticket belongs to it alone. */
         origin: String,
+        /** The server's own setup code, for its first account. */
+        setupCode: String? = null,
     ): Result<RegistrationTicket> {
         signedInRefusal()?.let { return Result.failure(it.exceptionOrNull()!!) }
         return try {
-            Result.success(authApi.register(username, password, email, displayName, origin))
+            Result.success(authApi.register(username, password, email, displayName, origin, setupCode))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -477,10 +337,9 @@ class AuthRepository @Inject constructor(
         if (only != null && authState.session.value != only) return
         invalidateLogin()
         val session = authState.session.value as? AuthSession.LoggedIn
-        val generation = tokenStorage.getSessionGeneration()
-        val serverUrl = tokenStorage.getServerUrl()
-        val capturedAccess = tokenStorage.getAccessToken()
-        val capturedRefresh = tokenStorage.getRefreshToken()
+        val captured = tokenStorage.sessionNow()
+        val generation = captured.generation
+        val serverUrl = captured.serverUrl
 
         // First step, while the captured session's tokens still authenticate the DELETE.
         // A key device keeps its subscription (C19 amendment 3).
@@ -489,18 +348,10 @@ class AuthRepository @Inject constructor(
         sessionTeardown.tearDown(session?.sessionId).join()
 
         // The captured session's tokens, rotated if a refresh ran meanwhile.
-        // Read between two generation checks: a login landing in between
-        // changes the generation, and then the captured tokens are kept.
-        var access = capturedAccess
-        var refresh = capturedRefresh
-        if (tokenStorage.getSessionGeneration() == generation) {
-            val rotatedAccess = tokenStorage.getAccessToken()
-            val rotatedRefresh = tokenStorage.getRefreshToken()
-            if (tokenStorage.getSessionGeneration() == generation) {
-                access = rotatedAccess ?: capturedAccess
-                refresh = rotatedRefresh ?: capturedRefresh
-            }
-        }
+        // A login landing in between changes the generation, and then the captured tokens are kept.
+        val rotated = tokenStorage.sessionNow().takeIf { it.generation == generation }
+        val access = rotated?.accessToken ?: captured.accessToken
+        val refresh = rotated?.refreshToken ?: captured.refreshToken
 
         try {
             val finished = withTimeoutOrNull(SERVER_LOGOUT_TIMEOUT_MS) {
@@ -558,7 +409,7 @@ class AuthRepository @Inject constructor(
      * was accepted and its session is installed ([installDeviceSession]); with a
      * session on another server the sign-in is refused (null).
      */
-    fun beginDeviceSignIn(keyOrigin: String): DeviceSignInStart? = synchronized(pendingLock) {
+    fun beginDeviceSignIn(keyOrigin: String): DeviceSignInStart? = synchronized(signInLock) {
         val session = authState.session.value
         val saved = tokenStorage.getServerUrl()
         val sameServer = saved?.let(KaikuPayloads::canonicalOrigin) == keyOrigin
@@ -566,7 +417,6 @@ class AuthRepository @Inject constructor(
         val serverUrl = if (sameServer) saved!! else keyOrigin
         // A sign-in of its own: an older sign-in still in flight can no longer install or
         // clear anything, and two overlapping device sign-ins never both install.
-        pendingPasswordChange = null
         DeviceSignInStart(++loginAttempt, serverUrl, session, addressBefore = saved)
     }
 
@@ -609,7 +459,7 @@ class AuthRepository @Inject constructor(
             var replacedAccess: String? = null
             var stored = true
             // Not while a setup creates its key record for the session it checked (see SessionKeyLock).
-            val installed = synchronized(pendingLock) { synchronized(io.wolftown.kaiku.data.keydevice.SessionKeyLock) {
+            val installed = synchronized(signInLock) { synchronized(io.wolftown.kaiku.data.keydevice.SessionKeyLock) {
                 val unchanged = loginAttempt == start.attempt &&
                     tokenStorage.getServerUrl() == start.addressBefore &&
                     authState.session.value == start.session &&
@@ -631,7 +481,7 @@ class AuthRepository @Inject constructor(
             settled = true
             if (!installed) {
                 endUnused(serverUrl, auth)
-                return Result.failure(IllegalStateException(if (stored) "Device sign-in was cancelled or superseded" else "Device session not stored"))
+                return Result.failure(if (stored) IllegalStateException("Device sign-in was cancelled or superseded") else SessionNotStoredException())
             }
             // The new session is installed: ending the replaced one runs to the end even if the
             // caller is cancelled now, and never turns the installed sign-in into a failure.
@@ -678,6 +528,9 @@ class DeviceSignInStart internal constructor(
  * own sign-in there; that setup is finished, or the phone is removed as a key there, first.
  */
 class KeyOnOtherServerException : IllegalStateException("This phone is a key for another server")
+
+/** A sign-in went through, but its session could not be stored on this phone; it was ended on the server. */
+class SessionNotStoredException : IllegalStateException("Session not stored")
 
 /** A sign-in was refused because a session is running; sign out first. */
 class AlreadySignedInException : IllegalStateException("A session is running; sign out first")
