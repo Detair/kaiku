@@ -431,7 +431,6 @@ async fn existing_links_get_the_issuer_of_their_provider(pool: PgPool) {
             true,
         ),
         ("gone", "https://first.example", false),
-        ("gone", "https://first.example", false),
         ("gone", "", false),
     ] {
         let found = vc_server::db::find_linked_identity(&mut *conn, slug, issuer, "sub-1")
