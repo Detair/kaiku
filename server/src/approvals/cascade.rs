@@ -14,15 +14,13 @@
 //! Lock order (B.7): the callers hold the account lock; then sessions (rows ended here), then
 //! grants and enrolments (the session cascade), then challenges, attempts and requests. Every
 //! other path that writes these sessions either holds the same account lock (sign-in, collect,
-//! the other revocations and factor changes, a logout of more than one session) or touches a
-//! single session row and nothing that is locked here before sessions (refresh, a logout of one
-//! session).
+//! the other revocations and factor changes, a logout) or touches a single session row and nothing
+//! that is locked here before sessions (refresh).
 //!
 //! The session cascade deliberately leaves challenges alone: a `device_stepup` challenge is
 //! answerable only from its requesting session (re-read live under the account lock), and an
 //! `enroll`/`enroll_pop` effect re-checks its enrolment's state under the lock. Paths that end
-//! sessions without the account lock (refresh, a logout of one session) therefore never lock
-//! challenge rows.
+//! sessions without the account lock (refresh) therefore never lock challenge rows.
 
 use sqlx::PgConnection;
 use uuid::Uuid;

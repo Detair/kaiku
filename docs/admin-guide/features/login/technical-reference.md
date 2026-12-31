@@ -1499,12 +1499,13 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
 login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
 session → challenge → attempt; the PC side (collect, TOTP step) locks the attempt's account →
 attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessions end` and the
-session end of an account deletion take the account lock before their sessions, and so does a logout
-that names two sessions. Refresh and a logout of one session do not take the account lock and touch
-only that session's row, its grants and enrolments. A PC's enrolment confirmation locks the
-enrolment row before it locks its own session row. A logout of that same session, or its end for a
-reused refresh token, in the same moment can therefore wait in a cycle with it; the database then
-ends one of the two requests with an error (500) and the other completes. The cascades of a revoked
+session end of an account deletion take the account lock before their sessions, and so does every
+logout. Refresh does not take the account lock and touches only its session's row, that session's
+grants and enrolments. A PC's enrolment confirmation locks the enrolment row before it locks its own
+session row. The end of that same session for a reused refresh token in the same moment can
+therefore wait in a cycle with it; the database then ends one of the two requests with an error
+(500) and the other completes. A logout cannot: it and the confirmation take the account lock
+first. The cascades of a revoked
 key device and of an ended factor generation run under the account lock of their cause and lock, in
 this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
 collect that holds the same account lock (account → attempt → new session) can therefore neither
@@ -1512,8 +1513,8 @@ interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conf
 so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key inserts (notices,
 events, sessions), which removed a class of deadlocks. Every deadlock that was fixed had been
 reproduced (`40P01`) and is pinned by a test (implementation notes); the cycle of an enrolment
-confirmation with the end of its own session, described above, is not fixed and not pinned by a
-test.
+confirmation with the end of its own session for a reused refresh token, described above, is not
+fixed and not pinned by a test.
 
 ## 13. Per-account counters
 

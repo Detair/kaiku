@@ -290,6 +290,76 @@ async fn own_from_a_pc_rechecks_session_and_passkey_at_confirm(pool: PgPool) {
     assert_eq!(state, "expired");
 }
 
+/// A PC signs out while it confirms an enrolment it issued: the two requests
+/// go one after the other and neither fails in the database. A test-only
+/// trigger holds the logout right after it ended the session, until the
+/// confirmation is on its way.
+#[sqlx::test]
+async fn sign_out_and_confirm_from_one_pc_never_wait_in_a_cycle(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, _) = create_test_user(&pool).await;
+    let (sid, _, token) = passkey_pc(&pool, &app, user).await;
+    grant_step_up(&pool, sid, "enrollment.issue", "").await;
+    let (s, issued) = call(&app, Method::POST, "/auth/enrollments", &token, json!({})).await;
+    assert_eq!(s, 201, "{issued}");
+    let phone = Phone::new();
+    let (s, claimed) = claim_with(
+        &app,
+        issued["setup_token"].as_str().unwrap(),
+        &phone,
+        "Pixel 9",
+        good(),
+        "per_use",
+    )
+    .await;
+    assert_eq!(s, 201, "{claimed}");
+    for sql in [
+        "CREATE FUNCTION test_hold_logout() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(7312); RETURN NEW; END $$",
+        "CREATE TRIGGER test_hold_logout AFTER UPDATE OF ended_at ON sessions
+         FOR EACH ROW WHEN (NEW.end_reason = 'logout') EXECUTE FUNCTION test_hold_logout()",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(7312)")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let id = issued["enrollment_id"].as_str().unwrap();
+    let confirm_uri = format!("/auth/enrollments/{id}/confirm");
+    let ((out, out_body), (confirm, confirm_body), ()) = tokio::join!(
+        call(&app, Method::POST, "/auth/logout", &token, json!({})),
+        async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            call(
+                &app,
+                Method::POST,
+                &confirm_uri,
+                &token,
+                json!({"code": claimed["code"]}),
+            )
+            .await
+        },
+        async {
+            super::helpers::wait_for_lock_waiters(&pool, 2).await;
+            holder.commit().await.unwrap();
+        }
+    );
+    assert_eq!(out, 200, "{out_body}");
+    assert_eq!(
+        (confirm, confirm_body["error"].as_str()),
+        (409, Some("ENROLLMENT_STATE")),
+        "{confirm_body}"
+    );
+    let state: String = sqlx::query_scalar("SELECT state FROM enrollments WHERE id = $1::uuid")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "expired");
+}
+
 #[sqlx::test]
 async fn any_admin_can_cancel_an_admin_enrolment(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
