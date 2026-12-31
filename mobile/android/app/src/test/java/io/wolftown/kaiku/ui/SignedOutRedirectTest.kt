@@ -9,6 +9,12 @@ import org.junit.Test
 /** The navigation of a signed-out phone goes by its entry, at every route. */
 class SignedOutRedirectTest {
 
+    @Test fun `a setup link waits for a running ceremony`() {
+        for (route in CEREMONY_ROUTES + SETUP_FLOW_ROUTE) assertEquals(route, false, setupLinkOpensOver(route))
+        assertEquals(false, setupLinkOpensOver(null))
+        for (route in listOf("login", "home", SETUP_PENDING_ROUTE)) assertEquals(route, true, setupLinkOpensOver(route))
+    }
+
     private val routes = listOf(
         "server_url", "login", "register", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
         SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE, "home", "settings", SECURITY_SETTINGS_ROUTE,

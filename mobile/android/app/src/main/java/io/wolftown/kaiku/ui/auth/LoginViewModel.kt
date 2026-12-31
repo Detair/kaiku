@@ -211,6 +211,7 @@ class LoginViewModel @Inject constructor(
 @StringRes
 fun passkeyErrorRes(e: Throwable): Int = when (e) {
     is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> R.string.auth_key_on_other_server
+    is io.wolftown.kaiku.data.repository.SessionNotStoredException -> R.string.auth_login_not_saved
     PasskeyFailure.NoCredential -> R.string.passkeys_android_none_on_device
     PasskeyFailure.NotAssociated -> R.string.passkeys_android_not_set_up_for_app
     PasskeyFailure.WrongServer -> R.string.passkeys_error_wrong_server

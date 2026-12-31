@@ -233,6 +233,29 @@ class LoginAttemptViewModelTest {
         )
     }
 
+    /** The first collect made the session, its answer got lost, and the repeat finds the attempt used up. */
+    @Test fun `an attempt already used up says that the answer got lost`() = runTest {
+        api.polls += { attempt("a-qr", "qr", state = AttemptState.APPROVED) }
+        coEvery { repo.completeAttempt(any(), any()) } returnsMany listOf(
+            Result.failure(java.io.IOException("lost")),
+            Result.failure(apiError(410, "LOGIN_ATTEMPT_ENDED", ApiErrorFields(state = "consumed"))),
+        )
+        val v = vm()
+        v.startQr()
+        advanceUntilIdle()
+        assertEquals(LoginAttemptUi.Ended(R.string.auth_phone_ended_consumed, AttemptVia.OTHER_PHONE), v.state.value.screen)
+    }
+
+    @Test fun `a collected session that cannot be stored ends the attempt and says so`() = runTest {
+        api.polls += { attempt("a-qr", "qr", state = AttemptState.APPROVED) }
+        coEvery { repo.completeAttempt(any(), any()) } returns
+            Result.failure(io.wolftown.kaiku.data.repository.SessionNotStoredException())
+        val v = vm()
+        v.startQr()
+        advanceUntilIdle()
+        assertEquals(LoginAttemptUi.Ended(R.string.auth_login_not_saved, AttemptVia.OTHER_PHONE), v.state.value.screen)
+    }
+
     @Test fun `too many attempts says how long to wait`() = runTest {
         api.loginFailure = apiError(429, "TOO_MANY_ATTEMPTS", ApiErrorFields(retryAfterSeconds = 300))
         val v = vm()

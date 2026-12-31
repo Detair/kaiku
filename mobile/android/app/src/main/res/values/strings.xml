@@ -58,6 +58,8 @@
     <string name="auth_phone_ended_reported">The sign-in was stopped on your phone (\"I didn\'t start this\").</string>
     <string name="auth_phone_ended_cancelled">The sign-in was cancelled.</string>
     <string name="auth_phone_ended_expired">The sign-in code ran out of time.</string>
+    <string name="auth_phone_ended_consumed">The sign-in was confirmed, but the server\'s answer did not reach this phone. Please sign in again. The unused one can be ended in the security settings, under sessions.</string>
+    <string name="auth_login_not_saved">Kaiku could not save the sign-in on this phone. If the storage is full, free up some space, then sign in again.</string>
     <string name="auth_phone_ended_failed">The sign-in did not finish. Please try again.</string>
     <string name="auth_totp_title">Authenticator code</string>
     <string name="auth_totp_body">Type the code from your authenticator app.</string>

@@ -197,7 +197,6 @@ dependencies {
 
     // OkHttp
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
-    implementation("com.squareup.okhttp3:logging-interceptor:5.5.1")
 
     // Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")

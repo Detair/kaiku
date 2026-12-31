@@ -12,6 +12,7 @@ import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.LoginAttemptApi
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
+import io.wolftown.kaiku.data.repository.SessionNotStoredException
 import io.wolftown.kaiku.di.AuthCoroutineScope
 import io.wolftown.kaiku.domain.model.AttemptState
 import io.wolftown.kaiku.domain.model.AuthResponse
@@ -397,9 +398,9 @@ class LoginAttemptViewModel @Inject constructor(
                 when (polled.state) {
                     AttemptState.OPEN, AttemptState.CLAIMED -> refreshQr(a, polled.qr?.payload)
                     AttemptState.APPROVED -> return@launch collect(a)
-                    AttemptState.DENIED, AttemptState.REPORTED, AttemptState.CANCELLED, AttemptState.EXPIRED ->
+                    AttemptState.DENIED, AttemptState.REPORTED, AttemptState.CANCELLED, AttemptState.EXPIRED, AttemptState.CONSUMED ->
                         return@launch end(a, polled.state)
-                    AttemptState.CONSUMED, AttemptState.UNKNOWN -> return@launch end(a, null)
+                    AttemptState.UNKNOWN -> return@launch end(a, null)
                 }
             }
         }
@@ -444,11 +445,9 @@ class LoginAttemptViewModel @Inject constructor(
                 _state.update { it.copy(screen = null, busy = false, signedIn = true) }
             }
             // This phone is a key for another server: the attempt ends and says why.
-            !totp && e is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> {
-                current = null
-                _state.update { it.copy(screen = LoginAttemptUi.Ended(R.string.auth_key_on_other_server, a.via), busy = false) }
-                pollJob?.cancel()
-            }
+            !totp && e is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> endWith(a, R.string.auth_key_on_other_server)
+            // The attempt is used up, but its session could not be saved here (it was ended again).
+            e is SessionNotStoredException -> endWith(a, R.string.auth_login_not_saved)
             e is ApiException && isUnknown(e) -> end(a, AttemptState.EXPIRED)
             e is ApiException && isEnded(e) -> end(a, endedState(e))
             !totp && e is ApiException && e.normalizedCode == "LOGIN_ATTEMPT_NOT_READY" -> {
@@ -468,9 +467,12 @@ class LoginAttemptViewModel @Inject constructor(
     }
 
     private fun end(a: Attempt, state: AttemptState?) {
-        if (current !== a) return
+        if (current === a) endWith(a, endedText(state))
+    }
+
+    private fun endWith(a: Attempt, @StringRes msg: Int) {
         current = null
-        _state.update { it.copy(screen = LoginAttemptUi.Ended(endedText(state), a.via), busy = false) }
+        _state.update { it.copy(screen = LoginAttemptUi.Ended(msg, a.via), busy = false) }
         pollJob?.cancel()
     }
 
@@ -511,6 +513,8 @@ class LoginAttemptViewModel @Inject constructor(
         AttemptState.REPORTED -> R.string.auth_phone_ended_reported
         AttemptState.CANCELLED -> R.string.auth_phone_ended_cancelled
         AttemptState.EXPIRED -> R.string.auth_phone_ended_expired
+        // The session was made, but its answer never arrived here: nobody holds it.
+        AttemptState.CONSUMED -> R.string.auth_phone_ended_consumed
         else -> R.string.auth_phone_ended_failed
     }
 }

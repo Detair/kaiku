@@ -115,7 +115,7 @@ fun KaikuNavGraph(
     // A setup code from a link, the scanner or this app's own registration (L2-A15).
     val pendingSetup by PendingSetupLinks.pending.collectAsState()
     LaunchedEffect(pendingSetup, currentRoute) {
-        if (pendingSetup != null && currentRoute != null && currentRoute != SETUP_FLOW_ROUTE) {
+        if (pendingSetup != null && setupLinkOpensOver(currentRoute)) {
             // One setup screen: the waiting screen, if it is open, gives way to it.
             navController.navigate(SETUP_FLOW_ROUTE) {
                 popUpTo(SETUP_PENDING_ROUTE) { inclusive = true }
@@ -554,6 +554,13 @@ const val OPEN_REQUEST_ROUTE = "open_request"
 val CEREMONY_ROUTES = setOf(
     SCAN_ROUTE, APPROVE_LOGIN_ROUTE, ADD_PHONE_ROUTE, CONFIRM_RENEW_ROUTE, "admin/user/{userId}/setup",
 )
+
+/**
+ * Whether a waiting setup link may open its screen over [route]: not before the first route is
+ * known, not over itself, and never over a running ceremony (it follows once that ends).
+ */
+internal fun setupLinkOpensOver(route: String?): Boolean =
+    route != null && route != SETUP_FLOW_ROUTE && route !in CEREMONY_ROUTES
 
 /** The small admin area on the admin's own key phone (F5c, coordinator call 1). */
 const val ADMIN_ROUTE = "admin"
