@@ -942,9 +942,9 @@ pub async fn oidc_callback(
         return Ok(request_factor_callback(&state, &flow_state, code).await);
     }
 
-    // Exchange code for tokens (also verifies ID token nonce for OIDC providers)
-    let access_token = match oidc_manager
-        .exchange_code(
+    // Exchange the code and establish who signed in at the provider.
+    let user_info = match oidc_manager
+        .identify(
             &flow_state.slug,
             code,
             &flow_state.pkce_verifier,
@@ -953,21 +953,9 @@ pub async fn oidc_callback(
         )
         .await
     {
-        Ok((access_token, _id_token)) => access_token,
-        Err(e) => {
-            tracing::warn!(error = %e, provider = %flow_state.slug, "OIDC code exchange failed");
-            return Ok(flow_failure_response(&flow_state, OIDC_EXCHANGE_FAILED));
-        }
-    };
-
-    // Extract user info
-    let user_info = match oidc_manager
-        .extract_user_info(&flow_state.slug, &access_token)
-        .await
-    {
         Ok(user_info) => user_info,
         Err(e) => {
-            tracing::warn!(error = %e, provider = %flow_state.slug, "Failed to extract OIDC user info");
+            tracing::warn!(error = %e, provider = %flow_state.slug, "OIDC code exchange failed");
             return Ok(flow_failure_response(&flow_state, OIDC_EXCHANGE_FAILED));
         }
     };
@@ -1165,8 +1153,8 @@ async fn request_factor_callback(
         )
         .await
     {
-        Ok((_, Some((_, claims)))) => claims,
-        Ok((_, None)) => {
+        Ok(Some(claims)) => claims,
+        Ok(None) => {
             tracing::info!(provider = %flow_state.slug, "request factor needs an ID token");
             return flow_failure_response(flow_state, OIDC_EXCHANGE_FAILED);
         }

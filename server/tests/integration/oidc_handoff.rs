@@ -419,6 +419,84 @@ async fn android_oidc_gets_code_only(pool: PgPool) {
     assert_eq!(resp.status().as_u16(), 202);
 }
 
+/// A provider found by discovery proves the identity with its ID token: no
+/// ID token, one for another flow or key, or a user info that names someone
+/// else fails the exchange, for a sign-in and for a link.
+#[sqlx::test]
+async fn the_identity_comes_from_the_verified_id_token(pool: PgPool) {
+    use super::oidc_mock::NextToken;
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-proven").await;
+    linked_user(&ctx, "sub-named").await;
+    let (sid, token) =
+        super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
+    let proven = || fresh("sub-proven");
+    for (what, next) in [
+        (
+            "no ID token",
+            NextToken {
+                no_id_token: true,
+                ..proven()
+            },
+        ),
+        (
+            "another subject",
+            NextToken {
+                userinfo_sub: Some("sub-named".to_string()),
+                ..proven()
+            },
+        ),
+        (
+            "another nonce",
+            NextToken {
+                nonce_override: Some("other".to_string()),
+                ..proven()
+            },
+        ),
+        (
+            "another key",
+            NextToken {
+                sign_with_other_key: true,
+                ..proven()
+            },
+        ),
+    ] {
+        let (url, _) = provider_url(&ctx).await;
+        issue(&ctx, next.clone());
+        let html = callback_response(&url).await.text().await.unwrap();
+        let fields = form_fields(&html);
+        assert_eq!(
+            fields.get("error").map(String::as_str),
+            Some("OIDC_EXCHANGE_FAILED"),
+            "{what}"
+        );
+        assert!(!fields.contains_key("code"), "{what}");
+
+        super::helpers::grant_step_up(&ctx.pool, sid, "identity.link", "").await;
+        let resp = client()
+            .get(format!(
+                "{}/auth/me/identities/authorize/{}?response=json",
+                ctx.server.url, ctx.slug
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        let body: Value = resp.json().await.unwrap();
+        let html = callback_response(body["url"].as_str().unwrap())
+            .await
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            html.contains("\"error_code\":\"OIDC_EXCHANGE_FAILED\""),
+            "{what}: {html}"
+        );
+    }
+    let (_, fields) = handoff(&ctx, "sub-proven").await;
+    assert!(fields.contains_key("code"), "the unchanged answer signs in");
+}
+
 /// Unlink `user`'s only identity through the API from a fresh full session.
 async fn unlink(ctx: &Ctx, user: Uuid) -> Uuid {
     let (sid, token) =

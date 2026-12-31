@@ -307,7 +307,7 @@ async fn test_manager_exchange_code_unknown_provider() {
     let manager = OidcProviderManager::new(key);
 
     let result = manager
-        .exchange_code(
+        .identify(
             "nonexistent",
             "code",
             "verifier",

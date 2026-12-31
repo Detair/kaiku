@@ -60,10 +60,14 @@ static OTHER_KEY: LazyLock<(String, String, String)> = LazyLock::new(rsa_key);
 /// overridden) the nonce from the authorize request are filled in by the mock.
 #[derive(Clone, Default)]
 pub(super) struct NextToken {
-    sub: String,
+    pub(super) sub: String,
     pub(super) auth_time: Option<i64>,
-    nonce_override: Option<String>,
-    sign_with_other_key: bool,
+    pub(super) nonce_override: Option<String>,
+    pub(super) sign_with_other_key: bool,
+    /// Answer the exchange without an ID token.
+    pub(super) no_id_token: bool,
+    /// The user info names this subject instead of the ID token's.
+    pub(super) userinfo_sub: Option<String>,
 }
 
 #[derive(Clone)]
@@ -155,16 +159,20 @@ async fn token(
     };
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).expect("key");
     let id_token = jsonwebtoken::encode(&header, &claims, &key).expect("sign");
-    Json(json!({
+    let mut answer = json!({
         "access_token": "mock-access-token",
         "token_type": "Bearer",
         "expires_in": 300,
-        "id_token": id_token,
-    }))
+    });
+    if !next.no_id_token {
+        answer["id_token"] = json!(id_token);
+    }
+    Json(answer)
 }
 
 async fn userinfo(State(mock): State<MockState>) -> Json<Value> {
-    Json(json!({ "sub": next_token(&mock).sub }))
+    let next = next_token(&mock);
+    Json(json!({ "sub": next.userinfo_sub.unwrap_or(next.sub) }))
 }
 
 pub(super) struct Ctx {

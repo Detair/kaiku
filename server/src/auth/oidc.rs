@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
@@ -38,10 +39,12 @@ type DiscoveredClient = CoreClient<
     EndpointMaybeSet,
 >;
 
-/// User info extracted from an OIDC/OAuth2 provider.
+/// The identity a provider proved for one finished flow.
 #[derive(Debug, Clone)]
 pub struct OidcUserInfo {
-    /// Provider-specific subject identifier.
+    /// Provider-specific subject identifier: the `sub` of the verified ID
+    /// token, or the user-info subject of a manual `OAuth2` provider, which
+    /// has no ID token.
     pub subject: String,
     /// User's email address.
     pub email: Option<String>,
@@ -383,7 +386,7 @@ struct CachedProvider {
 
 /// Manages OIDC/OAuth2 providers loaded from the database.
 pub struct OidcProviderManager {
-    providers: RwLock<HashMap<String, CachedProvider>>,
+    providers: RwLock<HashMap<String, Arc<CachedProvider>>>,
     encryption_key: Vec<u8>,
     http_client: OidcHttpClient,
 }
@@ -442,7 +445,7 @@ impl OidcProviderManager {
             match self.build_cached_provider(row).await {
                 Ok(cached) => {
                     info!(slug = %cached.row.slug, "Loaded OIDC provider");
-                    map.insert(cached.row.slug.clone(), cached);
+                    map.insert(cached.row.slug.clone(), Arc::new(cached));
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to load OIDC provider, skipping");
@@ -493,6 +496,17 @@ impl OidcProviderManager {
         );
 
         Ok(client)
+    }
+
+    /// The loaded provider `slug`. One flow step works on one snapshot, also
+    /// when an admin changes the provider meanwhile.
+    async fn provider(&self, slug: &str) -> anyhow::Result<Arc<CachedProvider>> {
+        self.providers
+            .read()
+            .await
+            .get(slug)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Provider not found: {slug}"))
     }
 
     /// Get a provider's row by slug.
@@ -546,10 +560,7 @@ impl OidcProviderManager {
         redirect_uri: &str,
         force_login: bool,
     ) -> anyhow::Result<(String, String, String, String)> {
-        let providers = self.providers.read().await;
-        let cached = providers
-            .get(slug)
-            .ok_or_else(|| anyhow::anyhow!("Provider not found: {slug}"))?;
+        let cached = self.provider(slug).await?;
 
         let (pkce_challenge, pkce_verifier) = PkceCodeChallenge::new_random_sha256();
         let state = CsrfToken::new_random();
@@ -611,26 +622,35 @@ impl OidcProviderManager {
         ))
     }
 
-    /// Exchange an authorization code for tokens.
+    /// Finish a flow: exchange the authorization code and establish who
+    /// signed in.
     ///
-    /// Returns the access token and optionally an ID token (for OIDC).
-    /// For OIDC discovery providers, the ID token's nonce is verified.
-    pub async fn exchange_code(
+    /// For a provider found by discovery the identity is the `sub` of the
+    /// verified ID token, and the user info must name the same one. A manual
+    /// `OAuth2` provider (GitHub) has no ID token; its user info names the
+    /// identity.
+    pub async fn identify(
         &self,
         slug: &str,
         code: &str,
         pkce_verifier: &str,
         redirect_uri: &str,
         nonce: &str,
-    ) -> anyhow::Result<(String, Option<String>)> {
-        let (access_token, id_token) = self
-            .exchange_code_verified(slug, code, pkce_verifier, redirect_uri, nonce)
+    ) -> anyhow::Result<OidcUserInfo> {
+        let cached = self.provider(slug).await?;
+        let (access_token, claims) = self
+            .exchange(&cached, code, pkce_verifier, redirect_uri, nonce)
             .await?;
-        Ok((access_token, id_token.map(|(raw, _)| raw)))
+        let user_info = self.user_info(&cached, &access_token).await?;
+        if claims.is_some_and(|c| c.subject != user_info.subject) {
+            anyhow::bail!("The user info names another subject than the ID token");
+        }
+        Ok(user_info)
     }
 
-    /// Like [`Self::exchange_code`], but also returns the verified ID token
-    /// claims (signature, issuer, audience, expiry and nonce checked).
+    /// Exchange an authorization code and return the verified ID token
+    /// claims (signature, issuer, audience, expiry and nonce checked);
+    /// `None` only for a manual `OAuth2` provider.
     pub async fn exchange_code_verified(
         &self,
         slug: &str,
@@ -638,12 +658,25 @@ impl OidcProviderManager {
         pkce_verifier: &str,
         redirect_uri: &str,
         nonce: &str,
-    ) -> anyhow::Result<(String, Option<(String, VerifiedIdClaims)>)> {
-        let providers = self.providers.read().await;
-        let cached = providers
-            .get(slug)
-            .ok_or_else(|| anyhow::anyhow!("Provider not found: {slug}"))?;
+    ) -> anyhow::Result<Option<VerifiedIdClaims>> {
+        let cached = self.provider(slug).await?;
+        let (_, claims) = self
+            .exchange(&cached, code, pkce_verifier, redirect_uri, nonce)
+            .await?;
+        Ok(claims)
+    }
 
+    /// The code exchange: the access token and the verified ID token claims.
+    /// A provider found by discovery must send an ID token.
+    async fn exchange(
+        &self,
+        cached: &CachedProvider,
+        code: &str,
+        pkce_verifier: &str,
+        redirect_uri: &str,
+        nonce: &str,
+    ) -> anyhow::Result<(String, Option<VerifiedIdClaims>)> {
+        let slug = &cached.row.slug;
         let verifier = PkceCodeVerifier::new(pkce_verifier.to_string());
 
         if let Some(ref client) = cached.oidc_client {
@@ -659,26 +692,22 @@ impl OidcProviderManager {
                 .await
                 .map_err(|e| anyhow::anyhow!("Token exchange failed: {e}"))?;
 
-            // Verify the ID token (incl. nonce) if present
-            let id_token = match token_response.extra_fields().id_token() {
-                Some(id_token) => {
-                    let verifier = client.id_token_verifier();
-                    let expected_nonce = Nonce::new(nonce.to_string());
-                    let claims = id_token
-                        .claims(&verifier, &expected_nonce)
-                        .map_err(|e| anyhow::anyhow!("ID token verification failed: {e}"))?;
-                    let verified = VerifiedIdClaims {
-                        subject: claims.subject().to_string(),
-                        auth_time: claims.auth_time(),
-                    };
-                    Some((id_token.to_string(), verified))
-                }
-                None => None,
+            // Verify the ID token (incl. nonce)
+            let id_token = token_response
+                .extra_fields()
+                .id_token()
+                .ok_or_else(|| anyhow::anyhow!("The provider sent no ID token"))?;
+            let claims = id_token
+                .claims(&client.id_token_verifier(), &Nonce::new(nonce.to_string()))
+                .map_err(|e| anyhow::anyhow!("ID token verification failed: {e}"))?;
+            let verified = VerifiedIdClaims {
+                subject: claims.subject().to_string(),
+                auth_time: claims.auth_time(),
             };
 
             let access_token = token_response.access_token().secret().clone();
 
-            Ok((access_token, id_token))
+            Ok((access_token, Some(verified)))
         } else {
             // Manual OAuth2 (GitHub etc.)
             let token_url = cached
@@ -719,17 +748,13 @@ impl OidcProviderManager {
         }
     }
 
-    /// Extract user info from the provider using access token.
-    pub async fn extract_user_info(
+    /// The provider's user info for `access_token`.
+    async fn user_info(
         &self,
-        slug: &str,
+        cached: &CachedProvider,
         access_token: &str,
     ) -> anyhow::Result<OidcUserInfo> {
-        let providers = self.providers.read().await;
-        let cached = providers
-            .get(slug)
-            .ok_or_else(|| anyhow::anyhow!("Provider not found: {slug}"))?;
-
+        let slug = &cached.row.slug;
         // Determine userinfo URL
         let userinfo_url = if let Some(ref url) = cached.row.userinfo_url {
             url.clone()
@@ -774,7 +799,8 @@ impl OidcProviderManager {
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("No OIDC client"))?;
 
-        // user_info returns Result because UserInfoUrl is MaybeSet
+        // user_info returns Result because UserInfoUrl is MaybeSet; the
+        // subject is compared with the ID token's in `identify`.
         let userinfo_endpoint = client
             .user_info(
                 openidconnect::AccessToken::new(access_token.to_string()),

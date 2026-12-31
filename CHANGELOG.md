@@ -210,6 +210,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a file with the access token in the address (`/api/messages/attachments/{id}/download?token=…`) still works for one more release but is deprecated; apps should send the `Authorization` header (now accepted on this route) or use `/api/messages/attachments/{id}/url`. The server no longer writes such a token into its request logs or traces.
 
 ### Security
+- For a sign-in provider that Kaiku sets up from its issuer address (OpenID Connect discovery), the identity now always comes from the signed ID token, and the provider's user info must name the same person. Such a provider needs the `openid` scope (the default). Providers with manual addresses, such as GitHub, are unchanged.
 - Switching off sign-in through providers also stops the provider sign-ins and links that are already on their way.
 - Unlinking a sign-in provider now ends at once the sign-ins that were made through it, and any that is still waiting for its confirmation. The security log says how many ended.
 - Desktop app on Linux: the D-Bus library is updated (RUSTSEC-2026-0724, RUSTSEC-2026-0740). A crafted message from another program of the same user could cut the app off from the desktop, so notifications and the screen share dialog stopped working until a restart, or make it use up to 3 GB of memory.
