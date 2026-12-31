@@ -68,6 +68,7 @@ mod observability_queries;
 mod oidc;
 mod oidc_flow_http;
 mod oidc_handoff;
+mod oidc_link;
 mod oidc_mock;
 mod optional_features;
 mod pages;

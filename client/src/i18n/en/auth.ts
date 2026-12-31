@@ -182,6 +182,7 @@ export const auth = {
   "auth.sso.accountNotFound": "No Kaiku account is linked to this sign-in. Ask your admin for an account, then link it under Settings.",
   "auth.sso.alreadyLinked": "That account is already linked to another Kaiku account.",
   "auth.sso.linkFailed": "Linking failed. Please try again.",
+  "auth.sso.linkInvalid": "Linking could not be completed. Please start again.",
   "auth.sso.timeout": "The sign-in in your browser took too long. Please try again.",
   "auth.login.serverOutdated": "This server is older than this app and cannot sign you in yet. Ask your admin to update it.",
   "auth.login.mfaInvalid": "That code didn't work. If you just used it, wait for the next code and try again.",

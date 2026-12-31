@@ -414,6 +414,13 @@ pub struct OidcHandoffExchangeRequest {
     pub verifier: String,
 }
 
+/// Body of `POST /auth/me/identities/link`.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LinkIdentityRequest {
+    /// The one-time `link_code` of the provider callback (valid 60 s).
+    pub code: String,
+}
+
 /// `GET /auth/reauth/methods`: how the caller can step up (C27, F7).
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct ReauthMethodsResponse {

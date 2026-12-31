@@ -161,6 +161,7 @@ use utoipa::{Modify, OpenApi};
         crate::auth::sessions::revoke_all_other_sessions,
         crate::auth::identities::list_identities,
         crate::auth::identities::link_authorize,
+        crate::auth::identities::link_complete,
         crate::auth::reauth::get_reauth_methods,
         crate::auth::identities::unlink_identity,
         // Channels

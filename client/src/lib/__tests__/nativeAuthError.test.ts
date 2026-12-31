@@ -77,6 +77,7 @@ describe("nativeSsoError", () => {
       "OIDC_EXCHANGE_FAILED",
       "OIDC_ACCOUNT_NOT_FOUND",
       "IDENTITY_ALREADY_LINKED",
+      "OIDC_LINK_INVALID",
     ]) {
       const err = nativeSsoError(code) as HttpError;
       expect(err).toBeInstanceOf(HttpError);

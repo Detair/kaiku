@@ -24,7 +24,9 @@ let linkAttempt = 0;
  * link an additional provider or unlink an existing one.
  *
  * Linking uses the native command on desktop (Tauri) and a popup + postMessage
- * handshake in the browser — see `tauri.linkIdentity`.
+ * handshake in the browser — see `tauri.linkIdentity`. The provider's callback
+ * brings only a one-time code; the identity is linked once this session has
+ * redeemed it (`tauri.completeIdentityLink`).
  *
  * C27: an identity is a sign-in method, so linking needs the step-up grant
  * `identity.link` (spent when the link starts) and unlinking
@@ -223,20 +225,34 @@ const LinkedAccountsSection: Component = () => {
         stop();
         popup.close();
         if (event.data.success) {
-          loadData().catch(() => {});
-          setLinking(null);
+          void finishLink(event.data.link_code);
           return;
         }
-        const code = String(event.data.error_code ?? "");
+        linkFailed(String(event.data.error_code ?? ""));
+      };
+      const linkFailed = (code: string) => {
         if (codeIs(code, "ELEVATION_REQUIRED")) {
           needElevation();
           return;
         }
-        setError(
-          codeIs(code, "IDENTITY_ALREADY_LINKED")
-            ? "That account is already linked to another Kaiku account."
-            : (linkErrorText(code) ?? "Linking failed. Please try again."),
-        );
+        setError(linkErrorText(code) ?? errorText(new HttpError(400, code, code), "auth.sso.linkFailed", SSO_ERRORS.byCode));
+        setLinking(null);
+      };
+      // The callback only proved the identity: this session links it now.
+      const finishLink = async (linkCode: unknown) => {
+        try {
+          if (typeof linkCode !== "string" || !linkCode) throw new HttpError(400, "OIDC_LINK_INVALID", "OIDC_LINK_INVALID");
+          await tauri.completeIdentityLink(linkCode);
+        } catch (err) {
+          if (err instanceof HttpError && err.code) {
+            linkFailed(err.code);
+          } else {
+            setError(errorText(err, "auth.sso.linkFailed"));
+            setLinking(null);
+          }
+          return;
+        }
+        await loadData();
         setLinking(null);
       };
       stopActive = stop;

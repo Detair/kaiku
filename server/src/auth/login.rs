@@ -21,9 +21,9 @@ use super::login_attempts::types::LoginStep;
 use super::mfa_crypto::{decrypt_mfa_secret, encrypt_mfa_secret};
 use super::middleware::AuthUser;
 use super::oidc::{
-    client_challenge_matches, client_return_url, handoff_key, is_valid_client_challenge,
+    client_challenge_matches, client_return_url, handoff_key, is_valid_client_challenge, link_key,
     new_handoff_code, resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState,
-    OidcHandoffGrant, OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
+    OidcHandoffGrant, OidcLinkGrant, OidcUserInfo, OIDC_HANDOFF_TTL_SECS, OIDC_LINK_TTL_SECS,
 };
 use super::session_issue::SessionClient;
 use super::types::{
@@ -939,8 +939,7 @@ pub async fn oidc_callback(
         }
     };
 
-    // Link flow: attach this identity to the already-authenticated user instead
-    // of logging in or creating an account.
+    // Link flow: hand the proven identity to the session that started it.
     if let OidcFlowPurpose::Link {
         user_id: link_user_id,
         session_id: link_session_id,
@@ -1080,21 +1079,7 @@ async fn native_hand_back(
         client_challenge,
         created_at: Utc::now().timestamp(),
     };
-    let stored = match serde_json::to_string(&grant) {
-        Ok(json) => state
-            .redis
-            .set::<(), _, _>(
-                handoff_key(&code),
-                json.as_str(),
-                Some(Expiration::EX(OIDC_HANDOFF_TTL_SECS)),
-                None,
-                false,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
-    if let Err(e) = stored {
+    if let Err(e) = store_grant(state, handoff_key(&code), &grant, OIDC_HANDOFF_TTL_SECS).await {
         tracing::error!(error = %e, "Failed to store OIDC hand-off code");
         return native_failure(flow_state, native, "SERVICE_UNAVAILABLE");
     }
@@ -1163,20 +1148,13 @@ async fn request_factor_callback(
         client_challenge: flow_state.client_challenge.clone(),
     };
     let oidc_code = new_handoff_code();
-    let stored = match serde_json::to_string(&grant) {
-        Ok(json) => state
-            .redis
-            .set::<(), _, _>(
-                request_code_key(&oidc_code),
-                json.as_str(),
-                Some(Expiration::EX(OIDC_HANDOFF_TTL_SECS)),
-                None,
-                false,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let stored = store_grant(
+        state,
+        request_code_key(&oidc_code),
+        &grant,
+        OIDC_HANDOFF_TTL_SECS,
+    )
+    .await;
     if let Err(e) = stored {
         tracing::error!(error = %e, "Failed to store the request OIDC code");
         return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE");
@@ -1310,13 +1288,16 @@ pub async fn oidc_desktop_exchange(
     Ok((status, Json(step)))
 }
 
-/// Attach a freshly-authenticated external identity to an existing account
-/// (the OIDC *link* flow). Unlike login, this issues no tokens.
+/// The callback of the OIDC *link* flow: hands back a one-time code for the
+/// proven identity and links nothing itself.
 ///
-/// Refuses to steal an identity already bound to a different account. A conflict
-/// (already bound elsewhere, or the provider already linked to this account) is
-/// reported back to the opener as a generic `IDENTITY_ALREADY_LINKED` code via
-/// the same redirect/postMessage channel — not as an HTTP error.
+/// The session that started the flow redeems the code at
+/// `POST /auth/me/identities/link` ([`super::identities::link_complete`]),
+/// which decides for good. What is checked here only tells the person early:
+/// the starting session is still live and an identity of another account is
+/// refused with the generic `IDENTITY_ALREADY_LINKED`, through the flow's own
+/// channel and never as an HTTP error the popup would hang on. The code never
+/// says which account holds the identity.
 async fn handle_identity_link(
     state: &AppState,
     flow_state: &OidcFlowState,
@@ -1332,89 +1313,65 @@ async fn handle_identity_link(
         tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, error_code = code, "OIDC identity link refused: starting session no longer valid");
         return Ok(flow_failure_response(flow_state, code));
     }
-
-    // Determine the link outcome. Genuine server faults (DB errors) propagate as
-    // AuthError; a *conflict* instead becomes a generic error code carried back to
-    // the opener via the same redirect/postMessage channel, so the popup always
-    // closes rather than hanging on an HTTP error page. The code is intentionally
-    // ownerless — it never reveals which account holds the identity.
-    let error_code: Option<&'static str> = match find_user_id_by_identity(
-        &state.db,
-        &flow_state.slug,
-        &user_info.subject,
-    )
-    .await?
-    {
-        // Already linked to this account — idempotent success.
-        Some(existing) if existing == link_user_id => {
-            tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity already linked to this account");
-            None
-        }
-        // Bound to someone else — refuse.
-        Some(_) => Some("IDENTITY_ALREADY_LINKED"),
-        None => match db::insert_user_identity(
-            &state.db,
-            link_user_id,
-            &flow_state.slug,
-            &user_info.subject,
-            user_info.email.as_deref(),
-        )
-        .await
-        {
-            Ok(identity) => {
-                // Linked from an elevated session: may confirm re-authentication
-                // right away (C24); otherwise only sessions started later can.
-                if let Some(session_id) = link_session_id {
-                    if crate::admin::queries::has_active_elevated_session(
-                        &state.db,
-                        link_user_id,
-                        session_id,
-                    )
-                    .await
-                    .map_err(|e| AuthError::Internal(format!("Elevation lookup failed: {e}")))?
-                    {
-                        sqlx::query(
-                            "UPDATE user_identities SET linked_while_elevated = TRUE WHERE id = $1",
-                        )
-                        .bind(identity.id)
-                        .execute(&state.db)
-                        .await?;
-                    }
-                }
-                tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "Linked OIDC identity to account");
-                None
-            }
-            // Lost a race, or the account already has an identity for this
-            // provider (the (user_id, provider_slug) UNIQUE constraint).
-            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                Some("IDENTITY_ALREADY_LINKED")
-            }
-            Err(e) => return Err(AuthError::Database(e)),
-        },
+    let Some(session_id) = link_session_id else {
+        return Ok(flow_failure_response(
+            flow_state,
+            super::identities::LINK_SESSION_INVALID,
+        ));
     };
-
-    // Token-less result response (mirrors the login callback's Tauri-vs-browser
-    // split, minus the session/cookie since the caller is already authenticated).
-    // Always completes the handshake — success or a generic error code.
-    if let Some(code) = error_code {
-        tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, error_code = code, "OIDC identity link rejected");
-        return Ok(flow_failure_response(flow_state, code));
+    if find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject)
+        .await?
+        .is_some_and(|owner| owner != link_user_id)
+    {
+        tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity link rejected: linked elsewhere");
+        return Ok(flow_failure_response(flow_state, "IDENTITY_ALREADY_LINKED"));
     }
+
+    let code = new_handoff_code();
+    let grant = OidcLinkGrant {
+        user_id: link_user_id,
+        session_id,
+        slug: flow_state.slug.clone(),
+        subject: user_info.subject.clone(),
+        email: user_info.email.clone(),
+        created_at: Utc::now().timestamp(),
+    };
+    if let Err(e) = store_grant(state, link_key(&code), &grant, OIDC_LINK_TTL_SECS).await {
+        tracing::error!(error = %e, "Failed to store the identity link code");
+        return Ok(flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"));
+    }
+    tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity proven; the starting session finishes the link");
 
     if let Some(mut redirect_url) = client_return_url(flow_state) {
         redirect_url
             .query_pairs_mut()
-            .append_pair("linked", &flow_state.slug);
+            .append_pair("link_code", &code);
         Ok(loopback_redirect(&redirect_url))
     } else {
         let payload = serde_json::json!({
             "type": "oidc-link-callback",
             "success": true,
             "provider_slug": flow_state.slug,
+            "link_code": code,
             "error_code": null,
         });
         Ok(popup_html(&payload, true).into_response())
     }
+}
+
+/// Store the record of a one-time code in Valkey for `ttl` seconds.
+async fn store_grant<T: serde::Serialize + Sync>(
+    state: &AppState,
+    key: String,
+    grant: &T,
+    ttl: i64,
+) -> Result<(), String> {
+    let json = serde_json::to_string(grant).map_err(|e| e.to_string())?;
+    state
+        .redis
+        .set::<(), _, _>(key, json.as_str(), Some(Expiration::EX(ttl)), None, false)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Generic code: the provider returned an error instead of an authorization code.

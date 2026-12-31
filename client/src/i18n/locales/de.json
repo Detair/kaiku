@@ -432,6 +432,7 @@
   "auth.sso.exchangeFailed": "",
   "auth.sso.handoffInvalid": "",
   "auth.sso.linkFailed": "",
+  "auth.sso.linkInvalid": "",
   "auth.sso.providerError": "",
   "auth.sso.timeout": "",
   "auth.totp.heading": "",

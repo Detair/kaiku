@@ -291,7 +291,10 @@ pub struct ConsumedGrant {
 /// used either before a revocation commits or after it (and then sees the
 /// ended session or the revoked authenticator), and the action's own rows
 /// that reference the account (elevation, audit) never wait in a cycle.
-async fn lock_full_session(conn: &mut PgConnection, auth: &AuthUser) -> AuthResult<Uuid> {
+pub(super) async fn lock_full_session(
+    conn: &mut PgConnection,
+    auth: &AuthUser,
+) -> AuthResult<Uuid> {
     let sid = auth.session_id.ok_or(AuthError::InvalidToken)?;
     crate::approvals::transition::lock_accounts(conn, &[auth.id]).await?;
     let row: Option<(String,)> = sqlx::query_as(

@@ -101,7 +101,7 @@ fn uuid_like(s: &str) -> bool {
 /// The provider URL, only if it is safe to hand to the OS or onto a
 /// browser's command line: `https` (or `http` on a loopback host, for local
 /// providers), no userinfo.
-fn provider_url(raw: &str) -> Option<String> {
+pub fn provider_url(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     let loopback = match url.host()? {
         url::Host::Domain(d) => d == "localhost",

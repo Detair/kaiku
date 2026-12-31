@@ -260,7 +260,8 @@ remains the original/primary-identity marker but is no longer the authoritative
 lookup key.) Authenticated users manage linked identities via
 `GET /auth/me/identities`, `DELETE /auth/me/identities/{id}` (unlink, with a
 last-login-method guard), and `GET /auth/me/identities/authorize/{provider}`
-(link an additional identity). A login never creates an account: an identity
+(link an additional identity; the session that started it finishes the link with
+the callback's one-time code at `POST /auth/me/identities/link`). A login never creates an account: an identity
 that is linked to none is refused with `OIDC_ACCOUNT_NOT_FOUND`.
 
 ---

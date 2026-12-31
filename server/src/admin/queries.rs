@@ -150,7 +150,7 @@ pub(super) struct AuditLogFilter<'a> {
 /// Used as the fail-secure fallback for the Redis-cached admin elevation
 /// check in `admin::is_elevated_admin`.
 pub async fn has_active_elevated_session(
-    pool: &PgPool,
+    exec: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
     session_id: Uuid,
 ) -> Result<bool, AdminError> {
@@ -162,7 +162,7 @@ pub async fn has_active_elevated_session(
     )
     .bind(user_id)
     .bind(session_id)
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await?;
     Ok(exists)
 }

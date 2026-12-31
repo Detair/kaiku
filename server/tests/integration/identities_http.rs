@@ -2,8 +2,7 @@
 //!
 //! Covers GET /auth/me/identities (list), DELETE /auth/me/identities/{id}
 //! (unlink, ownership, and last-login-method guard), and auth requirements.
-//! The link *authorize*/callback flow needs a live OIDC provider exchange and
-//! is exercised at the unit/DB level in `oidc.rs`.
+//! Linking runs against a mock provider in `oidc_link.rs`.
 //!
 //! Run with: `cargo test --test integration identities_http`
 
@@ -223,4 +222,10 @@ async fn test_identity_endpoints_require_auth(pool: PgPool) {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(link).await.status().as_u16(), 401);
+
+    let finish = TestApp::request(Method::POST, "/auth/me/identities/link")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"code":"x"}"#))
+        .unwrap();
+    assert_eq!(app.oneshot(finish).await.status().as_u16(), 401);
 }

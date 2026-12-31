@@ -26,15 +26,9 @@ use super::oidc_mock::{
 /// RFC 7636 appendix B verifier and its S256 challenge.
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 const CHALLENGE: &str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
-/// Per-flow value the desktop puts in its link return address.
-const FLOW: &str = "perflowvalue_0123456789abc";
 /// The desktop listener's port and per-flow path.
 const PORT: &str = "50123";
 const CALLBACK_PATH: &str = "cGF0aHBhdGhwYXRocGF0aHBhdGhwYXRocGF0aHBhdGg";
-
-fn desktop_return() -> String {
-    format!("{DESKTOP_RETURN}?flow={FLOW}")
-}
 
 /// Start a desktop sign-in (C29 step 8); returns `(status, body)`.
 async fn start_desktop_login(ctx: &Ctx, challenge: Option<&str>) -> (u16, Value) {
@@ -423,40 +417,6 @@ async fn android_oidc_gets_code_only(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 202);
-}
-
-/// The identity-link hand-back is unchanged and echoes the per-flow value.
-#[sqlx::test]
-async fn test_desktop_link_echoes_the_flow_value(pool: PgPool) {
-    let ctx = setup(&pool).await;
-    let user = create_user(&ctx.pool, true).await;
-    let (sid, token) =
-        super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
-    super::helpers::grant_step_up(&ctx.pool, sid, "identity.link", "").await;
-
-    let return_to = desktop_return();
-    let resp = client()
-        .get(format!(
-            "{}/auth/me/identities/authorize/{}",
-            ctx.server.url, ctx.slug
-        ))
-        .query(&[("redirect_uri", return_to.as_str()), ("response", "json")])
-        .bearer_auth(&token)
-        .send()
-        .await
-        .expect("start link");
-    assert_eq!(resp.status().as_u16(), 200);
-    let body: Value = resp.json().await.unwrap();
-
-    issue(&ctx, fresh("sub-link-flow"));
-    let chain = follow(body["url"].as_str().unwrap()).await;
-    assert_eq!(
-        chain.result.get("linked"),
-        Some(&ctx.slug),
-        "{:?}",
-        chain.result
-    );
-    assert_eq!(chain.result.get("flow").map(String::as_str), Some(FLOW));
 }
 
 /// The exchange is rate limited like the other OIDC routes.

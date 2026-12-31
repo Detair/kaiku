@@ -64,7 +64,7 @@ pub async fn find_user_by_username(pool: &PgPool, username: &str) -> sqlx::Resul
 /// This is the authoritative lookup for an OIDC login: it supports accounts
 /// with multiple linked identities, unlike the legacy `users.external_id` key.
 pub async fn find_user_id_by_identity(
-    pool: &PgPool,
+    exec: impl sqlx::PgExecutor<'_>,
     provider_slug: &str,
     subject: &str,
 ) -> sqlx::Result<Option<Uuid>> {
@@ -75,7 +75,7 @@ pub async fn find_user_id_by_identity(
     )
     .bind(provider_slug)
     .bind(subject)
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
     .map_err(db_error!("find_user_id_by_identity", provider_slug = %provider_slug))
 }

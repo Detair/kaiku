@@ -10,7 +10,7 @@ pub mod attempts;
 pub mod pre_session;
 pub mod store;
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock as StdRwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,7 @@ pub use pre_session::{PreSessionKind, PreSessionSecrets};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 pub use store::{KeyringTokenStore, StoredSession, TokenStore};
-use tokio::sync::{broadcast, Mutex, MutexGuard, Notify, RwLock};
+use tokio::sync::{broadcast, watch, Mutex, MutexGuard, Notify, RwLock};
 use tracing::{info, warn};
 
 use crate::{AuthState, User, UserStatus};
@@ -271,7 +271,7 @@ fn invalid_response(status: u16, e: &dyn std::fmt::Display) -> SessionError {
 }
 
 /// Trim and validate a server base URL (`http(s)://host[:port][/prefix]`).
-fn normalize_server_url(raw: &str) -> Result<String, SessionError> {
+pub fn normalize_server_url(raw: &str) -> Result<String, SessionError> {
     let trimmed = raw.trim().trim_end_matches('/');
     match url::Url::parse(trimmed) {
         Ok(u) if matches!(u.scheme(), "http" | "https") && u.has_host() => Ok(trimmed.to_string()),
@@ -396,7 +396,7 @@ pub struct SessionInner {
     refresh_owed: AtomicBool,
     /// Bumped whenever a different session starts or the session ends, so a
     /// slow operation can tell that the session it started with is gone.
-    generation: AtomicU64,
+    generation: watch::Sender<u64>,
     /// Token refreshes and server-side session ends, from any code path.
     events: broadcast::Sender<SessionEvent>,
     /// Verifiers of the login attempts this app started (C27, SM1).
@@ -427,7 +427,7 @@ enum Rotation {
 
 impl SessionInner {
     fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+        *self.generation.borrow()
     }
 
     fn publish(&self, event: SessionEvent) {
@@ -447,7 +447,7 @@ impl SessionInner {
     fn set_session(&self, session: Option<Session>, new_identity: bool) {
         *self.session.write().unwrap_or_else(PoisonError::into_inner) = session;
         if new_identity {
-            self.generation.fetch_add(1, Ordering::SeqCst);
+            self.generation.send_modify(|g| *g += 1);
         }
         self.refresh_owed.store(false, Ordering::SeqCst);
         self.changed.notify_one();
@@ -580,7 +580,7 @@ impl SessionManager {
                 refresh_lock: Mutex::new(()),
                 changed: Notify::new(),
                 refresh_owed: AtomicBool::new(false),
-                generation: AtomicU64::new(0),
+                generation: watch::Sender::new(0),
                 events: broadcast::channel(16).0,
                 rotation: Arc::new(Mutex::new(())),
                 attempts: AttemptVerifiers::default(),
@@ -706,6 +706,15 @@ impl SessionManager {
     /// restore, sign-out); token rotations keep it.
     pub fn identity_generation(&self) -> u64 {
         self.generation()
+    }
+
+    /// Wait until the session of `generation` is no longer the current one
+    /// (sign-out, another sign-in, another server). Returns at once if it
+    /// already is not.
+    pub async fn identity_changed(&self, generation: u64) {
+        let mut current = self.generation.subscribe();
+        // The sender lives as long as `self`, so this never fails.
+        let _ = current.wait_for(|g| *g != generation).await;
     }
 
     /// The signed-in account's id (`/auth/me` `id`), if any.

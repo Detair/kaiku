@@ -331,7 +331,40 @@ pub fn handoff_key(code: &str) -> String {
     )
 }
 
-/// A fresh hand-off code: 32 random bytes, unpadded base64url.
+/// Lifetime of a link code.
+pub const OIDC_LINK_TTL_SECS: i64 = 60;
+
+/// What a link code stands for: the provider identity that was proven at the
+/// callback and the session that started the link.
+///
+/// Only that session can redeem it (`POST /auth/me/identities/link`). Stored
+/// in Valkey under [`link_key`] for at most [`OIDC_LINK_TTL_SECS`].
+#[derive(Debug, Serialize, Deserialize)]
+pub struct OidcLinkGrant {
+    /// The account the identity is to be linked to.
+    pub user_id: Uuid,
+    /// The session that started the link.
+    pub session_id: Uuid,
+    /// Provider slug.
+    pub slug: String,
+    /// The provider's subject.
+    pub subject: String,
+    /// The provider's e-mail address (shown in Settings).
+    pub email: Option<String>,
+    /// Unix seconds when the code was issued.
+    pub created_at: i64,
+}
+
+/// Valkey key of a link code (only its SHA-256 is stored).
+pub fn link_key(code: &str) -> String {
+    format!(
+        "oidc:link:{}",
+        hex::encode(sha2::Sha256::digest(code.as_bytes()))
+    )
+}
+
+/// A fresh one-time code (sign-in hand-off, request factor, link): 32 random bytes, unpadded
+/// base64url.
 pub fn new_handoff_code() -> String {
     let bytes: [u8; 32] = rand::rng().random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)

@@ -569,7 +569,17 @@ sequenceDiagram
     S-->>C: 202 LoginStep (oidc attempt) or neutral 401
 ```
 
-The one-time code lives 60 s, is single use and is useless without the verifier. The old desktop
+**Linking a provider** (Settings, full session + `identity.link` grant): the same round trip, but the
+callback links nothing. After its checks (starting session live, account not banned, an admin
+elevated, identity not linked elsewhere) it stores the proven identity for 60 s under the SHA-256 of
+a random code (`oidc:link:…`) and hands back only that code: `postMessage {type: oidc-link-callback,
+success, provider_slug, link_code}` to the popup's own origin, or `?link_code=…` on the desktop's
+loopback address. `POST /auth/me/identities/link {code}` then links it: any try uses the code up, the
+caller must be the session that started the flow (else 400 `OIDC_LINK_INVALID`), and under the
+account lock the session is re-read live and full, the ban, the elevation of an admin and conflicts
+(409 `IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
+
+The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
 from a deep link.
 
@@ -1323,7 +1333,7 @@ parents down through every state; "the tree" below means all of these rows.
 - `maybe_identities_linked_through: [{id, provider, by}]`: still-linked OIDC identities that may have
   been linked through the tree: the identity of a provider linked within 20 minutes (twice the
   10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
-  provider exchange) after an `identity.link` step-up for that provider produced by an
+  provider exchange and the one-time link code) after an `identity.link` step-up for that provider produced by an
   authenticator of the tree. The step-up records the provider (an account has at most one
   identity per provider), but the link records neither the step-up nor an event, so the
   connection is inferred from the time; every such step-up counts (`by` names the newest of them).
@@ -1733,7 +1743,7 @@ Known gaps between spec and clients (rc.3):
 | Setup token / code / tries / open per issuer | 10 min / 5 min / 3 / 5 | `approvals/enrollments/mod.rs` |
 | Passkey ceremony / desktop flow / pending result | 300 s / 600 s / 60 s | `auth/passkeys/` |
 | Active passkeys per account | 10 | `auth/passkeys/mod.rs` |
-| OIDC state / hand-off code / request-factor freshness | 600 s / 60 s / 300 s | `auth/login.rs`, `auth/oidc.rs`, `auth/account_requests/recovery.rs` |
+| OIDC state / hand-off and link code / request-factor freshness | 600 s / 60 s / 300 s | `auth/login.rs`, `auth/oidc.rs`, `auth/account_requests/recovery.rs` |
 | Registration ticket | 30 min | `auth/registration.rs` |
 | Account request delay | 24 h (24–72) | `ACCOUNT_REQUEST_DELAY_HOURS` |
 | Finish window / ready-soon notice | 24 h / 1 h before | `auth/account_requests/core.rs` |
@@ -1779,6 +1789,8 @@ All errors use the body `{"error": CODE, "message": string}`; listed extra field
 | `CLIENT_OUTDATED` | 400 | A pre-v1.0 request shape (e.g. `mfa_code`, missing `client_challenge`, no desktop header) |
 | `OIDC_CLIENT_OUTDATED` | 400 | An old desktop OIDC start |
 | `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier |
+| `OIDC_LINK_INVALID` | 400 | Link code unknown, used, expired or of another session |
+| `IDENTITY_ALREADY_LINKED` | 409 | The identity belongs to another account, or the account already has one of this provider |
 | `OIDC_ACCOUNT_NOT_FOUND` | hand-back | The provider identity is linked to no account |
 | `LOGIN_ATTEMPT_UNKNOWN` | 404 | Unknown attempt or wrong collection secret |
 | `LOGIN_ATTEMPT_NOT_READY` | 409 | Collect before approval |

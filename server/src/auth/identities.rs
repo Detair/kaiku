@@ -4,7 +4,9 @@
 //! their account, start a flow to link an additional one, and unlink an
 //! existing one. The link flow itself reuses the OIDC machinery in
 //! [`super::login`]; the callback distinguishes a link from a login by the
-//! `OidcFlowPurpose::Link` carried in the encrypted flow state.
+//! `OidcFlowPurpose::Link` carried in the encrypted flow state. The callback
+//! links nothing: it hands back a one-time code, and [`link_complete`] links
+//! the identity for the session that started the flow.
 //!
 //! A system admin may link only from an elevated session (C24): otherwise a
 //! stolen, non-elevated admin token could link an attacker-controlled
@@ -21,9 +23,9 @@ use uuid::Uuid;
 use super::error::{AuthError, AuthResult};
 use super::login::start_oidc_flow;
 use super::middleware::AuthUser;
-use super::oidc::OidcFlowPurpose;
+use super::oidc::{link_key, OidcFlowPurpose, OidcLinkGrant, OIDC_LINK_TTL_SECS};
 use super::step_up::{self, StepUpAction, StepUpTarget};
-use super::types::{IdentityInfo, IdentityListResponse, OidcAuthorizeQuery};
+use super::types::{IdentityInfo, IdentityListResponse, LinkIdentityRequest, OidcAuthorizeQuery};
 use crate::api::AppState;
 use crate::db;
 
@@ -137,6 +139,114 @@ pub async fn link_authorize(
         want_json,
     )
     .await
+}
+
+/// Finish linking: redeem the one-time code the provider callback handed back.
+///
+/// POST /auth/me/identities/link
+///
+/// Any try consumes the code. Only the session that started the link can
+/// redeem it, while it is live and full, the account is not banned and a
+/// system admin is still elevated. An identity that is already linked to
+/// this account is a success.
+#[utoipa::path(
+    post,
+    path = "/auth/me/identities/link",
+    tag = "auth",
+    request_body = LinkIdentityRequest,
+    responses(
+        (status = 204, description = "Identity linked (or already linked to this account)"),
+        (status = 400, description = "Unknown, expired, used or foreign code (`OIDC_LINK_INVALID`)"),
+        (status = 403, description = "`FULL_SESSION_REQUIRED`, `ACCOUNT_BANNED`, `ELEVATION_REQUIRED` (a system admin needs an elevated session) or `AUTH_METHOD_DISABLED`"),
+        (status = 409, description = "Linked elsewhere, or the account already has an identity of the provider (`IDENTITY_ALREADY_LINKED`)"),
+        (status = 503, description = "Valkey unavailable (`SERVICE_UNAVAILABLE`)"),
+    ),
+    security(("bearer_auth" = [])),
+)]
+#[tracing::instrument(skip_all, fields(user_id = %auth_user.id))]
+pub async fn link_complete(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Json(body): Json<LinkIdentityRequest>,
+) -> AuthResult<StatusCode> {
+    use fred::interfaces::KeysInterface;
+    if body.code.is_empty() || body.code.len() > 128 {
+        return Err(AuthError::OidcLinkInvalid);
+    }
+    let raw: Option<String> = state
+        .redis
+        .getdel(link_key(&body.code))
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Failed to read the identity link code");
+            AuthError::ServiceUnavailable
+        })?;
+    let grant: OidcLinkGrant = raw
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .ok_or(AuthError::OidcLinkInvalid)?;
+    let age = chrono::Utc::now().timestamp() - grant.created_at;
+    if !(0..=OIDC_LINK_TTL_SECS).contains(&age)
+        || grant.user_id != auth_user.id
+        || auth_user.session_id != Some(grant.session_id)
+    {
+        tracing::info!(provider = %grant.slug, "identity link code refused (expired or another session)");
+        return Err(AuthError::OidcLinkInvalid);
+    }
+    if !db::get_auth_methods_allowed(&state.db).await?.oidc {
+        return Err(AuthError::AuthMethodDisabled);
+    }
+
+    // The account lock, then the session row: an end of the session, a ban or
+    // an unlink commits either before this (and is seen) or after it.
+    let mut tx = state.db.begin().await?;
+    let locked = crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
+    let sid = step_up::lock_full_session(&mut tx, &auth_user).await?;
+    let account = locked.get(&auth_user.id).ok_or(AuthError::InvalidToken)?;
+    if account.banned {
+        return Err(AuthError::AccountBanned);
+    }
+    let elevated = crate::admin::queries::has_active_elevated_session(&mut *tx, auth_user.id, sid)
+        .await
+        .map_err(|e| AuthError::Internal(format!("Elevation lookup failed: {e}")))?;
+    if account.is_admin && !elevated {
+        return Err(AuthError::ElevationRequired);
+    }
+    match db::find_user_id_by_identity(&mut *tx, &grant.slug, &grant.subject).await? {
+        Some(owner) if owner == auth_user.id => {
+            tracing::info!(provider = %grant.slug, "OIDC identity already linked to this account");
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        Some(_) => return Err(AuthError::IdentityAlreadyLinked),
+        None => {}
+    }
+    let identity = match db::insert_user_identity(
+        &mut *tx,
+        auth_user.id,
+        &grant.slug,
+        &grant.subject,
+        grant.email.as_deref(),
+    )
+    .await
+    {
+        Ok(identity) => identity,
+        // Another account linked it at the same time, or this account
+        // already has an identity of the provider.
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            return Err(AuthError::IdentityAlreadyLinked);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    // Linked from an elevated session: may confirm re-authentication right
+    // away (C24); otherwise only sessions started later can.
+    if elevated {
+        sqlx::query("UPDATE user_identities SET linked_while_elevated = TRUE WHERE id = $1")
+            .bind(identity.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    tracing::info!(provider = %grant.slug, "Linked OIDC identity to account");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Generic hand-back code: the session that started the link flow has ended
