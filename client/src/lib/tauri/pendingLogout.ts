@@ -13,10 +13,12 @@
  */
 
 import {
+  addPendingLogout,
   browserState,
   endBrowserSession,
   isLogoutPending,
   isLogoutPendingKey,
+  isSessionRestoreBlocked,
   isTauri,
   parsePendingLogouts,
   pendingLogouts,
@@ -147,14 +149,19 @@ async function tokenFromCookie(
     if (!response.ok) return false;
     const token = ((await response.json()) as { access_token?: string }).access_token;
     if (!token) return false;
+    const owner = sessionIdOf(token);
+    // Exactly the session signed out: it is ended, whatever became of the list.
+    if (owner !== null && owner === sessionId) {
+      answer = { base, token };
+      return true;
+    }
     // Dropped while the server answered: somebody signs in again, and the
     // token may already be theirs.
     if (!isLogoutPending(sessionId)) {
       answer = "over";
       return false;
     }
-    const owner = sessionIdOf(token);
-    const other = sessionId !== UNKNOWN_SESSION && owner !== null && owner !== sessionId;
+    const other = sessionId !== UNKNOWN_SESSION && owner !== null;
     answer = other ? "over" : { base, token };
     return !other;
   });
@@ -185,12 +192,24 @@ if (typeof window !== "undefined" && !isTauri()) {
     const token = browserState.accessToken;
     if (token === null) return;
     const sessionId = sessionIdOf(token) ?? UNKNOWN_SESSION;
-    const signedOut = new Set([...parsePendingLogouts(event.newValue), ...pendingLogouts()]);
+    const before = parsePendingLogouts(event.oldValue);
+    const after = parsePendingLogouts(event.newValue);
+    const signedOut = new Set([...after, ...pendingLogouts()]);
     // An unknown one also leaves the list because somebody signs in.
     if (sessionId !== UNKNOWN_SESSION) {
-      for (const id of parsePendingLogouts(event.oldValue)) signedOut.add(id);
+      for (const id of before) signedOut.add(id);
     }
-    if (!signedOut.has(sessionId)) return;
+    // Signed out in a tab that does not know its session: this browser's, so
+    // this tab's too. Not if somebody has signed in since: a finished sign-in
+    // empties the list and lifts the block.
+    const unknown =
+      after.includes(UNKNOWN_SESSION) &&
+      !before.includes(UNKNOWN_SESSION) &&
+      (isLogoutPending(UNKNOWN_SESSION) || isSessionRestoreBlocked());
+    if (!signedOut.has(sessionId)) {
+      if (!unknown) return;
+      addPendingLogout(sessionId);
+    }
     holdLogout(sessionId, (browserState.tokenServerUrl ?? browserState.serverUrl).replace(/\/+$/, ""), token);
     endBrowserSession("revoked");
     schedule();

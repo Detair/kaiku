@@ -729,6 +729,14 @@ export function refreshAccessToken(): Promise<boolean> {
   return refreshInFlight;
 }
 
+/** Held by whatever may replace the session cookie; shared by all tabs. */
+const REFRESH_LOCK = "kaiku-refresh";
+
+/** The browser's Web Locks, if it has them. */
+function webLocks(): LockManager | undefined {
+  return typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+}
+
 /**
  * Browser: serialise refreshes across tabs with a Web Lock (B.4): two tabs
  * rotating the shared refresh cookie at once would look like a reused token.
@@ -736,14 +744,46 @@ export function refreshAccessToken(): Promise<boolean> {
  * flight is all there is.
  */
 export function withRefreshLock(run: () => Promise<boolean>): Promise<boolean> {
-  const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  const locks = webLocks();
   if (isTauri() || !locks?.request) return run();
   // A refused lock request (no permission, aborted) must not reject: callers
   // treat a refresh as never throwing (Fable m7).
-  return (locks.request("kaiku-refresh", run) as Promise<boolean>).catch((err: unknown) => {
+  return (locks.request(REFRESH_LOCK, run) as Promise<boolean>).catch((err: unknown) => {
     console.warn("[Auth] Refresh lock failed:", err instanceof Error ? err.message : err);
     return false;
   });
+}
+
+/** How long each request that finishes a sign-in may take: it holds the lock. */
+export const SIGN_IN_TIMEOUT_MS = 30_000;
+
+/**
+ * Browser: everything from the request that answers with a new session's
+ * cookie until its token is installed runs in `finish`, under the lock of the
+ * refresh. No tab then renews, or catches up on a sign-out, with a cookie that
+ * is just being replaced. A sign-out that does not know its session is dropped
+ * first; one that another tab adds meanwhile waits for the lock, and
+ * `setBrowserToken` has emptied the list by then. Rejects like `finish`.
+ */
+export async function finishBrowserSignIn<T>(finish: () => Promise<T>): Promise<T> {
+  const run = () => {
+    dropUnknownLogout();
+    return finish();
+  };
+  const locks = webLocks();
+  if (!locks?.request) return run();
+  let started = false;
+  try {
+    return (await locks.request(REFRESH_LOCK, () => {
+      started = true;
+      return run();
+    })) as T;
+  } catch (err) {
+    // The sign-in's own failure, or a refused lock: that one keeps nobody out.
+    if (started) throw err;
+    console.warn("[Auth] Refresh lock failed:", err instanceof Error ? err.message : err);
+    return run();
+  }
 }
 
 /** The `error` code of a refused refresh, if the body names one. */
@@ -790,7 +830,8 @@ async function doRefreshAccessToken(): Promise<boolean> {
     endBrowserSession("revoked");
     return false;
   }
-  // Signed out or in while the request ran: its answer is not this tab's any more.
+  // Signed out or in while the request ran: neither its answer nor its error
+  // is this tab's any more. Asked again after every wait.
   const overtaken = () => browserState.accessToken !== before;
   try {
     console.log("[Auth] Refreshing access token...");
@@ -815,6 +856,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
       // network error: keep the tokens so the caller can retry later.
       const code =
         response.status === 401 || response.status === 403 ? await refreshErrorCode(response) : undefined;
+      if (overtaken()) return browserState.accessToken !== null;
       if (response.status === 403 && codeIs(code, "ACCOUNT_BANNED")) {
         endBrowserSession("banned");
         return false;
@@ -837,17 +879,17 @@ async function doRefreshAccessToken(): Promise<boolean> {
     try {
       data = await response.json();
     } catch (parseError) {
+      if (overtaken()) return browserState.accessToken !== null;
       // Broken off, or not from the server (a captive portal): no answer.
       console.error("[Auth] Token refresh returned no usable body:", parseError);
       return refreshWithoutAnswer();
     }
 
+    if (overtaken()) return browserState.accessToken !== null;
     if (!data.access_token) {
       console.error("[Auth] Token refresh returned empty access token");
       return refreshWithoutAnswer();
     }
-
-    if (overtaken()) return browserState.accessToken !== null;
     if (signedOut()) return false;
     if (isLogoutPending(sessionIdOf(data.access_token) ?? UNKNOWN_SESSION)) return false;
 
@@ -868,6 +910,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
 
     return true;
   } catch (error) {
+    if (overtaken()) return browserState.accessToken !== null;
     console.error("[Auth] Token refresh error:", error);
     return refreshWithoutAnswer();
   }
@@ -1031,8 +1074,9 @@ export async function httpRequest<T>(
   method: string,
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return (await sendHttpRequest<T>(method, path, body, false)).data;
+  return (await sendHttpRequest<T>(method, path, body, false, signal)).data;
 }
 
 /** Like `httpRequest`, but also returns the HTTP status of the success response. */
@@ -1049,6 +1093,7 @@ async function sendHttpRequest<T>(
   path: string,
   body: unknown,
   isRetry: boolean,
+  signal?: AbortSignal,
 ): Promise<{ data: T; status: number }> {
   const { baseUrl, accessToken: token } = await getAuthContext();
 
@@ -1073,19 +1118,19 @@ async function sendHttpRequest<T>(
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    // The body is for this server only.
-    redirect: "error",
+    signal,
   };
   // Cookies (refresh cookie, CSRF) only exist in browser mode.
   if (!isTauri()) {
     init.credentials = "include";
   }
 
-  const response = await fetch(`${baseUrl}${cleanPath}`, init);
+  // The body is for this server only.
+  const response = await fetch(`${baseUrl}${cleanPath}`, { ...init, redirect: "error" });
 
   if (response.status === 401 && !isAuthEndpoint && !isRetry) {
     if (await refreshAccessToken()) {
-      return sendHttpRequest<T>(method, path, body, true);
+      return sendHttpRequest<T>(method, path, body, true, signal);
     }
   }
 

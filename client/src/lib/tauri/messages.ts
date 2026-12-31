@@ -338,6 +338,8 @@ async function sendUpload(
   const url = `${baseUrl}/api/messages/channel/${channelId}/upload`;
 
   return new Promise<UploadResponse>((resolve, reject) => {
+    // Not `fetch`: only XMLHttpRequest reports the progress of an upload. It
+    // cannot refuse a redirect, but the server never sends one on this route.
     const xhr = new XMLHttpRequest();
     const onAbort = () => xhr.abort();
     const done = () => options.signal?.removeEventListener("abort", onAbort);

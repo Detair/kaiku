@@ -25,12 +25,22 @@ it("no request to the server follows a redirect", () => {
   for (const [file, source] of Object.entries(sources)) {
     if (file.includes("__tests__") || NO_SERVER.some((f) => file.endsWith(f))) continue;
     for (const match of source.matchAll(/\bfetch\(/g)) {
+      // In the options of the very call, not somewhere near it.
       const call = callAt(source, match.index);
-      // `sendHttpRequest` builds its options above the call.
-      const options = call.includes(", init)") ? source.slice(0, match.index) : call;
       calls.push(file);
-      expect(options, `${file}: ${call.slice(0, 80)}`).toContain('redirect: "error"');
+      expect(call, `${file}: ${call.slice(0, 80)}`).toContain('redirect: "error"');
     }
   }
   expect(calls.length).toBeGreaterThan(15);
+});
+
+/** The upload of a file: only XMLHttpRequest reports its progress (see there). */
+const XHR_UPLOADS = ["/tauri/messages.ts"];
+
+it("nothing but the upload with a progress bar goes around fetch", () => {
+  const users = Object.entries(sources)
+    .filter(([file]) => !file.includes("__tests__"))
+    .flatMap(([file, source]) => [...source.matchAll(/new XMLHttpRequest\b/g)].map(() => file));
+  expect(users).toHaveLength(XHR_UPLOADS.length);
+  for (const [i, file] of users.entries()) expect(file.endsWith(XHR_UPLOADS[i]), file).toBe(true);
 });

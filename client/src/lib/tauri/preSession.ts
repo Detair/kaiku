@@ -15,6 +15,7 @@ import {
   isTauri,
   scheduleTokenRefresh,
   setBrowserToken,
+  SIGN_IN_TIMEOUT_MS,
   type AuthResponse,
   type AuthResult,
 } from "./common";
@@ -54,6 +55,7 @@ async function fetchMeWith(base: string, accessToken: string): Promise<User> {
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: "omit",
     redirect: "error",
+    signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
   });
   if (!response.ok) {
     let code: string | undefined;
@@ -76,6 +78,7 @@ async function endSessionWith(base: string, accessToken: string): Promise<void> 
       headers: { Authorization: `Bearer ${accessToken}` },
       credentials: "omit",
       redirect: "error",
+      signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
     });
   } catch (err) {
     console.warn("[Auth] Ending an abandoned session failed:", err instanceof Error ? err.message : err);

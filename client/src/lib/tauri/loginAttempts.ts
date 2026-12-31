@@ -16,10 +16,11 @@ import {
 } from "../types/login";
 import {
   browserState,
-  dropUnknownLogout,
+  finishBrowserSignIn,
   httpRequest,
   isTauri,
   loadNativeAuthInfo,
+  SIGN_IN_TIMEOUT_MS,
   type AuthResponse,
   type AuthResult,
 } from "./common";
@@ -96,10 +97,16 @@ export async function collectAttempt(attemptId: string, stillWanted?: StillWante
       stillWanted,
     );
   }
+  return finishAttempt(attemptPath(attemptId, "collect"), {}, stillWanted);
+}
+
+/** Browser: the request that ends an attempt with a session, and that session's adoption. */
+function finishAttempt(path: string, body: unknown, stillWanted?: StillWanted): Promise<AuthResult> {
   const base = browserState.serverUrl;
-  dropUnknownLogout();
-  const response = await httpRequest<AuthResponse>("POST", attemptPath(attemptId, "collect"), {});
-  return adoptBrowserAuth(response, { base, stillWanted });
+  return finishBrowserSignIn(async () => {
+    const response = await httpRequest<AuthResponse>("POST", path, body, AbortSignal.timeout(SIGN_IN_TIMEOUT_MS));
+    return adoptBrowserAuth(response, { base, stillWanted });
+  });
 }
 
 /** The TOTP step of a password or OIDC attempt (F4); `stillWanted` as for collect. */
@@ -110,10 +117,7 @@ export async function attemptTotp(attemptId: string, code: string, stillWanted?:
       stillWanted,
     );
   }
-  const base = browserState.serverUrl;
-  dropUnknownLogout();
-  const response = await httpRequest<AuthResponse>("POST", attemptPath(attemptId, "totp"), { code });
-  return adoptBrowserAuth(response, { base, stillWanted });
+  return finishAttempt(attemptPath(attemptId, "totp"), { code }, stillWanted);
 }
 
 /**
