@@ -214,7 +214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 - Desktop app: the app window never leaves Kaiku any more. Links to other sites open in your browser, however they are written, also in messages.
-- Links in messages, bot embeds, bot buttons, server rules and pins lead only to web pages and mail addresses. Any other link, for example a phone number or a path within Kaiku, is shown as text. Links from one information page to another still work.
+- Links in messages, bot embeds, bot buttons, server rules and pins lead only to web pages and mail addresses. Any other link, for example a phone number or a path within Kaiku, is shown as text. Links from one information page to another still work; other paths within Kaiku are text there too.
 - The bundled web setup tells browsers to use only `https` for your server (`Strict-Transport-Security`, one year, this host only).
 - Desktop app: signing in to another server or with another account now also ends the earlier sign-in that could not be restored, at its own server, and removes it from this computer. The new sign-in does not wait for that server, and an entry that a locked password store kept is removed as soon as it can be.
 - Desktop app: a registration that is finished, unknown to the server or older than 30 minutes, or that is followed by a sign-in, leaves nothing in this computer's password store.
@@ -351,8 +351,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Signing out in the browser while the server cannot be reached no longer looks finished: the page says that this device is still signed in there. Opening Kaiku again finishes the sign-out first, and nothing but a completed sign-in brings a session back.
 - The "session ended" notice in one browser tab no longer signs out the new sign-in of another tab.
-- Signing out in one browser tab signs out the other tabs reliably, and none of them brings the account back. A sign-out that is still being repeated no longer ends a sign-in made meanwhile in another tab.
-- Desktop app: when you chose to sign in while the app was still waiting for your last server, a late answer from that server could throw the new sign-in away. Your new sign-in now always wins.
+- Signing out in one browser tab signs out the other tabs reliably, and none of them brings the account back. A sign-out that is still being repeated no longer ends a sign-in made meanwhile in another tab, and signing out in a tab that has not loaded your account yet signs out the other tabs as well.
+- Desktop app: when you chose to sign in while the app was still waiting for your last server, a late answer from that server could throw the new sign-in away. Your new sign-in now always wins, and nothing of the earlier one stays active in the app.
+- Desktop app: a server address stored with a slash at the end no longer leads to requests that the server does not know.
 - After setting up an authenticator app, the security settings show it as set up however you close the last step.
 - Desktop app: closing the app between registering and choosing how to sign in no longer strands the new account. The sign-in page leads back to it within the 30 minutes.
 - Desktop app: when this computer's password store cannot keep a renewed sign-in or cannot be read, the app says so. Before, the next start could report that your key was used twice.
