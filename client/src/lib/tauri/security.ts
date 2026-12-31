@@ -91,8 +91,7 @@ export async function createRecoveryCodes(): Promise<string[]> {
 
 /**
  * Set or change the password (grant `password.set`); 400 `PASSWORD_REJECTED
- * {reason}`. Desktop: through Rust's session request like every
- * `/auth/me/password` call so far.
+ * {reason}`. Desktop: through Rust's session request.
  */
 export async function setPassword(newPassword: string): Promise<void> {
   const body = { new_password: newPassword };

@@ -21,7 +21,6 @@ const choices = vi.hoisted(() => {
 const authStore = vi.hoisted(() => ({
   login: vi.fn(),
   completeSignIn: vi.fn(),
-  forgetStepPassword: vi.fn(),
   beginSignInChoice: vi.fn(),
 }));
 vi.mock("@/lib/tauri", () => api);
@@ -131,7 +130,7 @@ describe("login flow store", () => {
   it("approved attempt is collected exactly once and signs in", async () => {
     const polls = pendingPolls();
     api.createQrAttempt.mockResolvedValue(attempt());
-    api.collectAttempt.mockResolvedValue({ user: { id: "u1" }, setup_required: false, password_change_required: false });
+    api.collectAttempt.mockResolvedValue({ user: { id: "u1" }, setup_required: false });
     await startPhoneSignIn("https://chat.example.com");
     polls.resolve(attempt({ state: "approved", qr: null }));
     await vi.advanceTimersByTimeAsync(5000);
@@ -244,7 +243,7 @@ describe("login flow store", () => {
     expect(loginFlowError()).toBe(
       "That code didn't work. If you just used it, wait for the next code and try again.",
     );
-    api.attemptTotp.mockResolvedValueOnce({ user: { id: "u1" }, setup_required: false, password_change_required: false });
+    api.attemptTotp.mockResolvedValueOnce({ user: { id: "u1" }, setup_required: false });
     await submitTotp("654321");
     expect(api.attemptTotp).toHaveBeenLastCalledWith(ID, "654321", expect.any(Function));
     expect(authStore.completeSignIn).toHaveBeenCalledTimes(1);
@@ -277,7 +276,7 @@ describe("login flow store", () => {
     await vi.advanceTimersByTimeAsync(10);
     expect(api.collectAttempt).toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(5000);
-    finishCollect({ user: { id: "u1" }, setup_required: false, password_change_required: false });
+    finishCollect({ user: { id: "u1" }, setup_required: false });
     await vi.advanceTimersByTimeAsync(10);
     expect(authStore.completeSignIn).toHaveBeenCalledTimes(1);
   });
@@ -297,7 +296,7 @@ describe("login flow store", () => {
 });
 
 describe("login flow ownership (Codex review)", () => {
-  const signedIn = { user: { id: "u1" }, setup_required: false, password_change_required: false };
+  const signedIn = { user: { id: "u1" }, setup_required: false };
 
   /** A QR attempt on `url` whose poll says approved, with the collect held open. */
   async function approvedWithPendingCollect(url = "https://chat.example.com") {
@@ -409,7 +408,7 @@ describe("login flow ownership (Codex review)", () => {
     const collect = await approvedWithPendingCollect();
     let installed!: () => void;
     authStore.completeSignIn.mockImplementation(() => new Promise((r) => (installed = () => r({ id: "u1" }))));
-    collect.finish({ user: { id: "u1" }, setup_required: false, password_change_required: false });
+    collect.finish({ user: { id: "u1" }, setup_required: false });
     await vi.advanceTimersByTimeAsync(10);
     expect(authStore.completeSignIn).toHaveBeenCalledTimes(1);
     // The sign-in screen unmounts while the session is installed.
@@ -463,23 +462,6 @@ describe("login flow ownership (Codex review)", () => {
 });
 
 describe("login flow review round (Fable m2, Argon 6 #5-#7, Codex M1)", () => {
-  beforeEach(() => {
-    authStore.forgetStepPassword.mockClear();
-  });
-
-  it("leaving, ending or failing a step forgets the typed password", async () => {
-    api.cancelAttempt.mockResolvedValue(undefined);
-    api.pollAttempt.mockImplementation(() => new Promise(() => undefined));
-    applyLoginStep({ status: "confirmation_required", attempt: attempt({ kind: "password" }) }, "password");
-    await leaveFlow();
-    expect(authStore.forgetStepPassword).toHaveBeenCalled();
-    authStore.forgetStepPassword.mockClear();
-    api.pollAttempt.mockResolvedValueOnce(attempt({ kind: "password", state: "denied" }));
-    applyLoginStep({ status: "confirmation_required", attempt: attempt({ kind: "password" }) }, "password");
-    await vi.waitFor(() => expect(loginFlow().step).toBe("ended"));
-    expect(authStore.forgetStepPassword).toHaveBeenCalled();
-  });
-
   it("a new phone sign-in gives the old attempt up without waiting for the server", async () => {
     let releaseCancel!: () => void;
     api.cancelAttempt.mockImplementation(() => new Promise<void>((r) => (releaseCancel = r)));
@@ -506,7 +488,6 @@ describe("login flow review round (Fable m2, Argon 6 #5-#7, Codex M1)", () => {
     answer({ status: "confirmation_required", attempt: attempt({ kind: "password" }) });
     await pending;
     expect(api.cancelAttempt).toHaveBeenCalledWith(ID);
-    expect(authStore.forgetStepPassword).toHaveBeenCalled();
     expect(loginFlow().step).toBe("form");
   });
 });

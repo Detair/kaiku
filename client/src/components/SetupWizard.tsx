@@ -11,164 +11,38 @@
  * - setup_required flag is true in auth response
  */
 
-import { Component, createSignal, createEffect, Show } from "solid-js";
+import { Component, createSignal, createEffect, createUniqueId, Show } from "solid-js";
 import { codeIs } from "@/lib/errorCode";
 import { authState, clearSetupRequired } from "@/stores/auth";
 import { AlertCircle, CheckCircle, Server } from "lucide-solid";
-import { getAuthContext, getServerUrl } from "@/lib/tauri";
+import { HttpError, httpRequest } from "@/lib/tauri/common";
 import Modal from "@/components/ui/Modal";
-import { t } from "@/i18n";
+import { t, type MessageKey } from "@/i18n";
+import { errorText } from "@/i18n/errors";
 
-// Setup config interface (matches server API)
+/** Setup config (matches server API). */
 interface SetupConfig {
   server_name: string;
-  registration_policy: "open" | "invite_only" | "closed";
-  terms_url?: string;
-  privacy_url?: string;
+  /** The server also stores `invite_only`, which lets nobody register: shown as `closed`. */
+  registration_policy: string;
+  terms_url?: string | null;
+  privacy_url?: string | null;
 }
 
-// Fetch setup config from server
-async function fetchSetupConfig(): Promise<SetupConfig> {
-  const serverUrl = getServerUrl();
-  const response = await fetch(`${serverUrl}/api/setup/config`, {
-    method: "GET",
-    headers: { "Content-Type": "application/json" },
-  });
+const SETUP_ERRORS: Partial<Record<string, MessageKey>> = {
+  FORBIDDEN: "admin.setupWizard.error.notAdmin",
+  FULL_SESSION_REQUIRED: "admin.setupWizard.error.fullSession",
+  VALIDATION_ERROR: "admin.setupWizard.error.invalid",
+};
 
-  if (!response.ok) {
-    let errorMessage = `Failed to fetch setup config (HTTP ${response.status})`;
-
-    try {
-      const errorBody = await response.json();
-      errorMessage = errorBody.message || errorBody.error || errorMessage;
-    } catch {
-      errorMessage += `: ${response.statusText}`;
-    }
-
-    throw new Error(errorMessage);
-  }
-
-  try {
-    return await response.json();
-  } catch (parseError) {
-    // Distinguish between JSON syntax errors and other unexpected errors
-    if (parseError instanceof SyntaxError) {
-      throw new Error(`Server returned invalid JSON: ${parseError.message}`, {
-        cause: parseError,
-      });
-    } else {
-      // Unexpected error (OOM, extension interference, etc.)
-      console.error("[SetupWizard] Unexpected error parsing JSON:", parseError);
-      throw new Error(
-        `Failed to parse server response: ${parseError instanceof Error ? parseError.message : "Unknown error"}`,
-        { cause: parseError },
-      );
-    }
-  }
-}
-
-// Complete server setup
-async function completeSetup(config: SetupConfig): Promise<void> {
-  const serverUrl = getServerUrl();
-
-  const { accessToken } = await getAuthContext();
-
-  if (!accessToken) {
-    throw new Error("No access token available. Please log in again.");
-  }
-
-  // Basic JWT validation: should have 3 parts (header.payload.signature)
-  const parts = accessToken.split(".");
-  if (parts.length !== 3) {
-    throw new Error("Access token is malformed. Please log in again.");
-  }
-
-  // Optional: Check if token is expired
-  try {
-    const payload = JSON.parse(atob(parts[1]));
-    if (payload.exp && payload.exp * 1000 < Date.now()) {
-      throw new Error("Access token has expired. Please log in again.");
-    }
-  } catch (e) {
-    // If we can't decode the token, continue - server will validate
-    // Only warn if it's not the expiry check that failed
-    if (e instanceof Error && !e.message.includes("expired")) {
-      console.warn("[SetupWizard] Failed to decode token for expiry check:", e);
-    } else {
-      throw e; // Re-throw expiry errors
-    }
-  }
-
-  const response = await fetch(`${serverUrl}/api/setup/complete`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${accessToken}`,
-    },
-    body: JSON.stringify(config),
-  });
-
-  if (!response.ok) {
-    let errorMessage = `Setup failed (HTTP ${response.status})`;
-
-    // Read body as text first to avoid double consumption
-    let bodyText = "";
-    try {
-      bodyText = await response.text();
-    } catch (textError) {
-      console.error(
-        "[SetupWizard] Failed to read error response body:",
-        textError,
-      );
-    }
-
-    // Try to parse as JSON
-    try {
-      if (bodyText) {
-        const errorBody = JSON.parse(bodyText);
-        errorMessage = errorBody.message || errorBody.error || errorMessage;
-
-        // Handle specific error codes
-        if (
-          response.status === 403 &&
-          codeIs(errorBody.error, "SETUP_ALREADY_COMPLETE")
-        ) {
-          // Setup was completed by another admin - close the wizard
-          console.warn(
-            "[SetupWizard] Setup already completed by another admin",
-          );
-          clearSetupRequired();
-          return;
-        }
-
-        if (response.status === 401) {
-          throw new Error("Your session has expired. Please log in again.");
-        }
-      }
-    } catch (parseError) {
-      // If JSON parse fails but we have specific errors from above, re-throw them
-      if (
-        parseError instanceof Error &&
-        parseError.message.includes("session has expired")
-      ) {
-        throw parseError;
-      }
-      // Otherwise, use the raw text as error message
-      if (bodyText.length > 0 && bodyText.length < 500) {
-        errorMessage += `: ${bodyText}`;
-      }
-    }
-
-    throw new Error(errorMessage);
-  }
-}
+const inputClass =
+  "w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled";
+const labelClass = "block text-sm font-medium text-text-secondary mb-2";
 
 const SetupWizard: Component = () => {
   // Form state
   const [serverName, setServerName] = createSignal("");
-  const [registrationPolicy, setRegistrationPolicy] = createSignal<
-    "open" | "invite_only" | "closed"
-  >("closed");
+  const [registrationPolicy, setRegistrationPolicy] = createSignal<"open" | "closed">("closed");
   const [termsUrl, setTermsUrl] = createSignal("");
   const [privacyUrl, setPrivacyUrl] = createSignal("");
 
@@ -177,6 +51,7 @@ const SetupWizard: Component = () => {
   const [isLoadingConfig, setIsLoadingConfig] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [isConfigLoaded, setIsConfigLoaded] = createSignal(false);
+  const id = createUniqueId();
 
   // Load config from server (async function called by effect)
   async function loadConfig() {
@@ -186,22 +61,15 @@ const SetupWizard: Component = () => {
     setError(null);
 
     try {
-      const config = await fetchSetupConfig();
+      const config = await httpRequest<SetupConfig>("GET", "/api/setup/config");
       setServerName(config.server_name);
-      setRegistrationPolicy(config.registration_policy);
+      setRegistrationPolicy(config.registration_policy === "open" ? "open" : "closed");
       setTermsUrl(config.terms_url || "");
       setPrivacyUrl(config.privacy_url || "");
       setIsConfigLoaded(true);
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : "Unknown error";
-      console.error("[SetupWizard] Failed to load config:", {
-        error: errorMessage,
-        setupRequired: authState.setupRequired,
-        timestamp: new Date().toISOString(),
-      });
-      setError(
-        `Failed to load setup configuration. Please check your connection and refresh the page. Error: ${errorMessage}`,
-      );
+      console.error("[SetupWizard] Failed to load config:", err);
+      setError(errorText(err, "admin.setupWizard.error.loadFailed"));
     } finally {
       setIsLoadingConfig(false);
     }
@@ -210,7 +78,7 @@ const SetupWizard: Component = () => {
   // Load current config when wizard opens
   createEffect(() => {
     if (!authState.setupRequired || isConfigLoaded()) return;
-    loadConfig();
+    void loadConfig();
   });
 
   const handleSubmit = async (e: Event) => {
@@ -232,16 +100,21 @@ const SetupWizard: Component = () => {
         config.privacy_url = privacyUrl().trim();
       }
 
-      await completeSetup(config);
+      await httpRequest<void>("POST", "/api/setup/complete", config);
 
       // Update auth state to hide the wizard
       clearSetupRequired();
 
       console.log("[SetupWizard] Server setup completed successfully");
     } catch (err) {
-      console.error("[SetupWizard] Setup failed:", err);
-      setError(err instanceof Error ? err.message : "Failed to complete setup");
       setIsLoading(false);
+      if (err instanceof HttpError && codeIs(err.code, "SETUP_ALREADY_COMPLETE")) {
+        // Another admin finished it meanwhile: nothing is left to do here.
+        clearSetupRequired();
+        return;
+      }
+      console.error("[SetupWizard] Setup failed:", err);
+      setError(errorText(err, "admin.setupWizard.error.failed", SETUP_ERRORS));
     }
   };
 
@@ -264,20 +137,18 @@ const SetupWizard: Component = () => {
             </div>
             <div>
               <h2 id="setup-wizard-title" class="text-xl font-bold text-text-primary">
-                Welcome to Kaiku! 🎉
+                {t("admin.setupWizard.title")}
               </h2>
               <p class="text-sm text-text-muted">
-                You're the first user. Let's set up your server.
+                {t("admin.setupWizard.subtitle")}
               </p>
             </div>
           </div>
 
           {/* Info banner */}
           <div class="mb-6 px-4 py-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
-            <p class="text-sm text-blue-200">
-              As the first user, you've been granted{" "}
-              <strong>system admin</strong> permissions. These settings can be
-              changed later in the admin panel.
+            <p class="text-sm text-text-primary">
+              {t("admin.setupWizard.adminNote")}
             </p>
           </div>
 
@@ -290,9 +161,18 @@ const SetupWizard: Component = () => {
 
           {/* Error banner */}
           <Show when={error()}>
-            <div class="mb-4 flex items-start gap-3 px-4 py-3 bg-red-500/20 border border-red-500/50 rounded-lg text-red-200">
+            <div
+              role="alert"
+              class="mb-4 flex items-start gap-3 px-4 py-3 rounded-lg"
+              style={{"background-color":"var(--color-error-bg)","border":"1px solid var(--color-error-border)","color":"var(--color-error-text)"}}
+            >
               <AlertCircle class="w-5 h-5 flex-shrink-0 mt-0.5" />
               <span class="text-sm">{error()}</span>
+              <Show when={!isConfigLoaded() && !isLoadingConfig()}>
+                <button type="button" class="ml-auto text-sm underline" onClick={() => void loadConfig()}>
+                  {t("common.tryAgain")}
+                </button>
+              </Show>
             </div>
           </Show>
 
@@ -300,81 +180,80 @@ const SetupWizard: Component = () => {
           <form onSubmit={handleSubmit} class="space-y-4">
             {/* Server Name */}
             <div>
-              <label class="block text-sm font-medium text-text-secondary mb-2">
-                Server Name <span class="text-red-400">*</span>
+              <label for={`${id}-name`} class={labelClass}>
+                {t("admin.setupWizard.serverName")} <span class="text-error-text">*</span>
               </label>
               <input
+                id={`${id}-name`}
                 type="text"
                 data-testid="setup-server-name"
                 value={serverName()}
                 onInput={(e) => setServerName(e.currentTarget.value)}
-                placeholder="My Awesome Server"
+                placeholder={t("admin.setupWizard.serverNamePlaceholder")}
                 required
                 maxLength={64}
                 disabled={isLoading()}
-                class="w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled"
+                class={inputClass}
               />
               <p class="mt-1 text-xs text-text-muted">
-                This appears in the app and invites
+                {t("admin.setupWizard.serverNameHint")}
               </p>
             </div>
 
             {/* Registration Policy */}
             <div>
-              <label class="block text-sm font-medium text-text-secondary mb-2">
-                Registration Policy <span class="text-red-400">*</span>
+              <label for={`${id}-policy`} class={labelClass}>
+                {t("admin.setupWizard.policy")} <span class="text-error-text">*</span>
               </label>
               <select
+                id={`${id}-policy`}
                 value={registrationPolicy()}
                 onChange={(e) =>
-                  setRegistrationPolicy(
-                    e.currentTarget.value as "open" | "invite_only" | "closed",
-                  )
+                  setRegistrationPolicy(e.currentTarget.value === "open" ? "open" : "closed")
                 }
                 disabled={isLoading()}
-                class="w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled"
+                class={inputClass}
               >
                 <option value="closed">{t("admin.setupWizard.policyClosed")}</option>
-                <option value="open">Open - Anyone can register</option>
-                <option value="invite_only">
-                  Invite Only - Requires invite code
-                </option>
+                <option value="open">{t("admin.setupWizard.policyOpen")}</option>
               </select>
               <p class="mt-1 text-xs text-text-muted">
-                You can change this later in settings
+                {t("admin.setupWizard.policyHint")}
               </p>
             </div>
 
             {/* Terms of Service URL */}
             <div>
-              <label class="block text-sm font-medium text-text-secondary mb-2">
-                Terms of Service URL
+              <label for={`${id}-terms`} class={labelClass}>
+                {t("admin.setupWizard.termsUrl")}
               </label>
               <input
+                id={`${id}-terms`}
                 type="url"
                 value={termsUrl()}
                 onInput={(e) => setTermsUrl(e.currentTarget.value)}
-                placeholder="https://example.com/terms"
+                placeholder={t("admin.setupWizard.termsUrlPlaceholder")}
                 disabled={isLoading()}
-                class="w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled"
+                class={inputClass}
               />
-              <p class="mt-1 text-xs text-text-muted">Optional</p>
+              <p class="mt-1 text-xs text-text-muted">{t("admin.setupWizard.optional")}</p>
             </div>
 
             {/* Privacy Policy URL */}
             <div>
-              <label class="block text-sm font-medium text-text-secondary mb-2">
-                Privacy Policy URL
+              <label for={`${id}-privacy`} class={labelClass}>
+                {t("admin.setupWizard.privacyUrl")}
               </label>
               <input
+                id={`${id}-privacy`}
                 type="url"
                 value={privacyUrl()}
                 onInput={(e) => setPrivacyUrl(e.currentTarget.value)}
-                placeholder="https://example.com/privacy"
+                placeholder={t("admin.setupWizard.privacyUrlPlaceholder")}
                 disabled={isLoading()}
-                class="w-full px-3 py-2 bg-surface-base rounded-lg text-text-primary border border-white/10 focus:border-accent-primary focus:outline-none transition-colors state-disabled"
+                class={inputClass}
               />
-              <p class="mt-1 text-xs text-text-muted">Optional</p>
+              <p class="mt-1 text-xs text-text-muted">{t("admin.setupWizard.optional")}</p>
             </div>
 
             {/* Submit button */}
@@ -390,12 +269,12 @@ const SetupWizard: Component = () => {
                   fallback={
                     <>
                       <div class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Completing Setup...</span>
+                      <span>{t("admin.setupWizard.submitting")}</span>
                     </>
                   }
                 >
                   <CheckCircle class="w-4 h-4" />
-                  <span>Complete Setup</span>
+                  <span>{t("admin.setupWizard.submit")}</span>
                 </Show>
               </button>
             </div>
@@ -404,8 +283,7 @@ const SetupWizard: Component = () => {
           {/* Footer note */}
           <div class="mt-4 pt-4 border-t border-white/10">
             <p class="text-xs text-text-muted text-center">
-              <strong>Note:</strong> Setup can only be completed once and cannot
-              be undone.
+              {t("admin.setupWizard.onceNote")}
             </p>
           </div>
       </Modal>

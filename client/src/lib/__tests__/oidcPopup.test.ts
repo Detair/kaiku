@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { watchSsoPopup, reloadAfterSsoPopup, CLOSE_GRACE_MS } from "../oidcPopup";
-import { isSessionRestoreBlocked, setSessionRestoreBlocked } from "../tauri/common";
+import { watchSsoPopup, CLOSE_GRACE_MS } from "../oidcPopup";
 
 const ORIGIN = window.location.origin;
 const msg = (source: unknown) =>
@@ -112,21 +111,5 @@ describe("watchSsoPopup", () => {
     window.dispatchEvent(msg(popup));
     expect(onClosed).not.toHaveBeenCalled();
     expect(onResult).not.toHaveBeenCalled();
-  });
-});
-
-describe("reloadAfterSsoPopup", () => {
-  it("lifts the logout's restore block, then reloads", () => {
-    setSessionRestoreBlocked(true);
-    const reload = vi.fn(() => expect(isSessionRestoreBlocked()).toBe(false));
-    const original = window.location;
-    Object.defineProperty(window, "location", { configurable: true, value: { ...original, reload } });
-    try {
-      reloadAfterSsoPopup();
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, value: original });
-      setSessionRestoreBlocked(false);
-    }
-    expect(reload).toHaveBeenCalledTimes(1);
   });
 });

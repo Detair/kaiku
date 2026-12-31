@@ -109,7 +109,7 @@ async function fetchAsBlob(attachmentId: string, variant?: string): Promise<Blob
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   const response = await fetch(
     `${baseUrl}/api/messages/attachments/${attachmentId}/download${query}`,
-    { headers },
+    { headers, redirect: "error" },
   );
   if (!response.ok) {
     if (response.status === 403 || response.status === 404) {

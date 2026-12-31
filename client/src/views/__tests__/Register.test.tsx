@@ -33,7 +33,7 @@ async function registerAs(search: string): Promise<void> {
     oidc_enabled: false,
     oidc_providers: [],
     auth_methods: { local: true },
-    registration_policy: "invite_only",
+    registration_policy: "open",
   });
   mocks.register.mockResolvedValue({ user_id: "u1", username: "newbie", ticket_expires_at: "2026-11-03T12:30:00Z" });
   window.history.pushState({}, "", "/register" + search);
@@ -64,6 +64,23 @@ describe("Register", () => {
   it("register ignores an external returnUrl", async () => {
     await registerAs("?returnUrl=" + encodeURIComponent("//evil.example/x"));
     await waitFor(() => expect(screen.getByTestId("landed").textContent).toBe("/register/bind"));
+  });
+
+  it("shows no form when only invited people may register: the server takes no registration", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: false,
+      oidc_providers: [],
+      auth_methods: { local: true },
+      registration_policy: "invite_only",
+    });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    await waitFor(() => expect(screen.queryByTestId("register-username")).toBeNull());
+    expect(screen.queryByTestId("register-submit")).toBeNull();
   });
 
   it("register_shows_setup_code_on_fresh_server: the form with the code field, also when closed", async () => {

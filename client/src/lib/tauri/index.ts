@@ -101,8 +101,6 @@ export {
   FULL_SESSION_REQUIRED_EVENT,
   type SessionEndReason,
   initNativeAuthEvents,
-  PASSWORD_CHANGE_REQUIRED,
-  PASSWORD_CHANGE_REQUIRED_EVENT,
   type SessionRestoreResult,
   type AuthResult,
   type NativeAuthInfo,

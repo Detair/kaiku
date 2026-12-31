@@ -38,7 +38,6 @@ import type { LoginAttempt, LoginStep, User } from "@/lib/types";
 import {
   beginSignInChoice,
   completeSignIn,
-  forgetStepPassword,
   login as passwordSignIn,
   type SignInChoice,
 } from "@/stores/auth";
@@ -125,8 +124,6 @@ function stopRun(): void {
 /** End the flow for good (the attempt cannot sign anyone in any more). */
 function end(state: EndedState): void {
   stopRun();
-  // The typed password of an ended step goes now (Fable m2).
-  forgetStepPassword();
   setFlow({ step: "ended", state, via });
 }
 
@@ -190,7 +187,6 @@ function currentAttempt(): LoginAttempt | null {
 /** Back to the form with a sentence about `err`; the attempt is given up. */
 function failRun(err: unknown, attemptId: string | null): void {
   stopRun();
-  forgetStepPassword();
   if (attemptId) dropAttempt(attemptId);
   setFlowError(loginErrorText(err));
   setFlow({ step: "form" });
@@ -315,7 +311,6 @@ export function applyLoginStep(
 ): void {
   const replaced = currentAttempt();
   const r = startRun(serverUrl, choice);
-  if (from === "oidc") forgetStepPassword();
   if (replaced && replaced.attempt_id !== step.attempt.attempt_id) dropAttempt(replaced.attempt_id);
   via = from;
   setFlowError(null);
@@ -339,7 +334,6 @@ export async function startPhoneSignIn(url: string): Promise<void> {
   // given up without waiting for the server (Argon review 6 #5).
   const choice = beginSignInChoice();
   const replaced = currentAttempt();
-  forgetStepPassword();
   via = "qr";
   const r = startRun(url, choice);
   setFlowError(null);
@@ -376,7 +370,6 @@ export async function submitPassword(url: string, username: string, password: st
   const step = await passwordSignIn(url, username, password);
   if (!isLive(r)) {
     // Left (or another sign-in chosen) while the password was checked.
-    forgetStepPassword();
     dropAttempt(step.attempt.attempt_id);
     return;
   }
@@ -444,7 +437,6 @@ export async function retryLoginFlow(): Promise<void> {
 export async function leaveFlow(): Promise<void> {
   const attempt = currentAttempt();
   stopRun();
-  forgetStepPassword();
   setFlowError(null);
   setFlow({ step: "form" });
   if (attempt) {

@@ -8,6 +8,7 @@
 
 import { Component, For, Show } from "solid-js";
 import { wsSend } from "@/lib/tauri";
+import { externalAddress } from "@/lib/sanitizer";
 import type { MessageActionRow, MessageComponent } from "@/lib/types";
 
 const BUTTON_STYLES: Record<string, string> = {
@@ -37,9 +38,12 @@ const MessageComponents: Component<{
       BUTTON_STYLES[c.style] ?? BUTTON_STYLES.secondary
     }`;
     if (c.style === "link" && c.url) {
+      const address = externalAddress(c.url);
+      // Not a web or mail address: only its label.
+      if (address === null) return <span class="px-3 py-1.5 text-sm text-text-primary">{c.label ?? "Open"}</span>;
       return (
         <a
-          href={c.url}
+          href={address}
           target="_blank"
           rel="noopener noreferrer nofollow"
           class={`inline-block ${cls}`}

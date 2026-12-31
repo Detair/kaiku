@@ -333,6 +333,7 @@ export async function uploadGuildEmoji(
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {
@@ -566,6 +567,7 @@ export async function uploadGuildBanner(
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {

@@ -4,13 +4,13 @@ import { HttpError } from "@/lib/tauri/common";
 
 vi.mock("@/lib/tauri", () => ({
   getCurrentUser: vi.fn(),
+  abandonRestore: vi.fn(async () => {}),
   passwordLogin: vi.fn(),
   collectAttempt: vi.fn(),
   register: vi.fn(),
   logout: vi.fn(),
   oidcCompleteLogin: vi.fn(),
   refreshAccessToken: vi.fn(),
-  updatePassword: vi.fn(),
   // A live session has a token unless a test says otherwise.
   getAccessToken: vi.fn(() => "token"),
   expireNativeSession: vi.fn(),
@@ -79,11 +79,6 @@ import {
   abandonRestore,
   retryRestoreNow,
   restoreRetryDelayMs,
-  completeForcedPasswordChange,
-  hasPendingTemporaryPassword,
-  isForcedPasswordChangeSaved,
-  retryForcedPasswordChangeFinish,
-  PASSWORD_SAVED_REFRESH_FAILED,
   TEARDOWN_STEP_TIMEOUT_MS,
 } from "../auth";
 
@@ -153,7 +148,6 @@ describe("auth store", () => {
       setupRequired: false,
       sessionExpired: false,
       restorePending: false,
-      passwordChangeRequired: false,
     });
   });
 
@@ -302,6 +296,31 @@ describe("auth store", () => {
       });
     });
 
+    it("says when the stored login could not be read, instead of passing it off as signed out", async () => {
+      vi.mocked(tauri.getCurrentUser).mockResolvedValue({ user: null, error_reason: "keyring_unavailable" });
+
+      await initAuth();
+
+      expect(authState.isInitialized).toBe(true);
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "warning", title: "Couldn't read your saved login" }),
+      );
+    });
+
+    it("says that a sign-out of an earlier visit is not finished", async () => {
+      vi.mocked(tauri.getCurrentUser).mockResolvedValue({ user: null, error_reason: "logout_pending" });
+
+      await initAuth();
+
+      expect(authState.user).toBeNull();
+      expect(authState.error).toContain("not fully signed out yet");
+    });
+
+    it("says when a renewed login could not be stored", () => {
+      window.dispatchEvent(new CustomEvent("kaiku:login-not-remembered"));
+      expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ title: "Login not saved" }));
+    });
+
     describe("server unreachable with a stored login (network_error)", () => {
       const offline = { user: null, error_reason: "network_error" } as const;
 
@@ -394,8 +413,11 @@ describe("auth store", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(tauri.getCurrentUser).toHaveBeenCalledTimes(2);
 
+        vi.mocked(tauri.abandonRestore).mockClear();
         abandonRestore();
 
+        // Rust hears of it too: a restore it still runs must not win.
+        expect(tauri.abandonRestore).toHaveBeenCalledTimes(1);
         expect(authState.restorePending).toBe(false);
         expect(authState.isInitialized).toBe(true);
         expect(authState.user).toBeNull();
@@ -409,7 +431,7 @@ describe("auth store", () => {
         async (kind) => {
           const user = createUser();
           vi.mocked(tauri.getCurrentUser).mockResolvedValue(offline);
-          const result = { user, setup_required: false, password_change_required: false };
+          const result = { user, setup_required: false };
           vi.mocked(tauri.collectAttempt).mockResolvedValue(result);
 
           await initAuth();
@@ -439,7 +461,7 @@ describe("auth store", () => {
   describe("login", () => {
     it("logs in and inits subsystems", async () => {
       const user = createUser();
-      vi.mocked(tauri.collectAttempt).mockResolvedValue({ user, setup_required: false, password_change_required: false });
+      vi.mocked(tauri.collectAttempt).mockResolvedValue({ user, setup_required: false });
       vi.mocked(initWebSocket).mockResolvedValue(undefined);
       vi.mocked(initPresence).mockResolvedValue(undefined);
       vi.mocked(wsConnect).mockResolvedValue(undefined);
@@ -458,7 +480,6 @@ describe("auth store", () => {
       vi.mocked(tauri.collectAttempt).mockResolvedValue({
         user: createUser(),
         setup_required: true,
-        password_change_required: false,
       });
       vi.mocked(initWebSocket).mockResolvedValue(undefined);
       vi.mocked(initPresence).mockResolvedValue(undefined);
@@ -697,7 +718,7 @@ describe("auth store", () => {
       expect(authState.sessionExpired).toBe(false);
     });
   });
-  describe("forced password change", () => {
+  describe("session services", () => {
     function mockServices() {
       vi.mocked(initWebSocket).mockResolvedValue(undefined);
       vi.mocked(initPresence).mockResolvedValue(undefined);
@@ -707,127 +728,16 @@ describe("auth store", () => {
       vi.mocked(cleanupWebSocket).mockResolvedValue(undefined);
     }
 
-    async function loginPending() {
-      vi.mocked(tauri.collectAttempt).mockResolvedValue({
-        user: createUser(),
-        setup_required: false,
-        password_change_required: true,
-      });
-      await signIn("https://server.com", "alice", "temp-pw");
-    }
+    const endTheSession = () =>
+      window.dispatchEvent(new CustomEvent("kaiku:session-ended", { detail: { reason: "revoked" } }));
 
     afterEach(async () => {
-      // Clears the remembered temporary password between tests.
       vi.mocked(tauri.logout).mockResolvedValue(undefined);
       await logout();
+      setAuthState({ sessionExpired: false });
     });
 
-    it("login with password_change_required sets the flag and does not connect the websocket", async () => {
-      mockServices();
-
-      await loginPending();
-
-      expect(authState.user).not.toBeNull();
-      expect(authState.passwordChangeRequired).toBe(true);
-      expect(hasPendingTemporaryPassword()).toBe(true);
-      expect(initWebSocket).not.toHaveBeenCalled();
-      expect(wsConnect).not.toHaveBeenCalled();
-      expect(initPresence).not.toHaveBeenCalled();
-      expect(initPreferences).not.toHaveBeenCalled();
-      expect(initIdleDetection).not.toHaveBeenCalled();
-    });
-
-    it("completeForcedPasswordChange uses the remembered temporary password, refreshes, clears the flag and connects", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValue(true);
-
-      await completeForcedPasswordChange(null, "new-pw-123");
-
-      expect(tauri.updatePassword).toHaveBeenCalledWith("temp-pw", "new-pw-123", true);
-      expect(tauri.refreshAccessToken).toHaveBeenCalled();
-      expect(authState.passwordChangeRequired).toBe(false);
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(wsConnect).toHaveBeenCalled();
-      expect(initIdleDetection).toHaveBeenCalled();
-    });
-
-    it("a failed change keeps the flag and the remembered password", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockRejectedValue(new Error("Server error (500)"));
-
-      await expect(completeForcedPasswordChange(null, "new-pw-123")).rejects.toThrow();
-
-      expect(authState.passwordChangeRequired).toBe(true);
-      expect(hasPendingTemporaryPassword()).toBe(true);
-      expect(wsConnect).not.toHaveBeenCalled();
-    });
-
-    it("an explicit current password wins over the remembered one", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValue(true);
-
-      await completeForcedPasswordChange("typed-pw", "new-pw-123");
-
-      expect(tauri.updatePassword).toHaveBeenCalledWith("typed-pw", "new-pw-123", true);
-    });
-
-    it("a restored session that still needs a password change goes to the change screen", async () => {
-      mockServices();
-      vi.mocked(tauri.getCurrentUser).mockResolvedValue({
-        user: createUser(),
-        error_reason: null,
-        password_change_required: true,
-      });
-
-      await initAuth();
-
-      expect(authState.isInitialized).toBe(true);
-      expect(authState.passwordChangeRequired).toBe(true);
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(wsConnect).not.toHaveBeenCalled();
-    });
-
-    it("PASSWORD_CHANGE_REQUIRED from any request switches to the change screen", async () => {
-      mockServices();
-      // Restored session whose restore response did not carry the flag.
-      vi.mocked(tauri.getCurrentUser).mockResolvedValue({
-        user: createUser(),
-        error_reason: null,
-      });
-      await initAuth();
-      expect(authState.passwordChangeRequired).toBe(false);
-
-      window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
-
-      await vi.waitFor(() => {
-        expect(authState.passwordChangeRequired).toBe(true);
-      });
-      // No temporary password remembered: the screen asks for it.
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(authState.user).not.toBeNull();
-      expect(authState.sessionExpired).toBe(false);
-      // Services that would only collect 403s are stopped.
-      await vi.waitFor(() => {
-        expect(cleanupPresence).toHaveBeenCalled();
-      });
-      expect(wsDisconnect).toHaveBeenCalled();
-      expect(stopIdleDetectionCleanup).toHaveBeenCalled();
-    });
-
-    it("a password-change event during service startup leaves nothing started", async () => {
+    it("a session that ends during service startup leaves nothing started", async () => {
       mockServices();
       vi.mocked(tauri.getCurrentUser).mockResolvedValue({
         user: createUser(),
@@ -835,13 +745,13 @@ describe("auth store", () => {
       });
       // The event arrives while the first startup step is still running.
       vi.mocked(initWebSocket).mockImplementationOnce(async () => {
-        window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
+        endTheSession();
       });
 
       await initAuth();
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(authState.passwordChangeRequired).toBe(true);
+      expect(authState.sessionExpired).toBe(true);
       expect(wsConnect).not.toHaveBeenCalled();
       expect(initPreferences).not.toHaveBeenCalled();
       expect(initIdleDetection).not.toHaveBeenCalled();
@@ -850,7 +760,7 @@ describe("auth store", () => {
       expect(cleanupPresence).toHaveBeenCalled();
     });
 
-    it("a password-change event while the socket connects tears the socket down afterwards", async () => {
+    it("a session that ends while the socket connects tears the socket down afterwards", async () => {
       mockServices();
       vi.mocked(tauri.getCurrentUser).mockResolvedValue({
         user: createUser(),
@@ -861,7 +771,7 @@ describe("auth store", () => {
         () => new Promise<void>((resolve) => (finishConnect = resolve)),
       );
       vi.mocked(initPreferences).mockImplementationOnce(async () => {
-        window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
+        endTheSession();
       });
 
       const restoring = initAuth();
@@ -872,7 +782,7 @@ describe("auth store", () => {
       await restoring;
       await new Promise((r) => setTimeout(r, 0));
 
-      expect(authState.passwordChangeRequired).toBe(true);
+      expect(authState.sessionExpired).toBe(true);
       expect(initIdleDetection).not.toHaveBeenCalled();
       const lastDisconnect = Math.max(...vi.mocked(wsDisconnect).mock.invocationCallOrder);
       const connect = vi.mocked(wsConnect).mock.invocationCallOrder[0];
@@ -890,12 +800,12 @@ describe("auth store", () => {
         () => new Promise<void>((resolve) => (finishPresence = resolve)),
       );
       vi.mocked(initWebSocket).mockImplementationOnce(async () => {
-        window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
+        endTheSession();
         throw new Error("ws init failed");
       });
 
       const restoring = initAuth();
-      await vi.waitFor(() => expect(authState.passwordChangeRequired).toBe(true));
+      await vi.waitFor(() => expect(authState.sessionExpired).toBe(true));
       await new Promise((r) => setTimeout(r, 0));
       // Presence finishes starting only after the WebSocket init failed.
       finishPresence();
@@ -911,103 +821,6 @@ describe("auth store", () => {
       expect(initIdleDetection).not.toHaveBeenCalled();
     });
 
-    it("a cancelled old startup that settles late leaves the replacement session running", async () => {
-      mockServices();
-      vi.mocked(tauri.getCurrentUser).mockResolvedValue({
-        user: createUser(),
-        error_reason: null,
-      });
-      let finishOldInit!: () => void;
-      vi.mocked(initWebSocket).mockImplementationOnce(
-        () => new Promise<void>((resolve) => (finishOldInit = resolve)),
-      );
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValue(true);
-
-      // Startup A suspends in its first step and is cancelled (stop T1).
-      const restoring = initAuth();
-      await vi.waitFor(() => expect(initWebSocket).toHaveBeenCalledTimes(1));
-      window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
-      // Startup B is requested while A still owns the services.
-      const changing = completeForcedPasswordChange("temp-pw", "new-pw-123");
-      await vi.waitFor(() => expect(tauri.refreshAccessToken).toHaveBeenCalled());
-      await new Promise((r) => setTimeout(r, 0));
-
-      // A settles late, then B runs.
-      finishOldInit();
-      await restoring;
-      await changing;
-      await new Promise((r) => setTimeout(r, 0));
-
-      // B is fully started and nothing tore it down afterwards.
-      expect(initWebSocket).toHaveBeenCalledTimes(2);
-      expect(wsConnect).toHaveBeenCalledTimes(1);
-      expect(initIdleDetection).toHaveBeenCalledTimes(1);
-      const bStarted = vi.mocked(initWebSocket).mock.invocationCallOrder[1];
-      const lastTeardown = Math.max(
-        ...vi.mocked(wsDisconnect).mock.invocationCallOrder,
-        ...vi.mocked(cleanupPresence).mock.invocationCallOrder,
-        ...vi.mocked(stopIdleDetectionCleanup).mock.invocationCallOrder,
-      );
-      expect(lastTeardown).toBeLessThan(bStarted);
-      expect(authState.passwordChangeRequired).toBe(false);
-    });
-
-    it("a teardown still running when the replacement startup is requested cannot hit the replacement", async () => {
-      mockServices();
-      vi.mocked(tauri.getCurrentUser).mockResolvedValue({
-        user: createUser(),
-        error_reason: null,
-      });
-      let finishOldInit!: () => void;
-      vi.mocked(initWebSocket).mockImplementationOnce(
-        () => new Promise<void>((resolve) => (finishOldInit = resolve)),
-      );
-      // The stop's first disconnect is slow.
-      let finishDisconnect!: () => void;
-      vi.mocked(wsDisconnect).mockImplementationOnce(
-        () => new Promise<void>((resolve) => (finishDisconnect = resolve)),
-      );
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValue(true);
-
-      const restoring = initAuth();
-      await vi.waitFor(() => expect(initWebSocket).toHaveBeenCalledTimes(1));
-      // Stop T1 (may wait behind A), then startup B is requested.
-      window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
-      const changing = completeForcedPasswordChange("temp-pw", "new-pw-123");
-      await vi.waitFor(() => expect(tauri.refreshAccessToken).toHaveBeenCalled());
-      await new Promise((r) => setTimeout(r, 0));
-
-      // A notices the cancellation while the slow teardown still runs.
-      finishOldInit();
-      await new Promise((r) => setTimeout(r, 0));
-      await vi.waitFor(() => expect(finishDisconnect).toBeTypeOf("function"));
-      finishDisconnect();
-      await restoring;
-      await changing;
-      await new Promise((r) => setTimeout(r, 10));
-
-      expect(initWebSocket).toHaveBeenCalledTimes(2);
-      expect(wsConnect).toHaveBeenCalledTimes(1);
-      expect(initIdleDetection).toHaveBeenCalledTimes(1);
-      const bStarted = vi.mocked(initWebSocket).mock.invocationCallOrder[1];
-      const lastTeardown = Math.max(
-        ...vi.mocked(wsDisconnect).mock.invocationCallOrder,
-        ...vi.mocked(cleanupPresence).mock.invocationCallOrder,
-        ...vi.mocked(stopIdleDetectionCleanup).mock.invocationCallOrder,
-      );
-      expect(lastTeardown).toBeLessThan(bStarted);
-    });
-
     it("a sign-in while an older startup still hangs starts at once; a stop tears it down and the old startup's late settle changes nothing", async () => {
       mockServices();
       vi.mocked(tauri.getCurrentUser).mockResolvedValue({
@@ -1018,7 +831,6 @@ describe("auth store", () => {
       vi.mocked(tauri.collectAttempt).mockResolvedValue({
         user: createUser(),
         setup_required: false,
-        password_change_required: false,
       });
 
       // Startup A hangs in its first step; the sign-in's startup C does not
@@ -1031,7 +843,7 @@ describe("auth store", () => {
       expect(initIdleDetection).toHaveBeenCalledTimes(1);
 
       // A stop arrives: C's services are torn down.
-      window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
+      endTheSession();
       await vi.waitFor(() => expect(cleanupPresence).toHaveBeenCalled());
       expect(wsDisconnect).toHaveBeenCalled();
       expect(cleanupWebSocket).toHaveBeenCalled();
@@ -1049,99 +861,10 @@ describe("auth store", () => {
       await withinMs(restoring);
       await tick();
 
-      expect(authState.passwordChangeRequired).toBe(true);
+      expect(authState.sessionExpired).toBe(true);
       expect(wsConnect).toHaveBeenCalledTimes(1);
       expect(initIdleDetection).toHaveBeenCalledTimes(1);
       expect(teardownCalls()).toBe(teardownsAfterStop);
-    });
-
-    it("a transient refresh failure after the change keeps it saved and retries without resubmitting", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValueOnce(false);
-
-      await expect(completeForcedPasswordChange(null, "new-pw-123")).rejects.toThrow(
-        PASSWORD_SAVED_REFRESH_FAILED,
-      );
-
-      expect(isForcedPasswordChangeSaved()).toBe(true);
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(wsConnect).not.toHaveBeenCalled();
-      expect(authState.user).not.toBeNull();
-
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValueOnce(true);
-      await retryForcedPasswordChangeFinish();
-
-      expect(tauri.updatePassword).toHaveBeenCalledTimes(1);
-      expect(authState.passwordChangeRequired).toBe(false);
-      expect(isForcedPasswordChangeSaved()).toBe(false);
-      expect(wsConnect).toHaveBeenCalled();
-    });
-
-    it("a rejected refresh after the change ends the session instead of starting services", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockResolvedValue({
-        success: true,
-        message: "ok",
-        revoked_count: 0,
-      });
-      vi.mocked(tauri.refreshAccessToken).mockResolvedValue(false);
-      // A rejected refresh leaves no token behind.
-      vi.mocked(tauri.getAccessToken).mockReturnValue(null);
-
-      try {
-        await completeForcedPasswordChange(null, "new-pw-123");
-
-        await vi.waitFor(() => {
-          expect(authState.sessionExpired).toBe(true);
-        });
-        expect(authState.user).toBeNull();
-        expect(wsConnect).not.toHaveBeenCalled();
-        expect(initIdleDetection).not.toHaveBeenCalled();
-        expect(isForcedPasswordChangeSaved()).toBe(false);
-      } finally {
-        vi.mocked(tauri.getAccessToken).mockReturnValue("token");
-      }
-    });
-
-    it("a rejected remembered temporary password is dropped so the screen asks for it", async () => {
-      mockServices();
-      await loginPending();
-      vi.mocked(tauri.updatePassword).mockRejectedValue(
-        Object.assign(new Error("Invalid credentials"), { status: 401 }),
-      );
-
-      await expect(completeForcedPasswordChange(null, "new-pw-123")).rejects.toThrow(
-        "Invalid credentials",
-      );
-
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(authState.passwordChangeRequired).toBe(true);
-    });
-
-    it("the event is ignored while signed out", async () => {
-      window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
-      await new Promise((r) => setTimeout(r, 0));
-
-      expect(authState.passwordChangeRequired).toBe(false);
-    });
-
-    it("logout clears the remembered temporary password", async () => {
-      mockServices();
-      await loginPending();
-      expect(hasPendingTemporaryPassword()).toBe(true);
-      vi.mocked(tauri.logout).mockResolvedValue(undefined);
-
-      await logout();
-
-      expect(hasPendingTemporaryPassword()).toBe(false);
-      expect(authState.passwordChangeRequired).toBe(false);
     });
 
     describe("a startup step that never settles", () => {
@@ -1192,34 +915,6 @@ describe("auth store", () => {
         },
       );
 
-      it("Sign out on the change screen completes while the interrupted startup is still pending", async () => {
-        mockServices();
-        restoreWith();
-        const release = holdOnce(vi.mocked(wsConnect));
-
-        const restoring = initAuth();
-        await vi.waitFor(() => expect(wsConnect).toHaveBeenCalledTimes(1));
-        // The change screen appears while the connect hangs...
-        window.dispatchEvent(new CustomEvent("kaiku:password-change-required"));
-        expect(authState.passwordChangeRequired).toBe(true);
-
-        // ...and "Sign out" on it must finish.
-        await withinMs(logout());
-
-        expect(tauri.logout).toHaveBeenCalledTimes(1);
-        expect(authState.user).toBeNull();
-        expect(authState.isLoading).toBe(false);
-        expect(authState.passwordChangeRequired).toBe(false);
-
-        release();
-        await withinMs(restoring);
-        await tick();
-
-        expect(initIdleDetection).not.toHaveBeenCalled();
-        const lastDisconnect = Math.max(...vi.mocked(wsDisconnect).mock.invocationCallOrder);
-        expect(lastDisconnect).toBeGreaterThan(vi.mocked(wsConnect).mock.invocationCallOrder[0]);
-      });
-
       it("session expiry shows the expired state while a startup step is still pending", async () => {
         mockServices();
         restoreWith();
@@ -1251,7 +946,6 @@ describe("auth store", () => {
         vi.mocked(tauri.collectAttempt).mockResolvedValue({
           user: createUser(),
           setup_required: false,
-          password_change_required: false,
         });
 
         // Startup A hangs; the user signs out and in again. Startup B does

@@ -6,9 +6,8 @@ const sound = vi.hoisted(() => ({ initSoundService: vi.fn(async () => {}) }));
 const auth = vi.hoisted(() => ({ signedIn: () => false as boolean }));
 vi.mock("@/lib/sound", () => sound);
 vi.mock("@solidjs/router", () => ({ useNavigate: () => vi.fn(), useLocation: () => ({ pathname: "/" }) }));
-vi.mock("@/views/ForcedPasswordChange", () => ({ default: () => null }));
 vi.mock("@/stores/auth", () => ({
-  authState: { isInitialized: true, restorePending: false, passwordChangeRequired: false },
+  authState: { isInitialized: true, restorePending: false },
   initAuth: vi.fn(),
   isAuthenticated: () => auth.signedIn(),
   abandonRestore: vi.fn(),

@@ -10,6 +10,7 @@
 
 import { isTauri as coreIsTauri } from "@tauri-apps/api/core";
 import { codeIs } from "../errorCode";
+import { canonicalServerAddress } from "../serverAddress";
 import type { User } from "../types";
 
 // ============================================================================
@@ -31,11 +32,14 @@ export function isTauri(): boolean {
 // Session types
 // ============================================================================
 
-/** Result from get_current_user Tauri command. */
+/**
+ * Result of a session restore. `error_reason`: `session_expired`,
+ * `network_error`, `keyring_unavailable` (desktop: the stored login could not
+ * be read) or `logout_pending` (browser: a sign-out has not reached the server).
+ */
 export interface SessionRestoreResult {
   user: User | null;
   error_reason: string | null;
-  password_change_required?: boolean;
 }
 
 /** Auth response type from server (browser mode). */
@@ -44,7 +48,6 @@ export interface AuthResponse {
   expires_in: number;
   token_type: string;
   setup_required: boolean;
-  password_change_required?: boolean;
   /** C27: the new session's id, assurance and absolute cap (absent on older servers). */
   session_id?: string;
   assurance?: "full" | "probation";
@@ -55,7 +58,6 @@ export interface AuthResponse {
 export interface AuthResult {
   user: User;
   setup_required: boolean;
-  password_change_required: boolean;
   /** Native mode: `false` when the OS keyring could not store the login. */
   persisted?: boolean;
   /** Native mode: the generation the session was installed with (ends exactly it). */
@@ -103,7 +105,7 @@ let uploadLimits: UploadLimitsResponse = {
 export async function fetchUploadLimits(): Promise<void> {
   try {
     const serverUrl = getServerUrl();
-    const response = await fetch(`${serverUrl}/api/config/upload-limits`);
+    const response = await fetch(`${serverUrl}/api/config/upload-limits`, { redirect: "error" });
 
     if (!response.ok) {
       console.error(
@@ -267,6 +269,8 @@ export function setBrowserToken(serverUrl: string, accessToken: string, expiresI
   browserState.tokenExpiresAt = Date.now() + expiresIn * 1000;
   // A new sign-in: the cookie is this session's, not a signed-out one's.
   storePendingLogouts([]);
+  // Only a finished sign-in lifts the sign-out's block, not a started one.
+  setSessionRestoreBlocked(false);
   setSessionHint(true);
   sessionRefused = false;
   lastSessionId = sessionIdOf(accessToken);
@@ -330,7 +334,16 @@ export const UNKNOWN_SESSION = "?";
 /** Browser: the sessions the server still has to end (`pendingLogout.ts`). */
 export function pendingLogouts(): string[] {
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(LOGOUT_PENDING_KEY) ?? "[]");
+    return parsePendingLogouts(localStorage.getItem(LOGOUT_PENDING_KEY));
+  } catch {
+    return [];
+  }
+}
+
+/** The session ids in a stored value (also the two values of a `storage` event). */
+export function parsePendingLogouts(stored: string | null): string[] {
+  try {
+    const ids: unknown = JSON.parse(stored ?? "[]");
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
@@ -355,6 +368,16 @@ export function removePendingLogout(sessionId: string): void {
   storePendingLogouts(pendingLogouts().filter((id) => id !== sessionId));
 }
 
+/**
+ * Before a request that may answer with a new session's cookie: a sign-out
+ * that does not know its session could only find it through the cookie, and
+ * would then end the new one. All tabs share the list. The restore block
+ * stays, so the signed-out account does not come back.
+ */
+export function dropUnknownLogout(): void {
+  if (isLogoutPending(UNKNOWN_SESSION)) removePendingLogout(UNKNOWN_SESSION);
+}
+
 /** Whether any sign-out, or that of `sessionId`, is still to be confirmed. */
 export function isLogoutPending(sessionId?: string): boolean {
   const ids = pendingLogouts();
@@ -377,16 +400,16 @@ export function hasSessionHint(): boolean {
 
 const SESSION_RESTORE_BLOCK_KEY = "kaiku:skip-session-restore";
 
+/**
+ * Browser: after a sign-out the cookie restores no session, until somebody
+ * has signed in again (`setBrowserToken`).
+ */
 export function setSessionRestoreBlocked(blocked: boolean) {
   if (typeof localStorage === "undefined") {
     return;
   }
 
-  if (blocked) {
-    localStorage.setItem(SESSION_RESTORE_BLOCK_KEY, "1");
-  } else {
-    localStorage.removeItem(SESSION_RESTORE_BLOCK_KEY);
-  }
+  setFlag(SESSION_RESTORE_BLOCK_KEY, blocked);
 }
 
 export function isSessionRestoreBlocked(): boolean {
@@ -394,7 +417,7 @@ export function isSessionRestoreBlocked(): boolean {
     return false;
   }
 
-  return localStorage.getItem(SESSION_RESTORE_BLOCK_KEY) === "1";
+  return hasFlag(SESSION_RESTORE_BLOCK_KEY);
 }
 
 /**
@@ -402,11 +425,13 @@ export function isSessionRestoreBlocked(): boolean {
  * own origin, so a stored URL for another origin (an earlier visit on another
  * host) is stale and ignored. `VITE_SERVER_URL` (dev/test) and Tauri keep
  * using the stored value. The web image builds with `VITE_SERVER_URL` empty,
- * so the guard is active there.
+ * so the guard is active there. The desktop app only takes an address its
+ * server rule allows.
  */
 export function resolveStoredServerUrl(stored: string | null, fallback: string): string {
   if (!stored) return fallback;
-  if (isTauri() || import.meta.env.VITE_SERVER_URL) return stored;
+  if (isTauri()) return canonicalServerAddress(stored) ?? fallback;
+  if (import.meta.env.VITE_SERVER_URL) return stored;
   try {
     if (new URL(stored).origin !== window.location.origin) return fallback;
   } catch {
@@ -476,8 +501,26 @@ let nativeExpiryReason: "expired" | "reused" | null = null;
 /** localStorage: the server the desktop app used last (it survives a sign-out). */
 export const LAST_SERVER_KEY = "kaiku:last-server";
 
+/**
+ * The restore was given up for a sign-in: what Rust still says about its
+ * session is not taken, until a later `get_auth_info` names another one.
+ */
+let restoreGivenUp = false;
+/** Settles once Rust has dropped the session of the given-up restore. */
+let givingUpRestore: Promise<void> = Promise.resolve();
+
+/** Native mode: forget the session of a restore the person gave up, here and in Rust. */
+export function abandonNativeRestore(): Promise<void> {
+  setNativeAuthInfo(null);
+  restoreGivenUp = true;
+  const told = import("@tauri-apps/api/core").then(({ invoke }) => invoke<void>("abandon_restore"));
+  givingUpRestore = told.catch(() => undefined);
+  return told;
+}
+
 /** Cache (or clear) the auth info handed out by the Rust session. */
 export function setNativeAuthInfo(info: NativeAuthInfo | null): void {
+  if (info && restoreGivenUp) return;
   nativeAuthInfo = info;
   if (info) {
     browserState.serverUrl = info.server_url;
@@ -494,7 +537,12 @@ export function setNativeAuthInfo(info: NativeAuthInfo | null): void {
 /** Fetch the current auth info from Rust and cache it. */
 export async function loadNativeAuthInfo(): Promise<NativeAuthInfo | null> {
   const { invoke } = await import("@tauri-apps/api/core");
+  const asked = givingUpRestore;
+  await asked;
   const info = await invoke<NativeAuthInfo | null>("get_auth_info");
+  // The restore was given up while Rust answered: that was its session.
+  if (asked !== givingUpRestore) return nativeAuthInfo;
+  if (info) restoreGivenUp = false;
   setNativeAuthInfo(info);
   return info;
 }
@@ -546,16 +594,20 @@ export function reportFullSessionRequired(): void {
   }
 }
 
+/** Window event (desktop): the renewed login could not be stored on this computer. */
+export const LOGIN_NOT_REMEMBERED_EVENT = "kaiku:login-not-remembered";
+
 /** `Display` of the Rust `SessionError::Expired`. */
 export const NATIVE_SESSION_EXPIRED = "Session expired";
 
-/** Set once both native auth listeners are registered. */
+/** Set once the native auth listeners are registered. */
 let nativeAuthEventsInitialized = false;
 let nativeAuthEventsInit: Promise<void> | null = null;
 
 /**
  * Follow the Rust refresh scheduler: new access tokens update the cache, an
- * ended session becomes `kaiku:session-expired`. Idempotent; concurrent
+ * ended session becomes `kaiku:session-expired`, a login that could not be
+ * stored `kaiku:login-not-remembered`. Idempotent; concurrent
  * callers share one setup, and a failed setup is retried by the next call
  * instead of leaving the events unwired.
  */
@@ -569,18 +621,25 @@ export function initNativeAuthEvents(): Promise<void> {
 
 async function registerNativeAuthEvents(): Promise<void> {
   const { listen } = await import("@tauri-apps/api/event");
-  const unlistenRefreshed = await listen<NativeAuthInfo>(
-    "auth:token_refreshed",
-    (event) => {
-      setNativeAuthInfo(event.payload);
-    },
-  );
+  const registered: (() => void)[] = [];
   try {
-    await listen<{ reason?: string } | null>("auth:session_expired", (event) => {
-      expireNativeSession(event.payload?.reason === "reused" ? "reused" : "expired");
-    });
+    registered.push(
+      await listen<NativeAuthInfo>("auth:token_refreshed", (event) => {
+        setNativeAuthInfo(event.payload);
+      }),
+    );
+    registered.push(
+      await listen<{ reason?: string } | null>("auth:session_expired", (event) => {
+        expireNativeSession(event.payload?.reason === "reused" ? "reused" : "expired");
+      }),
+    );
+    registered.push(
+      await listen("auth:not_remembered", () => {
+        window.dispatchEvent(new CustomEvent(LOGIN_NOT_REMEMBERED_EVENT));
+      }),
+    );
   } catch (err) {
-    unlistenRefreshed();
+    for (const unlisten of registered) unlisten();
     throw err;
   }
   nativeAuthEventsInitialized = true;
@@ -693,6 +752,14 @@ export function refreshAccessToken(): Promise<boolean> {
   return refreshInFlight;
 }
 
+/** Held by whatever may replace the session cookie; shared by all tabs. */
+const REFRESH_LOCK = "kaiku-refresh";
+
+/** The browser's Web Locks, if it has them. */
+function webLocks(): LockManager | undefined {
+  return typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+}
+
 /**
  * Browser: serialise refreshes across tabs with a Web Lock (B.4): two tabs
  * rotating the shared refresh cookie at once would look like a reused token.
@@ -700,14 +767,46 @@ export function refreshAccessToken(): Promise<boolean> {
  * flight is all there is.
  */
 export function withRefreshLock(run: () => Promise<boolean>): Promise<boolean> {
-  const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  const locks = webLocks();
   if (isTauri() || !locks?.request) return run();
   // A refused lock request (no permission, aborted) must not reject: callers
   // treat a refresh as never throwing (Fable m7).
-  return (locks.request("kaiku-refresh", run) as Promise<boolean>).catch((err: unknown) => {
+  return (locks.request(REFRESH_LOCK, run) as Promise<boolean>).catch((err: unknown) => {
     console.warn("[Auth] Refresh lock failed:", err instanceof Error ? err.message : err);
     return false;
   });
+}
+
+/** How long each request that finishes a sign-in may take: it holds the lock. */
+export const SIGN_IN_TIMEOUT_MS = 30_000;
+
+/**
+ * Browser: everything from the request that answers with a new session's
+ * cookie until its token is installed runs in `finish`, under the lock of the
+ * refresh. No tab then renews, or catches up on a sign-out, with a cookie that
+ * is just being replaced. A sign-out that does not know its session is dropped
+ * first; one that another tab adds meanwhile waits for the lock, and
+ * `setBrowserToken` has emptied the list by then. Rejects like `finish`.
+ */
+export async function finishBrowserSignIn<T>(finish: () => Promise<T>): Promise<T> {
+  const run = () => {
+    dropUnknownLogout();
+    return finish();
+  };
+  const locks = webLocks();
+  if (!locks?.request) return run();
+  let started = false;
+  try {
+    return (await locks.request(REFRESH_LOCK, () => {
+      started = true;
+      return run();
+    })) as T;
+  } catch (err) {
+    // The sign-in's own failure, or a refused lock: that one keeps nobody out.
+    if (started) throw err;
+    console.warn("[Auth] Refresh lock failed:", err instanceof Error ? err.message : err);
+    return run();
+  }
 }
 
 /** The `error` code of a refused refresh, if the body names one. */
@@ -744,16 +843,19 @@ async function doRefreshNative(): Promise<boolean> {
 async function doRefreshAccessToken(): Promise<boolean> {
   if (isTauri()) return doRefreshNative();
   refreshUnanswered = false;
-  // Signed out here: the cookie only waits for the server to end its session.
+  // Without a token there is only the cookie, and after a sign-out (here or in
+  // another tab) it restores nothing.
   const before = browserState.accessToken;
-  if (before === null && isLogoutPending()) return false;
+  const signedOut = () => before === null && (isLogoutPending() || isSessionRestoreBlocked());
+  if (signedOut()) return false;
   // Signed out in another tab, which could not reach the server.
   if (before !== null && isLogoutPending(sessionIdOf(before) ?? UNKNOWN_SESSION)) {
     endBrowserSession("revoked");
     return false;
   }
-  // Signed out or in while the request ran: its answer is not this tab's any more.
-  const overtaken = () => before !== null && browserState.accessToken !== before;
+  // Signed out or in while the request ran: neither its answer nor its error
+  // is this tab's any more. Asked again after every wait.
+  const overtaken = () => browserState.accessToken !== before;
   try {
     console.log("[Auth] Refreshing access token...");
 
@@ -764,10 +866,12 @@ async function doRefreshAccessToken(): Promise<boolean> {
     const response = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       credentials: "include",
+      redirect: "error",
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
 
     if (overtaken()) return browserState.accessToken !== null;
+    if (signedOut()) return false;
     if (!response.ok) {
       console.error("[Auth] Token refresh failed:", response.status);
       // Only an explicit rejection ends the session. Other statuses (e.g. a
@@ -775,6 +879,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
       // network error: keep the tokens so the caller can retry later.
       const code =
         response.status === 401 || response.status === 403 ? await refreshErrorCode(response) : undefined;
+      if (overtaken()) return browserState.accessToken !== null;
       if (response.status === 403 && codeIs(code, "ACCOUNT_BANNED")) {
         endBrowserSession("banned");
         return false;
@@ -797,17 +902,18 @@ async function doRefreshAccessToken(): Promise<boolean> {
     try {
       data = await response.json();
     } catch (parseError) {
+      if (overtaken()) return browserState.accessToken !== null;
       // Broken off, or not from the server (a captive portal): no answer.
       console.error("[Auth] Token refresh returned no usable body:", parseError);
       return refreshWithoutAnswer();
     }
 
+    if (overtaken()) return browserState.accessToken !== null;
     if (!data.access_token) {
       console.error("[Auth] Token refresh returned empty access token");
       return refreshWithoutAnswer();
     }
-
-    if (overtaken()) return browserState.accessToken !== null;
+    if (signedOut()) return false;
     if (isLogoutPending(sessionIdOf(data.access_token) ?? UNKNOWN_SESSION)) return false;
 
     // Store access token in memory; browser mode relies on HttpOnly cookie
@@ -827,6 +933,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
 
     return true;
   } catch (error) {
+    if (overtaken()) return browserState.accessToken !== null;
     console.error("[Auth] Token refresh error:", error);
     return refreshWithoutAnswer();
   }
@@ -952,12 +1059,6 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
   return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
 }
 
-/** Server error code (contract C4) for a pending forced password change. */
-export const PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED";
-
-/** Window event dispatched when a request reports `PASSWORD_CHANGE_REQUIRED`. */
-export const PASSWORD_CHANGE_REQUIRED_EVENT = "kaiku:password-change-required";
-
 const PRE_SESSION_EXACT = new Set(["/auth/login", "/auth/register", "/auth/refresh"]);
 
 /** Prefixes matched as the path itself or the path followed by `/`. */
@@ -996,8 +1097,9 @@ export async function httpRequest<T>(
   method: string,
   path: string,
   body?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  return (await sendHttpRequest<T>(method, path, body, false)).data;
+  return (await sendHttpRequest<T>(method, path, body, false, signal)).data;
 }
 
 /** Like `httpRequest`, but also returns the HTTP status of the success response. */
@@ -1014,6 +1116,7 @@ async function sendHttpRequest<T>(
   path: string,
   body: unknown,
   isRetry: boolean,
+  signal?: AbortSignal,
 ): Promise<{ data: T; status: number }> {
   const { baseUrl, accessToken: token } = await getAuthContext();
 
@@ -1038,19 +1141,19 @@ async function sendHttpRequest<T>(
     method,
     headers,
     body: body ? JSON.stringify(body) : undefined,
-    // The body is for this server only.
-    redirect: "error",
+    signal,
   };
   // Cookies (refresh cookie, CSRF) only exist in browser mode.
   if (!isTauri()) {
     init.credentials = "include";
   }
 
-  const response = await fetch(`${baseUrl}${cleanPath}`, init);
+  // The body is for this server only.
+  const response = await fetch(`${baseUrl}${cleanPath}`, { ...init, redirect: "error" });
 
   if (response.status === 401 && !isAuthEndpoint && !isRetry) {
     if (await refreshAccessToken()) {
-      return sendHttpRequest<T>(method, path, body, true);
+      return sendHttpRequest<T>(method, path, body, true, signal);
     }
   }
 
@@ -1081,17 +1184,6 @@ async function sendHttpRequest<T>(
       // Detect MFA_REQUIRED from server
       if (response.status === 403 && codeIs(errorBody.error, "MFA_REQUIRED")) {
         throw new HttpError(403, "MFA_REQUIRED", "MFA_REQUIRED");
-      }
-      // Contract C4: the account still has to replace an admin-issued
-      // temporary password. The auth store switches to the change screen.
-      if (
-        response.status === 403 &&
-        codeIs(errorBody.error, PASSWORD_CHANGE_REQUIRED)
-      ) {
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
-        }
-        throw new HttpError(403, PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED);
       }
       // C27: this needs a full session (passkey or phone sign-in). The app
       // shows one dialog; repeats within 2 s do not stack it.
@@ -1172,14 +1264,13 @@ export async function getUploadAuth(): Promise<{
 
 /**
  * Server base URL. In browser mode this falls back to the page origin; in
- * native mode `window.location.origin` is `tauri://…` and must never be used.
+ * native mode `window.location.origin` is `tauri://…` and must never be used,
+ * nor any other address the server rule refuses. Never with a trailing slash.
  */
 export function getServerUrl(): string {
   const stored = browserState.serverUrl;
-  if (isTauri()) {
-    return /^https?:\/\//i.test(stored) ? stored : "";
-  }
-  return stored || (typeof window !== "undefined" ? window.location.origin : "");
+  if (isTauri()) return canonicalServerAddress(stored) ?? "";
+  return trimBase(stored || (typeof window !== "undefined" ? window.location.origin : ""));
 }
 
 /**

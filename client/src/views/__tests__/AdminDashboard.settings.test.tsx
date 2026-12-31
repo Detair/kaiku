@@ -117,10 +117,17 @@ describe("Admin settings with admin mode", () => {
     expect(formShown()).toBe(false);
     expect(document.body.textContent).toContain("Turn on admin mode to see and change these settings");
 
-    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "invite_only" }));
+    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "open" }));
     await elevateWithStepUp();
-    expect((await policy(/^Invite Only/)).getAttribute("aria-pressed")).toBe("true");
+    expect((await policy(/^Open/)).getAttribute("aria-pressed")).toBe("true");
     expect(api.adminGetAuthSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a stored invite-only policy as closed and does not offer it", async () => {
+    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "invite_only" }));
+    await openSettings();
+    expect((await policy(/^Closed/)).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: /invite only/i })).toBeNull();
   });
 
   it("drops the answer to a load from before admin mode ended", async () => {
@@ -129,12 +136,12 @@ describe("Admin settings with admin mode", () => {
     await openSettings();
     await waitFor(() => expect(api.adminGetAuthSettings).toHaveBeenCalledTimes(1));
     markElevationEnded();
-    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "invite_only" }));
+    api.adminGetAuthSettings.mockImplementation(later({ ...closedServer, registration_policy: "open" }));
     await elevateWithStepUp();
-    expect((await policy(/^Invite Only/)).getAttribute("aria-pressed")).toBe("true");
+    expect((await policy(/^Open/)).getAttribute("aria-pressed")).toBe("true");
     answerFirst(closedServer);
     await settle();
-    expect((await policy(/^Invite Only/)).getAttribute("aria-pressed")).toBe("true");
+    expect((await policy(/^Open/)).getAttribute("aria-pressed")).toBe("true");
   });
 
   it("offers a retry instead of a form when loading fails", async () => {

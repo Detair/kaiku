@@ -14,6 +14,7 @@ import type {
 import { codeIs, messageHasCode } from "@/lib/errorCode";
 import { decodeLoginStep, type LoginStep, type RegistrationStarted } from "../types/login";
 import {
+  abandonNativeRestore,
   browserState,
   clearBrowserTokens,
   expireNativeSession,
@@ -29,6 +30,8 @@ import {
   setNativeAuthInfo,
   hasSessionHint,
   setSessionHint,
+  isLogoutPending,
+  isSessionRestoreBlocked,
   setSessionRestoreBlocked,
   wasRefreshUnanswered,
   validateFileSize,
@@ -252,7 +255,6 @@ export async function register(
 
   browserState.serverUrl = serverUrl;
   localStorage.setItem("serverUrl", serverUrl);
-  setSessionRestoreBlocked(false);
 
   return httpRequest<RegistrationStarted>("POST", "/auth/register", {
     username,
@@ -291,25 +293,33 @@ export async function logout(): Promise<void> {
   setSessionHint(false);
 
   if (token !== null) holdLogout(sessionId, base, token);
-  // A slow server does not keep the user waiting; the sign-out goes on.
-  await Promise.race([
-    settlePendingLogout(),
-    new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_WAIT_MS)),
-  ]);
+  await waitForPendingLogout();
   if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
 }
 
-/** `GET /auth/me` body; carries the C4 forced-change flag. */
-type CurrentUserResponse = User & { password_change_required?: boolean };
+/** Try the pending sign-out; a slow server does not keep the user waiting, it goes on. */
+function waitForPendingLogout(): Promise<void> {
+  return Promise.race([
+    settlePendingLogout(),
+    new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_WAIT_MS)),
+  ]);
+}
 
 /**
- * Ask the server whether the signed-in account still has to replace an
- * admin-issued temporary password (`GET /auth/me` stays allowed while it is
- * pending). Rejects when the request fails.
+ * Browser: drop what this tab holds of a session the server has ended. Ends
+ * nothing on the server: the shared cookie may be a newer sign-in's by now.
  */
-export async function isPasswordChangePending(): Promise<boolean> {
-  const me = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-  return me?.password_change_required === true;
+export function forgetEndedSession(): void {
+  clearBrowserTokens();
+}
+
+/**
+ * The person signs in instead of waiting for the restore. Desktop: whatever it
+ * has brought or still brings is dropped. (In a browser the late answer of a
+ * refresh gives way by itself.)
+ */
+export async function abandonRestore(): Promise<void> {
+  if (isTauri()) await abandonNativeRestore();
 }
 
 export async function getCurrentUser(): Promise<SessionRestoreResult> {
@@ -321,6 +331,12 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
 
   // Browser mode - check if we have a token
   if (!browserState.accessToken) {
+    // Signed out here: finish that before anything else, and restore nothing.
+    if (isLogoutPending()) {
+      await waitForPendingLogout();
+      return { user: null, error_reason: isLogoutPending() ? "logout_pending" : null };
+    }
+    if (isSessionRestoreBlocked()) return { user: null, error_reason: null };
     // Try to refresh via HttpOnly cookie
     const hadSession = hasSessionHint();
     const refreshed = await refreshAccessToken();
@@ -333,12 +349,8 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
   }
 
   try {
-    const user = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-    return {
-      user,
-      error_reason: null,
-      password_change_required: user.password_change_required ?? false,
-    };
+    const user = await httpRequest<User>("GET", "/auth/me");
+    return { user, error_reason: null };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.warn(`[Auth] Failed to fetch current user: ${errorMessage}`);
@@ -369,12 +381,8 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
       const refreshed = await refreshAccessToken();
       if (refreshed) {
         try {
-          const user = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-          return {
-            user,
-            error_reason: null,
-            password_change_required: user.password_change_required ?? false,
-          };
+          const user = await httpRequest<User>("GET", "/auth/me");
+          return { user, error_reason: null };
         } catch (retryError) {
           console.error("[Auth] Retry after refresh failed:", retryError);
           // Refresh didn't help, clear everything below
@@ -396,25 +404,6 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
 
     return { user: null, error_reason: null };
   }
-}
-
-/** Update the current user's password. */
-export async function updatePassword(
-  current_password: string,
-  new_password: string,
-  revoke_others: boolean = false,
-): Promise<{ success: boolean; message: string; revoked_count: number }> {
-  if (isTauri()) {
-    return nativeSessionRequest("POST", "/auth/me/password", {
-      current_password,
-      new_password,
-      revoke_others,
-    });
-  }
-  return fetchApi("/auth/me/password", {
-    method: "POST",
-    body: { current_password, new_password, revoke_others },
-  });
 }
 
 // ============================================================================
@@ -542,7 +531,6 @@ export interface MfaSetupResponse {
 export interface MfaVerifyResponse {
   success: boolean;
   message: string;
-  backup_codes?: string[];
 }
 
 /** Setup MFA — returns TOTP secret and QR code URL. */
@@ -550,14 +538,14 @@ export async function mfaSetup(): Promise<MfaSetupResponse> {
   return httpRequest<MfaSetupResponse>("POST", "/auth/mfa/setup");
 }
 
-/** Verify MFA code (TOTP or backup). Returns backup codes on first verify. */
+/** Turn TOTP on with its first code. Recovery codes are made separately (`createRecoveryCodes`). */
 export async function mfaVerify(code: string): Promise<MfaVerifyResponse> {
   return httpRequest<MfaVerifyResponse>("POST", "/auth/mfa/verify", { code });
 }
 
-/** Disable MFA (requires valid TOTP or backup code). */
-export async function mfaDisable(code: string): Promise<void> {
-  await httpRequest<unknown>("POST", "/auth/mfa/disable", { code });
+/** Turn TOTP off (grant `totp.remove`; the server asks for no code). */
+export async function mfaDisable(): Promise<void> {
+  await httpRequest<unknown>("POST", "/auth/mfa/disable");
 }
 
 // ============================================================================
@@ -586,6 +574,7 @@ export async function uploadAvatar(file: File): Promise<User> {
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {

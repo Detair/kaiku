@@ -1591,6 +1591,7 @@ export class BrowserVoiceAdapter implements VoiceAdapter {
       }
       const res = await fetch(`${serverUrl}/api/voice/ice-servers`, {
         headers: { Authorization: `Bearer ${token}` },
+        redirect: "error",
       });
       if (!res.ok) {
         console.error(

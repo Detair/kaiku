@@ -68,7 +68,7 @@ vi.mock("@/stores/admin", () => ({
     obsTopErrors: { error_categories: [] },
     obsLogs: [],
     obsTraces: [],
-    obsLinks: null,
+    obsLinks: null as Record<string, string | null> | null,
     obsTimeRange: "1h",
     obsLastRefresh: null,
     isObsSummaryLoading: false,
@@ -89,6 +89,7 @@ vi.mock("@/stores/admin", () => ({
 }));
 
 import CommandCenterPanel from "../CommandCenterPanel";
+import { adminState } from "@/stores/admin";
 
 beforeAll(() => {
   globalThis.ResizeObserver ??= class {
@@ -147,5 +148,30 @@ describe("CommandCenterPanel trend charts", () => {
     render(() => <CommandCenterPanel />);
     expect(screen.getByText("No route data available")).toBeTruthy();
     expect(screen.getByText("No error data available")).toBeTruthy();
+  });
+});
+
+describe("CommandCenterPanel links to other tools", () => {
+  it("open the checked address of a web page and nothing else", () => {
+    const state = adminState as { obsLinks: unknown; obsTraces: unknown };
+    state.obsLinks = {
+      grafana_url: "HTTPS:\\\\Grafana.example.org",
+      tempo_url: "https://tempo.example.org/",
+      loki_url: "mailto:someone@example.org",
+      prometheus_url: "javascript:void(0)",
+    };
+    state.obsTraces = [{ trace_id: "t/1", span_name: "GET /", ts: "2026-11-01T10:00:00Z", duration_ms: 1 }];
+    try {
+      render(() => <CommandCenterPanel />);
+      const href = (name: string) => screen.queryByRole("link", { name })?.getAttribute("href");
+      expect(href("Grafana")).toBe("https://grafana.example.org/");
+      expect(href("Tempo")).toBe("https://tempo.example.org/");
+      expect(href("t/1")).toBe("https://tempo.example.org/trace/t%2F1");
+      expect(href("Loki")).toBeUndefined();
+      expect(href("Prometheus")).toBeUndefined();
+    } finally {
+      state.obsLinks = null;
+      state.obsTraces = [];
+    }
   });
 });

@@ -35,6 +35,7 @@ import { mfaDisable } from "@/lib/tauri";
 import { authState, isProbation } from "@/stores/auth";
 import { updateUser } from "@/stores/auth";
 import { showToast } from "@/components/ui/Toast";
+import Modal from "@/components/ui/Modal";
 import Toggle from "@/components/ui/Toggle";
 import { withStepUp } from "@/lib/stepUp";
 import { offerSignOutOthers, refreshMeSecurity } from "@/stores/security";
@@ -80,7 +81,6 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
   // MFA state
   const [showMfaSetup, setShowMfaSetup] = createSignal(false);
   const [showDisableConfirm, setShowDisableConfirm] = createSignal(false);
-  const [disableCode, setDisableCode] = createSignal("");
   const [isDisabling, setIsDisabling] = createSignal(false);
   const [disableError, setDisableError] = createSignal("");
   const [mfaError, setMfaError] = createSignal<string | null>(null);
@@ -102,25 +102,17 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
 
   const handleDisableMfa = async (e: Event) => {
     e.preventDefault();
-    if (!disableCode().trim()) {
-      setDisableError("Enter your MFA code");
-      return;
-    }
-
     setIsDisabling(true);
     setDisableError("");
     try {
-      const code = disableCode();
-      await withStepUp({ action: "totp.remove", target: "", targetLabel: "" }, () => mfaDisable(code));
+      await withStepUp({ action: "totp.remove", target: "", targetLabel: "" }, () => mfaDisable());
       updateUser({ mfa_enabled: false });
       setShowDisableConfirm(false);
-      setDisableCode("");
       void refreshMeSecurity();
       offerSignOutOthers();
       showToast({
         type: "success",
-        title: "MFA Disabled",
-        message: "Two-factor authentication has been disabled.",
+        title: t("security.totp.disabledToast"),
         duration: 5000,
       });
     } catch (err) {
@@ -131,10 +123,19 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
     }
   };
 
-  const handleMfaSetupComplete = () => {
+  // The set-up counts from here on, whichever way its dialog is left.
+  let offerAfterMfaSetup = false;
+  const handleMfaVerified = () => {
     updateUser({ mfa_enabled: true });
     void refreshMeSecurity();
-    offerSignOutOthers();
+    // The offer is a dialog of its own: not on top of the last step.
+    if (showMfaSetup()) offerAfterMfaSetup = true;
+    else offerSignOutOthers();
+  };
+  const closeMfaSetup = () => {
+    setShowMfaSetup(false);
+    if (offerAfterMfaSetup) offerSignOutOthers();
+    offerAfterMfaSetup = false;
   };
 
   // Clipboard protection settings
@@ -309,7 +310,7 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
         <div class="flex items-center gap-3 mb-4">
           <ShieldCheck class="w-5 h-5 text-text-secondary" />
           <h3 class="text-lg font-semibold text-text-primary">
-            Two-Factor Authentication
+            {t("security.totp.title")}
           </h3>
         </div>
 
@@ -333,16 +334,10 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
 
             <div class="flex-1">
               <h4 class="font-medium text-text-primary">
-                {isMfaEnabled() ? "MFA Enabled" : "MFA Not Enabled"}
+                {isMfaEnabled() ? t("security.totp.on") : t("security.totp.off")}
               </h4>
               <p class="text-sm text-text-secondary mt-1">
-                <Show
-                  when={isMfaEnabled()}
-                  fallback="Add an extra layer of security to your account with an authenticator app."
-                >
-                  Your account is protected with TOTP-based two-factor
-                  authentication.
-                </Show>
+                {isMfaEnabled() ? t("security.totp.onBody") : t("security.totp.offBody")}
               </p>
             </div>
           </div>
@@ -361,7 +356,7 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
                 class="flex items-center gap-2 px-4 py-2 bg-accent-primary hover:bg-accent-primary/80 rounded-lg transition-colors text-on-accent text-sm font-medium"
               >
                 <ShieldCheck class="w-4 h-4" />
-                Enable MFA
+                {t("security.totp.enable")}
               </button>
             </Show>
 
@@ -369,13 +364,12 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
               <button
                 onClick={() => {
                   setShowDisableConfirm(true);
-                  setDisableCode("");
                   setDisableError("");
                 }}
                 class="flex items-center gap-2 px-4 py-2 bg-red-500/20 hover:bg-red-500/30 rounded-lg transition-colors text-red-400 text-sm"
               >
                 <ShieldOff class="w-4 h-4" />
-                Disable MFA
+                {t("security.totp.disable")}
               </button>
             </Show>
           </div>
@@ -385,44 +379,26 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
       {/* MFA Setup Modal */}
       <Show when={showMfaSetup()}>
         <MfaSetupModal
-          onClose={() => setShowMfaSetup(false)}
-          onComplete={handleMfaSetupComplete}
+          onClose={closeMfaSetup}
+          onVerified={handleMfaVerified}
         />
       </Show>
 
       {/* Disable MFA Confirmation Modal */}
       <Show when={showDisableConfirm()}>
-        <div
-          class="fixed inset-0 z-50 flex items-center justify-center bg-black/60"
-          onClick={() => setShowDisableConfirm(false)}
+        <Modal
+          onClose={() => setShowDisableConfirm(false)}
+          labelledBy="totp-disable-title"
+          class="bg-background-secondary rounded-xl shadow-2xl w-full max-w-sm mx-4 p-6"
         >
-          <div
-            class="bg-background-secondary rounded-xl shadow-2xl w-full max-w-sm mx-4 p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h3 class="text-lg font-semibold text-text-primary mb-2">
-              Disable MFA
+            <h3 id="totp-disable-title" class="text-lg font-semibold text-text-primary mb-2">
+              {t("security.totp.disable")}
             </h3>
             <p class="text-sm text-text-secondary mb-4">
-              Enter your current MFA code to confirm disabling two-factor
-              authentication.
+              {t("security.totp.disableBody")}
             </p>
 
             <form onSubmit={handleDisableMfa}>
-              <input
-                type="text"
-                class="input-field font-mono text-center text-lg tracking-widest mb-3"
-                placeholder="000000"
-                value={disableCode()}
-                onInput={(e) =>
-                  setDisableCode(e.currentTarget.value.replace(/\s/g, ""))
-                }
-                disabled={isDisabling()}
-                maxLength={20}
-                autofocus
-                required
-              />
-
               <Show when={disableError()}>
                 <div
                   class="p-2 mb-3 rounded-md text-sm"
@@ -438,19 +414,18 @@ const SecuritySettings: Component<SecuritySettingsProps> = (props) => {
                   onClick={() => setShowDisableConfirm(false)}
                   class="flex-1 px-4 py-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors text-text-primary text-sm"
                 >
-                  Cancel
+                  {t("common.cancel")}
                 </button>
                 <button
                   type="submit"
                   disabled={isDisabling()}
                   class="flex-1 px-4 py-2 bg-red-500/80 hover:bg-red-500 rounded-lg transition-colors text-white text-sm font-medium state-disabled"
                 >
-                  {isDisabling() ? "Disabling..." : "Disable"}
+                  {isDisabling() ? t("security.totp.disabling") : t("security.totp.disable")}
                 </button>
               </div>
             </form>
-          </div>
-        </div>
+        </Modal>
       </Show>
 
       <RecoveryCodesSection />

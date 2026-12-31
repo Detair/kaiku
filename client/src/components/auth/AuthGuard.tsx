@@ -9,7 +9,6 @@ import {
 } from "@/stores/auth";
 import { initSoundService } from "@/lib/sound";
 import { t } from "@/i18n";
-import ForcedPasswordChange from "@/views/ForcedPasswordChange";
 
 interface AuthGuardProps {
   children: JSX.Element;
@@ -56,10 +55,7 @@ const AuthGuard: Component<AuthGuardProps> = (props) => {
       }
     >
       <Show when={isAuthenticated()}>
-        {/* C4: nothing else works until the temporary password is replaced. */}
-        <Show when={!authState.passwordChangeRequired} fallback={<ForcedPasswordChange />}>
-          {props.children}
-        </Show>
+        {props.children}
       </Show>
     </Show>
   );

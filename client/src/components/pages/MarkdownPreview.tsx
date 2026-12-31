@@ -10,7 +10,7 @@
 
 import { createEffect, createMemo, onCleanup, Show } from "solid-js";
 import { Marked } from "marked";
-import { createIsolatedPurifier } from "@/lib/sanitizer";
+import { createIsolatedPurifier, LINK_URI_REGEXP } from "@/lib/sanitizer";
 
 // Mermaid (~1.8MB) is loaded only when a rendered page contains a diagram.
 type Mermaid = (typeof import("mermaid"))["default"];
@@ -123,10 +123,6 @@ const ALLOWED_ATTR = [
   "open",
 ];
 
-// URL protocol allowlist
-const ALLOWED_URI_REGEXP =
-  /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
-
 /** Generate a GitHub-style slug from heading text, handling duplicates. */
 function slugify(text: string, seen: Map<string, number>): string {
   const slug = text
@@ -187,7 +183,7 @@ function addHeadingAnchors(container: HTMLElement): void {
 const MARKDOWN_PURIFY_CONFIG = {
   ALLOWED_TAGS,
   ALLOWED_ATTR,
-  ALLOWED_URI_REGEXP,
+  ALLOWED_URI_REGEXP: LINK_URI_REGEXP,
   ALLOW_DATA_ATTR: false,
   ADD_ATTR: ["target"],
 };
@@ -195,8 +191,9 @@ const MARKDOWN_PURIFY_CONFIG = {
 // Isolated DOMPurify instance. The shared external-link hardening hook
 // (target=_blank + rel=noopener) is pre-registered by createIsolatedPurifier;
 // hooks added here do not leak into other sanitization contexts (e.g. the
-// message renderer) and vice-versa.
-const purifier = createIsolatedPurifier();
+// message renderer) and vice-versa. Pages have addresses of their own
+// (`/pages/…`, `/guilds/…/pages/…`), so one may link to another.
+const purifier = createIsolatedPurifier({ pageLinks: true });
 
 // Arbitrary classes on user-authored page content could pull in utility CSS
 // (e.g. `fixed inset-0 z-50`) for clickjacking / UI-redress. Only the

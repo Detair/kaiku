@@ -9,8 +9,10 @@ const api = vi.hoisted(() => ({
   fetchServerSettings: vi.fn(),
   getDefaultServerUrl: vi.fn(),
   passwordLogin: vi.fn(),
+  pendingRegistration: vi.fn(),
 }));
 
+vi.mock("@/lib/tauri/registration", () => ({ pendingRegistration: api.pendingRegistration }));
 vi.mock("@/lib/tauri", () => ({
   fetchServerSettings: api.fetchServerSettings,
   getDefaultServerUrl: api.getDefaultServerUrl,
@@ -60,6 +62,7 @@ beforeEach(() => {
   vi.stubEnv("VITE_SERVER_URL", "");
   localStorage.removeItem(LAST);
   api.getDefaultServerUrl.mockResolvedValue(null);
+  api.pendingRegistration.mockResolvedValue(null);
   api.fetchServerSettings.mockResolvedValue(SETTINGS);
 });
 
@@ -74,6 +77,14 @@ afterEach(async () => {
 });
 
 describe("the desktop app's server", () => {
+  it("leads back to a registration that a restart interrupted", async () => {
+    localStorage.setItem(LAST, "https://chat.example.com");
+    api.pendingRegistration.mockResolvedValue("https://chat.example.com");
+    renderLogin();
+    expect(await screen.findByText(/Your registration on chat\.example\.com isn't finished/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Continue" }).getAttribute("href")).toBe("/register/bind");
+  });
+
   it("asks for the address first and signs in only there", async () => {
     renderLogin();
     await screen.findByLabelText("Server address");
