@@ -6,6 +6,7 @@ import io.wolftown.kaiku.data.auth.TokenRefresher
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.repository.AuthRepository
 import io.wolftown.kaiku.di.RealtimeCoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -20,6 +21,7 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Logger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 /** What the realtime connection is doing, for UI and other observers. */
@@ -49,6 +51,8 @@ class RealtimeConnectionManager internal constructor(
     private val clock: WallClock,
     private val backoff: ReconnectBackoff,
     private val expiryClock: WallClock,
+    /** The ordinary sign-out ([AuthRepository.logoutIfCurrent]) of a session the server keeps refusing. */
+    private val signOut: suspend (AuthSession.LoggedIn) -> Unit,
 ) {
 
     @Inject
@@ -60,11 +64,14 @@ class RealtimeConnectionManager internal constructor(
         connectivity: ConnectivitySignal,
         @RealtimeCoroutineScope scope: CoroutineScope,
         clock: WallClock,
+        // A provider: the sign-out itself closes this connection (session teardown).
+        authRepository: Provider<AuthRepository>,
     ) : this(
         socket, refresher, tokenStorage, authState, connectivity, scope, clock,
         ReconnectBackoff(),
         // Token expiry is stored as wall-clock millis, so compare it against wall-clock time only.
         WallClock(System::currentTimeMillis),
+        signOut = { authRepository.get().logoutIfCurrent(it) },
     )
 
     companion object {
@@ -398,10 +405,12 @@ class RealtimeConnectionManager internal constructor(
         if (consecutiveAuthRejects >= MAX_CONSECUTIVE_AUTH_REJECTS) {
             logger.warning("socket rejected $consecutiveAuthRejects times in a row, logging out")
             stopAfterSessionEnded()
-            // Same as the refresher's AUTH_REJECTED path: without clearing, every cold
-            // start would restore the session and loop home -> login again.
-            tokenStorage.clear()
-            authState.setLoggedOut()
+            val session = authState.session.value as? AuthSession.LoggedIn ?: return
+            // Closed for this session from here on; a newer sign-in connects normally.
+            closedSessionId = session.sessionId
+            // The ordinary sign-out, which also ends the session on the server. Not on the actor:
+            // it waits for this connection's teardown.
+            scope.launch { signOut(session) }
             return
         }
         setStatus(RealtimeStatus.Reconnecting)
@@ -441,8 +450,8 @@ class RealtimeConnectionManager internal constructor(
     /**
      * C4: the server refused the socket because the password must be changed
      * first (it follows with close 1008). The session is unusable: stop without
-     * a retry, clear the tokens and log out, so the user signs in again and
-     * gets the change-password screen. LoggedOut keeps everything stopped.
+     * a retry, clear the tokens and log out, so the user signs in again.
+     * LoggedOut keeps everything stopped.
      */
     private fun onPasswordChangeRequired() {
         if (!isLoggedIn()) return

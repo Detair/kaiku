@@ -192,6 +192,8 @@ class RealtimeConnectionManagerTest {
         val authState = AuthState(scope.backgroundScope)
         val refresher = FakeRefresher(tokens, authState, now, log)
         val connectivity = FakeConnectivity()
+        /** Sessions ended through the ordinary sign-out. */
+        val signedOut = mutableListOf<AuthSession.LoggedIn>()
         val manager = RealtimeConnectionManager(
             socket = socket,
             refresher = refresher,
@@ -202,6 +204,10 @@ class RealtimeConnectionManagerTest {
             clock = WallClock { scope.testScheduler.currentTime },
             backoff = ReconnectBackoff(jitter = 0.0),
             expiryClock = WallClock { scope.testScheduler.currentTime },
+            signOut = { session ->
+                signedOut += session
+                authState.setLoggedOutIf(session.sessionId)
+            },
         )
     }
 
@@ -293,7 +299,9 @@ class RealtimeConnectionManagerTest {
         }
 
         assertEquals(AuthSession.LoggedOut, h.authState.session.value)
-        verify(exactly = 1) { h.tokens.storage.clear() }
+        // Through the ordinary sign-out, for exactly this session; the tokens are never cleared beside it.
+        assertEquals(1, h.signedOut.size)
+        verify(exactly = 0) { h.tokens.storage.clear() }
         assertEquals(RealtimeConnectionManager.MAX_CONSECUTIVE_AUTH_REJECTS - 1, h.refresher.forceCalls)
         val connectsAtLogout = h.socket.connects.size
         assertEquals(RealtimeConnectionManager.MAX_CONSECUTIVE_AUTH_REJECTS, connectsAtLogout)

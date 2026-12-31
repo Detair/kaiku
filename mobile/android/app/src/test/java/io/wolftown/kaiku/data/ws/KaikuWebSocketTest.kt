@@ -512,13 +512,32 @@ class KaikuWebSocketTest {
     }
 
     @Test
-    fun `handshake 401 reports AuthRejected`() = runTest {
-        assertHandshakeStatusReportsAuthRejected(401)
+    fun `handshake 401 is a failed connect, not a refused session`() = runTest {
+        assertHandshakeStatusReportsDisconnected(401)
     }
 
     @Test
-    fun `handshake 403 reports AuthRejected`() = runTest {
-        assertHandshakeStatusReportsAuthRejected(403)
+    fun `handshake 403 is a failed connect, not a refused session`() = runTest {
+        assertHandshakeStatusReportsDisconnected(403)
+    }
+
+    @Test
+    fun `a redirect of the upgrade is not followed`() = runTest {
+        val other = MockWebServer()
+        other.start()
+        try {
+            mockServer.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/ws").toString()))
+            ws.connectionState.test(timeout = 10.seconds) {
+                assertEquals(ConnectionState.Disconnected, awaitItem())
+                ws.connect(serverUrl(), TOKEN)
+                assertEquals(ConnectionState.Connecting, awaitItem())
+                assertEquals(ConnectionState.Disconnected, awaitItem())
+                cancelAndIgnoreRemainingEvents()
+            }
+            assertEquals(0, other.requestCount)
+        } finally {
+            other.shutdown()
+        }
     }
 
     @Test
@@ -536,7 +555,7 @@ class KaikuWebSocketTest {
         }
     }
 
-    private suspend fun assertHandshakeStatusReportsAuthRejected(code: Int) {
+    private suspend fun assertHandshakeStatusReportsDisconnected(code: Int) {
         // The server refuses the upgrade request itself with an HTTP status.
         mockServer.enqueue(MockResponse().setResponseCode(code))
 
@@ -545,7 +564,7 @@ class KaikuWebSocketTest {
 
             ws.connect(serverUrl(), TOKEN)
             assertEquals(ConnectionState.Connecting, awaitItem())
-            assertEquals(ConnectionState.AuthRejected, awaitItem())
+            assertEquals(ConnectionState.Disconnected, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }
