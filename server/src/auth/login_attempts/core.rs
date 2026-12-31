@@ -1347,6 +1347,22 @@ pub async fn on_generation_ended(
     Ok(ids.len() as u64)
 }
 
+/// B.7 rule 2: a sign-in provider was unlinked; every non-terminal `oidc`
+/// attempt of the account expires (its challenge dies at its answer). The
+/// caller holds the account lock.
+pub async fn on_provider_unlinked(conn: &mut PgConnection, user_id: Uuid) -> sqlx::Result<u64> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE login_attempts SET state = 'expired', ended_at = NOW()
+          WHERE user_id = $1 AND kind = 'oidc' AND state IN ('open', 'claimed', 'approved')
+          RETURNING id",
+    )
+    .bind(user_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    record_unfinished(conn, &ids).await?;
+    Ok(ids.len() as u64)
+}
+
 /// Decode a b64u QR token (32 bytes).
 #[must_use]
 pub fn decode_token(raw: &str) -> Option<[u8; 32]> {

@@ -59,17 +59,24 @@ pub async fn find_user_by_username(pool: &PgPool, username: &str) -> sqlx::Resul
 // External (OIDC/OAuth) identities
 // ============================================================================
 
+/// A linked identity and its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct LinkedIdentity {
+    pub id: Uuid,
+    pub user_id: Uuid,
+}
+
 /// Resolve an external identity `(provider_slug, subject)` to its Kaiku account.
 ///
 /// This is the authoritative lookup for an OIDC login: it supports accounts
 /// with multiple linked identities, unlike the legacy `users.external_id` key.
-pub async fn find_user_id_by_identity(
+pub async fn find_linked_identity(
     exec: impl sqlx::PgExecutor<'_>,
     provider_slug: &str,
     subject: &str,
-) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT i.user_id FROM user_identities i
+) -> sqlx::Result<Option<LinkedIdentity>> {
+    sqlx::query_as::<_, LinkedIdentity>(
+        "SELECT i.id, i.user_id FROM user_identities i
            JOIN users u ON u.id = i.user_id
           WHERE i.provider_slug = $1 AND i.subject = $2 AND NOT u.is_system",
     )
@@ -77,7 +84,23 @@ pub async fn find_user_id_by_identity(
     .bind(subject)
     .fetch_optional(exec)
     .await
-    .map_err(db_error!("find_user_id_by_identity", provider_slug = %provider_slug))
+    .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))
+}
+
+/// Whether the identity row `id` still belongs to `user_id`.
+pub async fn identity_is_linked(
+    exec: impl sqlx::PgExecutor<'_>,
+    id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_identities WHERE id = $1 AND user_id = $2)",
+    )
+    .bind(id)
+    .bind(user_id)
+    .fetch_one(exec)
+    .await
+    .map_err(db_error!("identity_is_linked", user_id = %user_id))
 }
 
 /// Insert an external identity row, returning the created record.
@@ -151,14 +174,7 @@ pub async fn unlink_identity_tx(
     };
 
     // Ownership / existence: treat "not yours" as not-found (no probing).
-    let owned: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM user_identities WHERE id = $1 AND user_id = $2)",
-    )
-    .bind(identity_id)
-    .bind(user_id)
-    .fetch_one(&mut *conn)
-    .await?;
-    if !owned {
+    if !identity_is_linked(&mut *conn, identity_id, user_id).await? {
         return Ok(UnlinkOutcome::NotFound);
     }
 

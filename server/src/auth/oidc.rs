@@ -315,6 +315,10 @@ pub const OIDC_HANDOFF_TTL_SECS: i64 = 60;
 pub struct OidcHandoffGrant {
     /// The account the provider login resolved to.
     pub user_id: Uuid,
+    /// The linked identity it resolved through; it must still be linked when
+    /// the code is redeemed. `None` only in codes from before this field.
+    #[serde(default)]
+    pub identity_id: Option<Uuid>,
     /// Provider slug (logs).
     pub slug: String,
     /// S256 challenge from the authorize request.

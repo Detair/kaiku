@@ -20,6 +20,7 @@ use axum::response::Response;
 use axum::Json;
 use uuid::Uuid;
 
+use super::ctx::AuthCtx;
 use super::error::{AuthError, AuthResult};
 use super::login::start_oidc_flow;
 use super::middleware::AuthUser;
@@ -211,8 +212,8 @@ pub async fn link_complete(
     if account.is_admin && !elevated {
         return Err(AuthError::ElevationRequired);
     }
-    match db::find_user_id_by_identity(&mut *tx, &grant.slug, &grant.subject).await? {
-        Some(owner) if owner == auth_user.id => {
+    match db::find_linked_identity(&mut *tx, &grant.slug, &grant.subject).await? {
+        Some(linked) if linked.user_id == auth_user.id => {
             tracing::info!(provider = %grant.slug, "OIDC identity already linked to this account");
             return Ok(StatusCode::NO_CONTENT);
         }
@@ -318,6 +319,9 @@ pub(super) async fn link_refusal(
 
 /// Unlink an external identity from the authenticated account.
 ///
+/// Ends the account's sessions that signed in through a provider and its
+/// open provider sign-ins.
+///
 /// `DELETE /auth/me/identities/{id}`
 #[utoipa::path(
     delete,
@@ -353,17 +357,26 @@ pub async fn unlink_identity(
             let grant =
                 step_up::consume_tx(&mut tx, &auth_user, StepUpAction::IdentityUnlink, &target)
                     .await?;
-            let event = step_up::record_action_tx(
+            // What signed in through the provider ends with the link. The
+            // acting session is full, so it never did.
+            let ended = crate::approvals::cascade::on_provider_unlinked(
+                &mut tx,
+                &AuthCtx::from(&state),
+                auth_user.id,
+            )
+            .await?;
+            let event = step_up::record_action_ending_tx(
                 &mut tx,
                 &auth_user,
                 &grant,
                 StepUpAction::IdentityUnlink,
                 &label,
+                Some(ended.len()),
             )
             .await?;
             tx.commit().await?;
             crate::security_events::spawn_delivery(&state, vec![event]);
-            tracing::info!(user_id = %auth_user.id, identity_id = %identity_id, "Unlinked OIDC identity");
+            tracing::info!(user_id = %auth_user.id, identity_id = %identity_id, ended_sessions = ended.len(), "Unlinked OIDC identity");
             Ok(StatusCode::NO_CONTENT)
         }
         db::UnlinkOutcome::NotFound => {

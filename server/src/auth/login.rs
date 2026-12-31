@@ -33,8 +33,8 @@ use super::types::{
 use super::{cookies, hash_token, kdf, queries};
 use crate::api::AppState;
 use crate::db::{
-    self, find_session_by_token_hash, find_user_by_id, find_user_by_username,
-    find_user_id_by_identity, get_auth_methods_allowed,
+    self, find_linked_identity, find_session_by_token_hash, find_user_by_id, find_user_by_username,
+    get_auth_methods_allowed,
 };
 use crate::ratelimit::NormalizedIp;
 
@@ -174,7 +174,7 @@ pub async fn login(
         jar,
         user.id,
         super::login_attempts::core::AttemptKind::Password,
-        Some(FactorRef {
+        AttemptBasis::Password(FactorRef {
             factor: Factor::Password,
             generation,
         }),
@@ -391,8 +391,22 @@ async fn failure_effects(
     Ok(())
 }
 
+/// The first factor a new attempt rests on.
+pub(super) enum AttemptBasis {
+    /// The password generation that was checked.
+    Password(FactorRef),
+    /// The linked provider identity (`user_identities.id`).
+    Identity(Uuid),
+    /// A hand-off code from before the identity was recorded in it.
+    Unchecked,
+}
+
 /// Create the `password`/`oidc` attempt of a correct first factor and its
 /// `LoginStep` (202; the attempt cookie for a browser).
+///
+/// A provider identity must still be linked, read under the account lock:
+/// unlinking expires the account's open attempts under the same lock, so none
+/// can appear after it (else `OidcHandoffInvalid`).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_attempt(
     state: &AppState,
@@ -401,7 +415,7 @@ pub(super) async fn start_attempt(
     jar: CookieJar,
     user_id: Uuid,
     kind: super::login_attempts::core::AttemptKind,
-    first_factor: Option<FactorRef>,
+    basis: AttemptBasis,
     binding: super::login_attempts::core::CollectionBinding,
     step: super::login_attempts::core::NextStep,
 ) -> AuthResult<(StatusCode, CookieJar, LoginStep)> {
@@ -410,6 +424,18 @@ pub(super) async fn start_attempt(
     let client = SessionClient::from_request(state, headers, addr);
     let ctx = AuthCtx::from(state);
     let mut tx = state.db.begin().await?;
+    let first_factor = match basis {
+        AttemptBasis::Password(factor) => Some(factor),
+        AttemptBasis::Identity(id) => {
+            // The account before any attempt row (the PC side's lock order).
+            crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
+            if !db::identity_is_linked(&mut *tx, id, user_id).await? {
+                return Err(AuthError::OidcHandoffInvalid);
+            }
+            None
+        }
+        AttemptBasis::Unchecked => None,
+    };
     if let Some(old) = handlers::cookie_secret(&jar, &state.config) {
         core::cancel_by_cookie(&mut tx, &ctx, &old).await?;
     }
@@ -958,12 +984,14 @@ pub async fn oidc_callback(
     // Resolve the external identity to an account. A sign-in never creates
     // one: people get an account from an admin or by registering and link the
     // provider afterwards. Nothing is stored for an unknown identity.
-    let linked =
-        match find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject).await? {
-            Some(user_id) => find_user_by_id(&state.db, user_id).await?,
-            None => None,
-        };
-    let Some(user) = linked else {
+    let linked = match find_linked_identity(&state.db, &flow_state.slug, &user_info.subject).await?
+    {
+        Some(linked) => find_user_by_id(&state.db, linked.user_id)
+            .await?
+            .map(|user| (user, linked.id)),
+        None => None,
+    };
+    let Some((user, identity_id)) = linked else {
         tracing::info!(provider = %flow_state.slug, "OIDC identity is linked to no account");
         return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
     };
@@ -996,7 +1024,7 @@ pub async fn oidc_callback(
                 return Ok(native_failure(&flow_state, &native, "INVALID_CREDENTIALS"));
             };
             let _ = step_kind;
-            Ok(native_hand_back(&state, &flow_state, &native, user.id).await)
+            Ok(native_hand_back(&state, &flow_state, &native, user.id, identity_id).await)
         }
         None if client_return_url(&flow_state).is_some() => {
             // A pre-v1.0 desktop state (`redirect_uri`): the app must update.
@@ -1007,18 +1035,26 @@ pub async fn oidc_callback(
                 return Ok(flow_failure_response(&flow_state, "INVALID_CREDENTIALS"));
             };
             // Browser: an `oidc` attempt bound to the attempt cookie.
-            let (_, jar, step) = start_attempt(
+            let (_, jar, step) = match start_attempt(
                 &state,
                 &headers,
                 addr,
                 jar,
                 user.id,
                 super::login_attempts::core::AttemptKind::Oidc,
-                None,
+                AttemptBasis::Identity(identity_id),
                 super::login_attempts::core::CollectionBinding::Cookie,
                 step,
             )
-            .await?;
+            .await
+            {
+                Ok(started) => started,
+                // Unlinked since the lookup above.
+                Err(AuthError::OidcHandoffInvalid) => {
+                    return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
+                }
+                Err(e) => return Err(e),
+            };
             tracing::info!(user_id = %user.id, provider = %flow_state.slug, "OIDC first factor; confirmation pending");
             let payload = serde_json::json!({
                 "type": "oidc-callback",
@@ -1068,6 +1104,7 @@ async fn native_hand_back(
     flow_state: &OidcFlowState,
     native: &super::oidc::NativeLogin,
     user_id: Uuid,
+    identity_id: Uuid,
 ) -> Response {
     let Some(client_challenge) = flow_state.client_challenge.clone() else {
         return native_failure(flow_state, native, OIDC_CLIENT_OUTDATED);
@@ -1075,6 +1112,7 @@ async fn native_hand_back(
     let code = new_handoff_code();
     let grant = OidcHandoffGrant {
         user_id,
+        identity_id: Some(identity_id),
         slug: flow_state.slug.clone(),
         client_challenge,
         created_at: Utc::now().timestamp(),
@@ -1134,8 +1172,8 @@ async fn request_factor_callback(
     let fresh = claims.auth_time.is_some_and(|t| {
         (now - t).num_seconds() <= OIDC_FRESH_SECS && (t - now).num_seconds() <= 60
     });
-    let user = match find_user_id_by_identity(&state.db, &flow_state.slug, &claims.subject).await {
-        Ok(u) => u,
+    let user = match find_linked_identity(&state.db, &flow_state.slug, &claims.subject).await {
+        Ok(linked) => linked.map(|l| l.user_id),
         Err(_) => return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"),
     };
     if !fresh {
@@ -1279,7 +1317,9 @@ pub async fn oidc_desktop_exchange(
         CookieJar::new(),
         user.id,
         super::login_attempts::core::AttemptKind::Oidc,
-        None,
+        grant
+            .identity_id
+            .map_or(AttemptBasis::Unchecked, AttemptBasis::Identity),
         super::login_attempts::core::CollectionBinding::S256(grant.client_challenge.clone()),
         step,
     )
@@ -1319,9 +1359,9 @@ async fn handle_identity_link(
             super::identities::LINK_SESSION_INVALID,
         ));
     };
-    if find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject)
+    if find_linked_identity(&state.db, &flow_state.slug, &user_info.subject)
         .await?
-        .is_some_and(|owner| owner != link_user_id)
+        .is_some_and(|linked| linked.user_id != link_user_id)
     {
         tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity link rejected: linked elsewhere");
         return Ok(flow_failure_response(flow_state, "IDENTITY_ALREADY_LINKED"));

@@ -579,6 +579,10 @@ caller must be the session that started the flow (else 400 `OIDC_LINK_INVALID`),
 account lock the session is re-read live and full, the ban, the elevation of an admin and conflicts
 (409 `IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
 
+**Unlinking** ends, in the same transaction, the account's live sessions whose `auth_methods` contain
+`oidc` (`factor_ended`; a session does not record which provider it used) and expires its open `oidc`
+attempts. A sign-in that was proven before and not yet turned into an attempt finds the identity gone.
+
 The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
 from a deep link.
@@ -1273,7 +1277,7 @@ the policy `closed`.
 | `password_removed` | normal | `{ended_sessions}` |
 | `password_throttled`, `totp_throttled` | high | `{cause: guessing}` |
 | `password_compromised`, `totp_compromised` | high | `{cause: guessing|report|repudiation|cancel|admin|cli, ended_sessions}` |
-| `step_up_action` | normal | `{action, target_label}` |
+| `step_up_action` | normal | `{action, target_label}`; for `identity.unlink` also `ended_sessions` |
 | `repudiated` | high | `{event_id}` |
 | `request_started`, `request_completed`, `request_cancelled`, `request_withdrawn` | high | `{request_id, purpose, cancelled_by?}` |
 | `request_ready_soon`, `request_ready`, `request_expired`, `request_void` | normal | `{request_id, purpose}` |

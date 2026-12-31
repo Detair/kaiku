@@ -419,6 +419,98 @@ async fn android_oidc_gets_code_only(pool: PgPool) {
     assert_eq!(resp.status().as_u16(), 202);
 }
 
+/// Unlink `user`'s only identity through the API from a fresh full session.
+async fn unlink(ctx: &Ctx, user: Uuid) -> Uuid {
+    let (sid, token) =
+        super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM user_identities WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    super::helpers::grant_step_up(&ctx.pool, sid, "identity.unlink", &id.to_string()).await;
+    let resp = client()
+        .delete(format!("{}/auth/me/identities/{id}", ctx.server.url))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .expect("unlink");
+    assert_eq!(resp.status().as_u16(), 204);
+    sid
+}
+
+/// Unlinking a provider ends the sessions that signed in through it and the
+/// open provider sign-ins of the account; everything else goes on. The
+/// event names how many sessions ended.
+#[sqlx::test]
+async fn unlinking_ends_what_signed_in_through_the_provider(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-unlink").await;
+    let bystander = linked_user(&ctx, "sub-bystander").await;
+    let session = |owner: Uuid, methods: &'static [&'static str]| {
+        let pool = pool.clone();
+        async move {
+            let sid = Uuid::now_v7();
+            super::helpers::insert_session_row(&pool, sid, owner, false).await;
+            sqlx::query("UPDATE sessions SET auth_methods = $2 WHERE id = $1")
+                .bind(sid)
+                .bind(methods)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sid
+        }
+    };
+    let by_phone = session(user, &["oidc", "phone_confirm"]).await;
+    let by_totp = session(user, &["oidc", "totp"]).await;
+    let by_password = session(user, &["password", "totp"]).await;
+    let foreign = session(bystander, &["oidc", "totp"]).await;
+    let (_, fields) = handoff(&ctx, "sub-unlink").await;
+    let (status, step) = exchange(&ctx, &fields["code"], VERIFIER).await;
+    assert_eq!(status, 202, "{step}");
+    let attempt = step["attempt"]["attempt_id"].as_str().unwrap().to_string();
+    // A code that was handed out before the unlink.
+    let (_, waiting) = handoff(&ctx, "sub-unlink").await;
+
+    let acting = unlink(&ctx, user).await;
+
+    let reason = |sid: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>("SELECT end_reason FROM sessions WHERE id = $1")
+                .bind(sid)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(reason(by_phone).await.as_deref(), Some("factor_ended"));
+    assert_eq!(reason(by_totp).await.as_deref(), Some("factor_ended"));
+    for goes_on in [by_password, foreign, acting] {
+        assert_eq!(reason(goes_on).await, None);
+    }
+    let state: String = sqlx::query_scalar("SELECT state FROM login_attempts WHERE id = $1::uuid")
+        .bind(&attempt)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "expired");
+    let details: Value = sqlx::query_scalar(
+        "SELECT details FROM security_events
+          WHERE subject_id = $1 AND event_type = 'step_up_action'",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(details["action"], "identity.unlink");
+    assert_eq!(details["ended_sessions"], 2);
+
+    let (status, body) = exchange(&ctx, &waiting["code"], VERIFIER).await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"], "OIDC_HANDOFF_INVALID");
+}
+
 /// The exchange is rate limited like the other OIDC routes.
 #[sqlx::test]
 async fn test_exchange_is_rate_limited(pool: PgPool) {

@@ -754,12 +754,17 @@ async fn test_first_user_detection(pool: PgPool) {
 // External Identity Linking (user_identities table)
 // ============================================================================
 
+async fn find_owner(pool: &PgPool, slug: &str, sub: &str) -> sqlx::Result<Option<uuid::Uuid>> {
+    let linked = vc_server::db::find_linked_identity(pool, slug, sub).await?;
+    Ok(linked.map(|l| l.user_id))
+}
+
 #[sqlx::test]
 async fn test_user_identity_insert_and_lookup(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
     // No identity yet.
-    let none = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-123")
+    let none = find_owner(&pool, "google", "sub-123")
         .await
         .expect("lookup should succeed");
     assert_eq!(none, None);
@@ -781,13 +786,13 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
     assert!(identity.last_used_at.is_none());
 
     // Now resolvable to the account.
-    let found = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-123")
+    let found = find_owner(&pool, "google", "sub-123")
         .await
         .expect("lookup should succeed");
     assert_eq!(found, Some(user_id));
 
     // A different subject does not resolve.
-    let other = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-999")
+    let other = find_owner(&pool, "google", "sub-999")
         .await
         .expect("lookup should succeed");
     assert_eq!(other, None);
@@ -810,12 +815,8 @@ async fn test_user_identity_list_multiple_providers(pool: PgPool) {
     assert_eq!(identities.len(), 2);
 
     // Both providers resolve back to the same account.
-    let g = vc_server::db::find_user_id_by_identity(&pool, "google", "g-1")
-        .await
-        .unwrap();
-    let gh = vc_server::db::find_user_id_by_identity(&pool, "github", "gh-1")
-        .await
-        .unwrap();
+    let g = find_owner(&pool, "google", "g-1").await.unwrap();
+    let gh = find_owner(&pool, "github", "gh-1").await.unwrap();
     assert_eq!(g, Some(user_id));
     assert_eq!(gh, Some(user_id));
 }
@@ -839,9 +840,7 @@ async fn test_user_identity_subject_unique_across_accounts(pool: PgPool) {
     }
 
     // The identity still belongs to the original account.
-    let owner = vc_server::db::find_user_id_by_identity(&pool, "google", "shared-sub")
-        .await
-        .unwrap();
+    let owner = find_owner(&pool, "google", "shared-sub").await.unwrap();
     assert_eq!(owner, Some(user_a));
 }
 
@@ -877,9 +876,7 @@ async fn test_user_identity_cascade_on_user_delete(pool: PgPool) {
         .await
         .expect("user delete should succeed");
 
-    let found = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-del")
-        .await
-        .unwrap();
+    let found = find_owner(&pool, "google", "sub-del").await.unwrap();
     assert_eq!(found, None);
 }
 

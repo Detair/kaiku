@@ -473,6 +473,7 @@ async fn store_grant(app: &OidcApp, user_id: Uuid, created_at: i64) -> String {
     let code = format!("code-{}", Uuid::new_v4().simple());
     let grant = OidcHandoffGrant {
         user_id,
+        identity_id: None,
         slug: "wire".to_string(),
         client_challenge: CHALLENGE.to_string(),
         created_at,
