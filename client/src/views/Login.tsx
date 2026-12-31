@@ -176,7 +176,7 @@ const Login: Component = () => {
 
   // A sign-in step produced the session: continue where the user came from.
   createEffect(() => {
-    if (authState.user && !authState.passwordChangeRequired) {
+    if (authState.user) {
       navigate(safeReturnUrl(searchParams.returnUrl) ?? "/", { replace: true });
     }
   });

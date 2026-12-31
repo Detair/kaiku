@@ -9,7 +9,6 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 const authStore = vi.hoisted(() => ({
   login: vi.fn(),
   completeSignIn: vi.fn(),
-  forgetStepPassword: vi.fn(),
   beginSignInChoice: vi.fn(() => ({ signal: new AbortController().signal, isCurrent: () => true })),
 }));
 vi.mock("@/stores/auth", () => authStore);
@@ -37,7 +36,7 @@ describe("login flow on the desktop", () => {
     invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "login_attempt_create") return attempt;
       if (cmd === "login_attempt_poll") return { ...attempt, state: "approved", qr: null };
-      if (cmd === "login_attempt_collect") return { user: { id: "u1" }, setup_required: false, password_change_required: false };
+      if (cmd === "login_attempt_collect") return { user: { id: "u1" }, setup_required: false };
       if (cmd === "login_attempt_cancel") return null;
       return null;
     });

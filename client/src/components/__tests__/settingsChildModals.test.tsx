@@ -10,7 +10,6 @@ vi.mock("@/lib/tauri", () => ({
   initE2EE: vi.fn(),
   mfaSetup: vi.fn(() => new Promise(() => {})),
   mfaVerify: vi.fn(),
-  updatePassword: vi.fn(),
   revokeAllOtherSessions: vi.fn(),
 }));
 vi.mock("@/lib/featureFlags", () => ({ isE2EEEnabled: () => false }));

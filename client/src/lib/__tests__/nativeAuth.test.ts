@@ -65,7 +65,6 @@ describe("native auth", () => {
     const result = {
       user: { id: "u1", username: "alice" },
       setup_required: false,
-      password_change_required: false,
       persisted: true,
     };
     invokeMock.mockImplementation(async (cmd: string) => {

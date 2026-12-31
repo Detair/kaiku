@@ -27,7 +27,6 @@ vi.mock("@/lib/tauri", () => ({
   logout: vi.fn(),
   oidcCompleteLogin: vi.fn(),
   refreshAccessToken: vi.fn(),
-  updatePassword: vi.fn(),
   getAccessToken: vi.fn(() => "token"),
   expireNativeSession: vi.fn(),
   getServerUrl: vi.fn(() => "https://server.test"),
@@ -46,7 +45,6 @@ vi.mock("@/lib/tauri", () => ({
   wsReconnectNow: vi.fn(),
   setBrowserSocketHooks: vi.fn(),
   ensureFreshAccessToken: vi.fn(),
-  isPasswordChangePending: vi.fn(),
   // presence / preferences stores
   updateStatus: vi.fn(),
   fetchApi: vi.fn(),
@@ -259,13 +257,11 @@ describe("session lifecycle with the real service stores", () => {
     vi.mocked(tauri.wsConnect).mockResolvedValue(undefined);
     vi.mocked(tauri.wsDisconnect).mockResolvedValue(undefined);
     vi.mocked(tauri.ensureFreshAccessToken).mockResolvedValue(true);
-    vi.mocked(tauri.isPasswordChangePending).mockResolvedValue(false);
     vi.mocked(tauri.fetchApi).mockResolvedValue(prefsResponse("focused-hybrid", "2026-01-01T00:00:00Z"));
     vi.mocked(tauri.getCurrentUser).mockResolvedValue({ user: user("alice"), error_reason: null });
     vi.mocked(tauri.collectAttempt).mockResolvedValue({
       user: user("bob"),
       setup_required: false,
-      password_change_required: false,
     });
     setAuthState({
       user: null,
@@ -276,7 +272,6 @@ describe("session lifecycle with the real service stores", () => {
       setupRequired: false,
       sessionExpired: false,
       restorePending: false,
-      passwordChangeRequired: false,
     });
   });
 

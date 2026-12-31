@@ -115,7 +115,6 @@ export async function adoptBrowserAuth(
   const result: AuthResult = {
     user,
     setup_required: response.setup_required,
-    password_change_required: response.password_change_required ?? false,
   };
   // Remembered so a caller that no longer wants it can end exactly this
   // session (`discardBrowserSession`); the result itself carries no token.

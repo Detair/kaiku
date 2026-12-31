@@ -299,19 +299,6 @@ export async function logout(): Promise<void> {
   if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
 }
 
-/** `GET /auth/me` body; carries the C4 forced-change flag. */
-type CurrentUserResponse = User & { password_change_required?: boolean };
-
-/**
- * Ask the server whether the signed-in account still has to replace an
- * admin-issued temporary password (`GET /auth/me` stays allowed while it is
- * pending). Rejects when the request fails.
- */
-export async function isPasswordChangePending(): Promise<boolean> {
-  const me = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-  return me?.password_change_required === true;
-}
-
 export async function getCurrentUser(): Promise<SessionRestoreResult> {
   if (isTauri()) {
     return invokeNativeAuth((invoke) =>
@@ -333,12 +320,8 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
   }
 
   try {
-    const user = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-    return {
-      user,
-      error_reason: null,
-      password_change_required: user.password_change_required ?? false,
-    };
+    const user = await httpRequest<User>("GET", "/auth/me");
+    return { user, error_reason: null };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.warn(`[Auth] Failed to fetch current user: ${errorMessage}`);
@@ -369,12 +352,8 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
       const refreshed = await refreshAccessToken();
       if (refreshed) {
         try {
-          const user = await httpRequest<CurrentUserResponse>("GET", "/auth/me");
-          return {
-            user,
-            error_reason: null,
-            password_change_required: user.password_change_required ?? false,
-          };
+          const user = await httpRequest<User>("GET", "/auth/me");
+          return { user, error_reason: null };
         } catch (retryError) {
           console.error("[Auth] Retry after refresh failed:", retryError);
           // Refresh didn't help, clear everything below
@@ -396,25 +375,6 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
 
     return { user: null, error_reason: null };
   }
-}
-
-/** Update the current user's password. */
-export async function updatePassword(
-  current_password: string,
-  new_password: string,
-  revoke_others: boolean = false,
-): Promise<{ success: boolean; message: string; revoked_count: number }> {
-  if (isTauri()) {
-    return nativeSessionRequest("POST", "/auth/me/password", {
-      current_password,
-      new_password,
-      revoke_others,
-    });
-  }
-  return fetchApi("/auth/me/password", {
-    method: "POST",
-    body: { current_password, new_password, revoke_others },
-  });
 }
 
 // ============================================================================

@@ -63,7 +63,7 @@ beforeEach(() => {
   getMeSecurity.mockReset();
   usable.on = true;
   passkeySignIn.mockReset();
-  passkeySignIn.mockResolvedValue({ user: user({ ...probation, assurance: "full" }), setup_required: false, password_change_required: false });
+  passkeySignIn.mockResolvedValue({ user: user({ ...probation, assurance: "full" }), setup_required: false });
 });
 
 afterEach(() => {

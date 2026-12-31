@@ -5,7 +5,6 @@ export const I18N_GUARDED_FILES = [
   "src/components/settings/LanguageSelect.tsx",
   "src/components/home/DMConversation.tsx",
   "src/components/admin/CreateAccountModal.tsx",
-  "src/views/ForcedPasswordChange.tsx",
   "src/views/{Login,Register,InviteJoin,NotFound,Main}.tsx",
   // v1.0 login (L2a): sign-in steps, setup links, requests, registration binding.
   "src/views/{AccountRequestView,RecoverAccount,RegistrationBind,SecureAccount,SetupLink}.tsx",

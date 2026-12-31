@@ -85,7 +85,6 @@ describe("FullSessionRequiredDialog", () => {
       return {
         user: { id: "u1", session: { id: "s2", assurance: "full" } },
         setup_required: false,
-        password_change_required: false,
       };
     });
     order.length = 0;
@@ -123,7 +122,7 @@ describe("FullSessionRequiredDialog", () => {
     await waitFor(() => expect(passkeySignIn).toHaveBeenCalledTimes(2));
     expect(o.signal.aborted).toBe(true);
     expect(o.isCurrent()).toBe(false);
-    finish({ user: { id: "u1", session: { id: "s2", assurance: "full" } }, setup_required: false, password_change_required: false });
+    finish({ user: { id: "u1", session: { id: "s2", assurance: "full" } }, setup_required: false });
     await expect(first).rejects.toMatchObject({ code: "ABORTED" });
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/auth/logout"))).toBe(false);
   });
@@ -195,7 +194,7 @@ describe("FullSessionRequiredDialog", () => {
     Object.defineProperty(window, "location", { configurable: true, value: { ...original, reload } });
     passkeySignIn.mockImplementation(async () => {
       browserState.accessToken = "new-token";
-      return { user: { id: "u2", session: { id: "s9", assurance: "full" } }, setup_required: false, password_change_required: false };
+      return { user: { id: "u2", session: { id: "s9", assurance: "full" } }, setup_required: false };
     });
     fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
     try {

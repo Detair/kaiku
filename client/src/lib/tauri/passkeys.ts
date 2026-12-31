@@ -154,7 +154,6 @@ interface FinishedSignIn {
   access_token: string;
   expires_in: number;
   setup_required: boolean;
-  password_change_required?: boolean;
 }
 
 /**
@@ -299,7 +298,6 @@ export async function passkeySignIn(
   return {
     user,
     setup_required: response.setup_required,
-    password_change_required: response.password_change_required ?? false,
   };
 }
 

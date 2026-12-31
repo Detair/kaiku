@@ -6,7 +6,6 @@
 
 import { loadServerFeatures, resetServerFeatures } from "@/stores/serverFeatures";
 import { createStore } from "solid-js/store";
-import { codeIs } from "@/lib/errorCode";
 import {
   decodeAuthSession,
   type AuthSession,
@@ -37,11 +36,7 @@ import { showToast } from "@/components/ui/Toast";
 import { t } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { loginErrorText, REGISTER_ERRORS, REGISTER_STATUS_ERRORS } from "@/lib/authErrors";
-import {
-  isTauri,
-  PASSWORD_CHANGE_REQUIRED_EVENT,
-  SESSION_ENDED_EVENT,
-} from "@/lib/tauri/common";
+import { isTauri, SESSION_ENDED_EVENT } from "@/lib/tauri/common";
 
 // Auth state interface
 interface AuthState {
@@ -60,12 +55,6 @@ interface AuthState {
    * "can't reach the server" state instead of the login form.
    */
   restorePending: boolean;
-  /**
-   * The account still has to replace an admin-issued temporary password
-   * (contract C4). While true only the change-password screen is shown and
-   * no session services (WebSocket, presence, preferences) run.
-   */
-  passwordChangeRequired: boolean;
 }
 
 // Create the store
@@ -79,7 +68,6 @@ const [authState, setAuthStore] = createStore<AuthState>({
   sessionExpired: false,
   sessionEndReason: "expired",
   restorePending: false,
-  passwordChangeRequired: false,
 });
 
 // Derived state
@@ -129,42 +117,6 @@ export const sessionInfo = (): AuthSession | null => decodeAuthSession(authState
  */
 export const isProbation = (): boolean => sessionInfo()?.assurance !== "full";
 
-/**
- * The temporary password the user just signed in with, kept so the forced
- * change screen does not ask for it again. Memory only: never persisted or
- * logged; cleared on success, logout and session expiry.
- */
-let pendingTemporaryPassword: string | null = null;
-
-/**
- * The password of the sign-in step in progress (F3: the session starts only
- * after the phone confirmation or the TOTP step). Memory only; taken by
- * `completeSignIn` when the account still has to replace it (C4), and
- * dropped by every other sign-in, logout and session end.
- */
-let stepPassword: string | null = null;
-
-/** Forget the password of an abandoned sign-in step. */
-export function forgetStepPassword(): void {
-  stepPassword = null;
-}
-
-/** Whether the change screen can reuse the password from this sign-in. */
-export function hasPendingTemporaryPassword(): boolean {
-  return pendingTemporaryPassword !== null;
-}
-
-/**
- * Set once a forced change was accepted by the server but the follow-up
- * token refresh failed transiently: retrying must not resubmit the change.
- */
-let passwordChangeSaved = false;
-
-/** Whether the new password is saved and only the session start is left. */
-export function isForcedPasswordChangeSaved(): boolean {
-  return passwordChangeSaved;
-}
-
 // ---------------------------------------------------------------------------
 // Session-services lifecycle
 //
@@ -184,8 +136,7 @@ export function isForcedPasswordChangeSaved(): boolean {
 // Stops never wait for a start. A stop's teardown runs on `teardownChain`,
 // which only ever holds teardowns. Each teardown step is bounded
 // (`TEARDOWN_STEP_TIMEOUT_MS`): a step that does not settle in time is
-// abandoned, so logout, session expiry and the switch to the change screen
-// always finish; the stores' tokens make the abandoned step's late
+// abandoned, so logout and session expiry always finish; the stores' tokens make the abandoned step's late
 // continuation harmless.
 //
 // A start waits for the pending teardowns (bounded by construction) and
@@ -245,9 +196,9 @@ async function boundedStep(step: () => Promise<void>, what: string): Promise<voi
   }
 }
 
-/** Services may run: signed in and no forced password change pending. */
+/** Services may run: signed in. */
 function servicesEligible(): boolean {
-  return authState.user !== null && !authState.passwordChangeRequired;
+  return authState.user !== null;
 }
 
 /** Which services a teardown covers: what one start job started, or all. */
@@ -296,11 +247,6 @@ function requestStop(): Promise<void> {
   return enqueueTeardown(() => teardownServices(stopId, ALL_SERVICES));
 }
 
-/** Cancel a running startup and stop the services. */
-function stopSessionServices(): Promise<void> {
-  return requestStop();
-}
-
 // Session-expired listener (registered once globally to prevent leaks)
 let sessionExpiredListenerRegistered = false;
 
@@ -323,9 +269,6 @@ async function endSession(reason: tauri.SessionEndReason): Promise<void> {
   } catch (err) {
     console.error("[Auth] Cleanup during session end failed:", err);
   }
-  pendingTemporaryPassword = null;
-  stepPassword = null;
-  passwordChangeSaved = false;
   // The ended session's overview and prompts go with it (Argon review 6 #4).
   resetMeSecurity();
   clearAttachmentUrls();
@@ -334,7 +277,6 @@ async function endSession(reason: tauri.SessionEndReason): Promise<void> {
     user: null,
     sessionExpired: true,
     sessionEndReason: reason,
-    passwordChangeRequired: false,
     error: null,
   });
 }
@@ -356,9 +298,8 @@ function registerSessionExpiredListener() {
     if (success) {
       console.log("[Kaiku:Auth] Silent retry: success — session recovered");
       // The browser reconnect supervisor stops when it reports an expired
-      // session; restart it (no-op while it is still running). Not while a
-      // password change is pending: the server refuses the socket then.
-      if (!isTauri() && !authState.passwordChangeRequired) {
+      // session; restart it (no-op while it is still running).
+      if (!isTauri()) {
         try {
           await wsConnect();
         } catch (err) {
@@ -382,17 +323,6 @@ function registerSessionExpiredListener() {
       .detail?.reason;
     console.warn(`[Kaiku:Auth] Session ended (${reason}) — showing sign-in prompt`);
     void endSession(reason ?? "expired");
-  });
-
-  // A request was refused because the temporary password is still in use
-  // (e.g. a session restored after a restart whose restore response did not
-  // say so). Switch to the change screen and stop the services that would
-  // only collect more 403s.
-  window.addEventListener(PASSWORD_CHANGE_REQUIRED_EVENT, () => {
-    if (!authState.user || authState.passwordChangeRequired) return;
-    console.warn("[Kaiku:Auth] Password change required — showing the change screen");
-    setAuthState({ passwordChangeRequired: true, error: null });
-    void stopSessionServices();
   });
 
   sessionExpiredListenerRegistered = true;
@@ -593,17 +523,15 @@ async function attemptRestore(): Promise<void> {
 
     if (result.user) {
       stopRestoreRetry();
-      const passwordChangeRequired = result.password_change_required === true;
       setAuthState({
         user: result.user,
         serverUrl: tauri.getServerUrl() || null,
         isLoading: false,
         isInitialized: true,
         restorePending: false,
-        passwordChangeRequired,
       });
 
-      if (!passwordChangeRequired) await startSessionServices();
+      await startSessionServices();
       return;
     }
 
@@ -675,11 +603,9 @@ export async function login(
   resetServerFeatures(); // a different server may be chosen
   setAuthState({ isLoading: true, error: null });
   invalidatePasskeySignIns();
-  stepPassword = null;
   try {
     await initNativeSession();
     const step = await tauri.passwordLogin(serverUrl, username, password);
-    stepPassword = password;
     setAuthState({ isLoading: false, serverUrl });
     return step;
   } catch (err) {
@@ -717,8 +643,6 @@ export async function loginWithPasskey(
   resetServerFeatures(); // a different server may have been chosen
   warnIfNotRemembered(result);
   stopRestoreRetry();
-  pendingTemporaryPassword = null;
-  stepPassword = null;
   // The security overview belongs to the account that signed in (L2a).
   resetMeSecurity();
   setAuthState({
@@ -730,9 +654,8 @@ export async function loginWithPasskey(
     error: null,
     setupRequired: result.setup_required,
     sessionExpired: false,
-    passwordChangeRequired: result.password_change_required === true,
   });
-  if (!authState.passwordChangeRequired) await startSessionServices();
+  await startSessionServices();
   return result.user;
 }
 
@@ -846,10 +769,6 @@ export async function completeSignIn(
   await initNativeSession();
   warnIfNotRemembered(result);
   stopRestoreRetry();
-  const passwordChangeRequired = result.password_change_required === true;
-  // Only a temporary password is remembered, and only until it is replaced.
-  pendingTemporaryPassword = passwordChangeRequired ? stepPassword : null;
-  stepPassword = null;
   resetMeSecurity();
   setAuthState({
     restorePending: false,
@@ -860,10 +779,9 @@ export async function completeSignIn(
     error: null,
     setupRequired: result.setup_required,
     sessionExpired: false,
-    passwordChangeRequired,
   });
 
-  if (!passwordChangeRequired) await startSessionServices();
+  await startSessionServices();
 
   return result.user;
 }
@@ -918,10 +836,7 @@ export async function logout(): Promise<void> {
   resetServerFeatures();
   resetMeSecurity();
   clearAttachmentUrls();
-  pendingTemporaryPassword = null;
-  stepPassword = null;
-  passwordChangeSaved = false;
-  setAuthState({ isLoading: true, error: null, passwordChangeRequired: false });
+  setAuthState({ isLoading: true, error: null });
 
   // Disconnect WebSocket and cleanup
   await requestStop();
@@ -1005,103 +920,6 @@ async function endOldBrowserSession(serverUrl: string, oldToken: string): Promis
   } catch (err) {
     console.warn("[Auth] Ending the chat-only session failed:", err instanceof Error ? err.message : err);
   }
-}
-
-/** Thrown when the new password is saved but the session could not start yet. */
-export const PASSWORD_SAVED_REFRESH_FAILED = "PASSWORD_SAVED_REFRESH_FAILED";
-
-/** Whether a failed change means the temporary password itself was wrong. */
-function isInvalidCredentials(err: unknown): boolean {
-  const { status, code } = (err ?? {}) as { status?: unknown; code?: unknown };
-  return status === 401 || codeIs(code, "INVALID_CREDENTIALS");
-}
-
-/**
- * Replace the admin-issued temporary password (contract C4), then start the
- * session normally. `currentPassword` is the temporary password typed on the
- * change screen; `null` reuses the one from this sign-in.
- *
- * Throws when the server refuses the change; the flag then stays. A rejected
- * remembered temporary password is dropped, so the screen asks for it. If
- * the change is saved but the token refresh fails transiently, throws
- * `PASSWORD_SAVED_REFRESH_FAILED`; `retryForcedPasswordChangeFinish()` then
- * finishes without resubmitting.
- */
-export async function completeForcedPasswordChange(
-  currentPassword: string | null,
-  newPassword: string,
-): Promise<void> {
-  if (passwordChangeSaved) {
-    await finishForcedPasswordChange();
-    return;
-  }
-  const usingRemembered = currentPassword === null;
-  const current = currentPassword ?? pendingTemporaryPassword;
-  if (current === null) {
-    throw new Error("The temporary password is required");
-  }
-
-  // Other sessions of a brand-new account were opened with the temporary
-  // password; end them.
-  try {
-    await tauri.updatePassword(current, newPassword, true);
-  } catch (err) {
-    if (usingRemembered && isInvalidCredentials(err)) {
-      pendingTemporaryPassword = null;
-    }
-    throw err;
-  }
-
-  pendingTemporaryPassword = null;
-  passwordChangeSaved = true;
-  await finishForcedPasswordChange();
-}
-
-/** Retry starting the session after `PASSWORD_SAVED_REFRESH_FAILED`. */
-export async function retryForcedPasswordChangeFinish(): Promise<void> {
-  if (!passwordChangeSaved) return;
-  await finishForcedPasswordChange();
-}
-
-/**
- * After a saved change: refresh (C4: the refresh response carries the
- * cleared flag), then start the session. A rejected refresh ends the session
- * through the usual expiry path; a transient failure keeps the change saved
- * and throws `PASSWORD_SAVED_REFRESH_FAILED`.
- */
-async function finishForcedPasswordChange(): Promise<void> {
-  let refreshed = false;
-  try {
-    refreshed = await tauri.refreshAccessToken();
-  } catch (err) {
-    console.warn("[Auth] Token refresh after password change failed:", err);
-  }
-
-  if (!refreshed) {
-    // Both modes drop the token when the server rejects the refresh.
-    if (tauri.getAccessToken() === null) {
-      console.warn("[Auth] Session ended right after the password change");
-      passwordChangeSaved = false;
-      if (isTauri()) {
-        tauri.expireNativeSession();
-      } else {
-        window.dispatchEvent(new CustomEvent("kaiku:session-expired"));
-      }
-      return;
-    }
-    console.warn("[Auth] Token refresh after password change failed — waiting for retry");
-    throw new Error(PASSWORD_SAVED_REFRESH_FAILED);
-  }
-
-  // Signed out or expired while the refresh ran.
-  if (!authState.user) {
-    passwordChangeSaved = false;
-    return;
-  }
-
-  passwordChangeSaved = false;
-  setAuthState({ passwordChangeRequired: false, error: null });
-  await startSessionServices();
 }
 
 /**

@@ -35,7 +35,6 @@ export function isTauri(): boolean {
 export interface SessionRestoreResult {
   user: User | null;
   error_reason: string | null;
-  password_change_required?: boolean;
 }
 
 /** Auth response type from server (browser mode). */
@@ -44,7 +43,6 @@ export interface AuthResponse {
   expires_in: number;
   token_type: string;
   setup_required: boolean;
-  password_change_required?: boolean;
   /** C27: the new session's id, assurance and absolute cap (absent on older servers). */
   session_id?: string;
   assurance?: "full" | "probation";
@@ -55,7 +53,6 @@ export interface AuthResponse {
 export interface AuthResult {
   user: User;
   setup_required: boolean;
-  password_change_required: boolean;
   /** Native mode: `false` when the OS keyring could not store the login. */
   persisted?: boolean;
   /** Native mode: the generation the session was installed with (ends exactly it). */
@@ -952,12 +949,6 @@ export function parseRetryAfter(value: string | null, now = Date.now()): number 
   return Number.isNaN(at) ? undefined : Math.max(0, Math.ceil((at - now) / 1000));
 }
 
-/** Server error code (contract C4) for a pending forced password change. */
-export const PASSWORD_CHANGE_REQUIRED = "PASSWORD_CHANGE_REQUIRED";
-
-/** Window event dispatched when a request reports `PASSWORD_CHANGE_REQUIRED`. */
-export const PASSWORD_CHANGE_REQUIRED_EVENT = "kaiku:password-change-required";
-
 const PRE_SESSION_EXACT = new Set(["/auth/login", "/auth/register", "/auth/refresh"]);
 
 /** Prefixes matched as the path itself or the path followed by `/`. */
@@ -1081,17 +1072,6 @@ async function sendHttpRequest<T>(
       // Detect MFA_REQUIRED from server
       if (response.status === 403 && codeIs(errorBody.error, "MFA_REQUIRED")) {
         throw new HttpError(403, "MFA_REQUIRED", "MFA_REQUIRED");
-      }
-      // Contract C4: the account still has to replace an admin-issued
-      // temporary password. The auth store switches to the change screen.
-      if (
-        response.status === 403 &&
-        codeIs(errorBody.error, PASSWORD_CHANGE_REQUIRED)
-      ) {
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
-        }
-        throw new HttpError(403, PASSWORD_CHANGE_REQUIRED, PASSWORD_CHANGE_REQUIRED);
       }
       // C27: this needs a full session (passkey or phone sign-in). The app
       // shows one dialog; repeats within 2 s do not stack it.
