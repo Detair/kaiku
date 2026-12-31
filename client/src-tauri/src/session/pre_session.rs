@@ -8,20 +8,21 @@
 //! allowlisted set of request-client and ticket routes. The request secret is
 //! kept in the OS keyring (a request waits 24 h or more, across restarts) and
 //! deleted when the request finishes, ends or is unknown to the server; the
-//! ticket lives in memory for at most its 30 minutes, until something is
+//! ticket is kept there too, with the end of its 30 minutes, so a restart
+//! continues the registration. It goes when that time is over, something is
 //! bound or the server no longer knows it.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::warn;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use super::attempts::{code_error, json_body, refuse_token_answer, DESKTOP_CLIENT};
-use super::{network, normalize_server_url, RegisterRequest, SessionError, SessionManager};
+use super::{network, normalize_server_url, now_ms, RegisterRequest, SessionError, SessionManager};
 
 /// Which secret a pre-session request carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -43,6 +44,17 @@ const KEYRING_PROBE_ENTRY: &str = "account_request_probe";
 
 /// Keyring entry naming the server of the open request.
 pub const REQUEST_SERVER_ENTRY: &str = "account_request_server";
+
+/// Keyring entry of the registration ticket (a [`StoredTicket`] as JSON).
+pub const TICKET_ENTRY: &str = "registration_ticket";
+
+/// The registration ticket as it is kept across a restart.
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct StoredTicket {
+    server_url: String,
+    ticket: String,
+    expires_at_ms: u64,
+}
 
 /// Keyring entry of the request secret for `base`.
 pub fn request_entry(base: &str) -> String {
@@ -151,6 +163,10 @@ fn take_fresh(
     held.take().map(|h| h.secret)
 }
 
+fn ticket_ttl_ms() -> u64 {
+    u64::try_from(TICKET_TTL.as_millis()).unwrap_or(u64::MAX)
+}
+
 fn is_uuid(segment: &str) -> bool {
     segment.len() == 36 && uuid::Uuid::parse_str(segment).is_ok()
 }
@@ -254,12 +270,81 @@ impl SessionManager {
         Ok((base, Zeroizing::new(secret)))
     }
 
+    /// The ticket's server and value: held in memory, or after a restart
+    /// from the keyring.
     fn ticket(&self) -> Result<(String, Zeroizing<String>), SessionError> {
-        let held = lock_slot(&self.pre_session.ticket);
-        match held.as_ref() {
-            Some(h) if h.at.elapsed() < TICKET_TTL => Ok((h.base.clone(), h.secret.clone())),
-            _ => Err(no_secret()),
+        {
+            let held = lock_slot(&self.pre_session.ticket);
+            if let Some(h) = held.as_ref().filter(|h| h.at.elapsed() < TICKET_TTL) {
+                return Ok((h.base.clone(), h.secret.clone()));
+            }
         }
+        let mut stored = self.stored_ticket()?.ok_or_else(no_secret)?;
+        Ok((
+            std::mem::take(&mut stored.server_url),
+            Zeroizing::new(std::mem::take(&mut stored.ticket)),
+        ))
+    }
+
+    /// The ticket in the keyring. One that ran out (or cannot be used) is
+    /// deleted.
+    fn stored_ticket(&self) -> Result<Option<StoredTicket>, SessionError> {
+        let raw = self.store.load_secret(TICKET_ENTRY).map_err(|e| {
+            warn!(error = %e, "Could not read the registration ticket from the OS keyring");
+            keyring_unavailable()
+        })?;
+        let Some(raw) = raw.map(Zeroizing::new) else {
+            return Ok(None);
+        };
+        let usable = serde_json::from_str::<StoredTicket>(&raw).ok().filter(|t| {
+            // The upper bound catches a clock that was set back.
+            let left = t.expires_at_ms.saturating_sub(now_ms());
+            left > 0 && left <= ticket_ttl_ms() && normalize_server_url(&t.server_url).is_ok()
+        });
+        if usable.is_none() {
+            self.clear_stored_ticket();
+        }
+        Ok(usable)
+    }
+
+    /// Keep the ticket for a restart (best effort: this run has it anyway).
+    fn store_ticket(&self, base: &str, ticket: &Zeroizing<String>) {
+        let stored = StoredTicket {
+            server_url: base.to_string(),
+            ticket: ticket.to_string(),
+            expires_at_ms: now_ms().saturating_add(ticket_ttl_ms()),
+        };
+        let Ok(json) = serde_json::to_string(&stored).map(Zeroizing::new) else {
+            return;
+        };
+        if let Err(e) = self.store.save_secret(TICKET_ENTRY, &json) {
+            warn!(error = %e, "Could not keep the registration ticket in the OS keyring; it will not survive a restart");
+        }
+    }
+
+    /// Delete a stored ticket whose 30 minutes ended while the app was closed.
+    pub(super) fn drop_expired_ticket(&self) {
+        // Reading it does that; a failure is logged there.
+        let _ = self.stored_ticket();
+    }
+
+    fn clear_stored_ticket(&self) {
+        if let Err(e) = self.store.clear_secret(TICKET_ENTRY) {
+            warn!(error = %e, "Could not remove the registration ticket from the OS keyring");
+        }
+    }
+
+    /// Forget the ticket, in memory and in the keyring.
+    fn forget_ticket(&self) {
+        *lock_slot(&self.pre_session.ticket) = None;
+        self.clear_stored_ticket();
+    }
+
+    /// The server a registration waits for its sign-in method at, if one was
+    /// started less than 30 minutes ago (also before a restart). Never the
+    /// ticket.
+    pub fn pending_registration(&self) -> Option<String> {
+        self.ticket().ok().map(|(base, _)| base)
     }
 
     /// Keep the verifier of a request OIDC factor until the start that
@@ -378,10 +463,11 @@ impl SessionManager {
         refuse_token_answer(&answer)?;
         // A new account replaces an older ticket, also when this answer
         // lacks one (Argon review, part 9 #2).
-        *lock_slot(&self.pre_session.ticket) = None;
+        self.forget_ticket();
         let Some(ticket) = take_secret(&mut answer, "registration_ticket") else {
             return Err(invalid_answer("registration_ticket"));
         };
+        self.store_ticket(&base, &ticket);
         self.pre_session
             .hold(&self.pre_session.ticket, base, ticket, None, TICKET_TTL);
         Ok(answer)
@@ -452,7 +538,7 @@ impl SessionManager {
     fn forget(&self, kind: PreSessionKind, base: &str) {
         match kind {
             PreSessionKind::Request => self.forget_request_secret(base),
-            PreSessionKind::Ticket => *lock_slot(&self.pre_session.ticket) = None,
+            PreSessionKind::Ticket => self.forget_ticket(),
         }
     }
 
@@ -888,6 +974,10 @@ mod tests {
     }
 
     async fn registered(server: &MockServer) -> SessionManager {
+        registered_with(server, &Arc::new(MemoryTokenStore::new())).await
+    }
+
+    async fn registered_with(server: &MockServer, store: &Arc<MemoryTokenStore>) -> SessionManager {
         Mock::given(method("POST"))
             .and(path("/auth/register"))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({
@@ -895,7 +985,7 @@ mod tests {
             })))
             .mount(server)
             .await;
-        let m = manager(&Arc::new(MemoryTokenStore::new()));
+        let m = manager(store);
         m.register(RegisterRequest {
             server_url: server.uri(),
             username: "neu".into(),
@@ -963,6 +1053,61 @@ mod tests {
         .await
         .unwrap();
         assert!(!m.has_ticket());
+    }
+
+    #[tokio::test]
+    async fn a_registration_continues_after_a_restart() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryTokenStore::new());
+        drop(registered_with(&server, &store).await);
+        Mock::given(method("POST"))
+            .and(path("/auth/registration/totp/verify"))
+            .and(header("x-kaiku-ticket", "tick-1"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"recovery_codes": ["A"]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let restarted = manager(&store);
+        assert_eq!(
+            restarted.pending_registration().as_deref(),
+            Some(server.uri().as_str())
+        );
+        restarted
+            .pre_session_request(
+                PreSessionKind::Ticket,
+                "POST",
+                "/auth/registration/totp/verify",
+                Some(json!({"code": "123456"})),
+            )
+            .await
+            .unwrap();
+
+        // Bound: nothing is left to continue, now or after another restart.
+        assert!(restarted.pending_registration().is_none());
+        assert!(store.load_secret(TICKET_ENTRY).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_stored_ticket_that_cannot_be_used_is_deleted() {
+        let stored = |server_url: &str, expires_at_ms: u64| {
+            json!({"server_url": server_url, "ticket": "tick-1", "expires_at_ms": expires_at_ms})
+                .to_string()
+        };
+        for value in [
+            stored("https://chat.example", now_ms() - 1),
+            // Further away than a ticket lives: the clock was changed.
+            stored("https://chat.example", now_ms() + 2 * ticket_ttl_ms()),
+            stored("http://192.0.2.1", now_ms() + 60_000),
+            "not json".to_string(),
+        ] {
+            let store = Arc::new(MemoryTokenStore::new());
+            store.save_secret(TICKET_ENTRY, &value).unwrap();
+            assert!(manager(&store).pending_registration().is_none());
+            assert!(store.load_secret(TICKET_ENTRY).unwrap().is_none());
+        }
     }
 
     #[tokio::test]

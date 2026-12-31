@@ -9,6 +9,7 @@ import {
   type SignInChoice,
 } from "@/stores/auth";
 import { cancelAttempt, fetchServerSettings, getDefaultServerUrl, oidcAuthorize } from "@/lib/tauri";
+import { pendingRegistration } from "@/lib/tauri/registration";
 import { decodeLoginStep, type LoginStep, type OidcProvider } from "@/lib/types";
 import { KeyRound, Smartphone } from "lucide-solid";
 import { Github, Chrome } from "@/components/icons/BrandIcons";
@@ -139,13 +140,24 @@ const Login: Component = () => {
 
   /** Desktop: ask for the server address instead of showing the form. */
   const askServer = () => isTauri() && overrideSettled() && (changingServer() || !serverUrl());
-  const serverHost = () => {
+  const hostOf = (url: string) => {
     try {
-      return new URL(serverUrl()).host;
+      return new URL(url).host;
     } catch {
-      return serverUrl();
+      return url;
     }
   };
+  const serverHost = () => hostOf(serverUrl());
+  // Desktop: the app was closed between registering and choosing a way to
+  // sign in. (In a browser the page's own address leads back there.)
+  const [unfinishedRegistration, setUnfinishedRegistration] = createSignal<string | null>(null);
+  onMount(async () => {
+    try {
+      setUnfinishedRegistration(await pendingRegistration());
+    } catch (err) {
+      console.warn("[Login] Could not look for an unfinished registration:", err instanceof Error ? err.message : err);
+    }
+  });
   const useServer = (url: string) => {
     setLocalError("");
     clearError();
@@ -628,6 +640,14 @@ const Login: Component = () => {
             </LazyErrorBoundary>
           </Match>
           <Match when={overrideSettled() && loginFlow().step === "form"}>
+          <Show when={unfinishedRegistration()}>
+            {(server) => (
+              <div class="mb-4 flex items-center justify-between gap-3 p-3 rounded-lg border border-white/10 bg-white/5 text-sm text-text-primary" role="status">
+                <span>{t("auth.bind.waiting", { host: hostOf(server()) })}</span>
+                <A href="/register/bind" class="shrink-0 underline py-2">{t("auth.bind.continue")}</A>
+              </div>
+            )}
+          </Show>
           <Show when={desktop && serverUrl()}>
             <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary">
               <span class="min-w-0 truncate" title={serverUrl()}>

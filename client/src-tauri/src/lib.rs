@@ -173,6 +173,7 @@ pub fn run() {
             commands::pre_session::account_request_start,
             commands::pre_session::request_oidc_factor,
             commands::pre_session::pre_session_request,
+            commands::pre_session::pending_registration,
             commands::passkey::passkey_sign_in,
             commands::passkey::passkey_step_up,
             commands::passkey::passkey_cancel,

@@ -52,6 +52,8 @@ export const auth = {
   "auth.bind.doneTotp": "Sign in with your password and a code.",
   "auth.bind.failed": "That did not work. Please try again.",
   "auth.bind.loadFailed": "Could not load your registration. Please try again.",
+  "auth.bind.waiting": "Your registration on {{host}} isn't finished: choose how you will sign in.",
+  "auth.bind.continue": "Continue",
   "auth.bind.lost": "This registration ran out or belongs to another device. Register again.",
   "auth.recover.title": "Recover your account",
   "auth.recover.intro": "Lost your phone or forgot your password? Start a recovery with one of your recovery codes. It takes effect after a waiting time, and your devices, your recovery contact and the admins are told, so a stranger cannot take your account.",
