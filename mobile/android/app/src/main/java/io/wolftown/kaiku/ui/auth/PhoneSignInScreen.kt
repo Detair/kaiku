@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -74,7 +75,7 @@ private fun ShowQr(qr: LoginAttemptUi.ShowQr, onPhoneNotAtHand: () -> Unit, onLe
             QrImage(
                 payload = qr.payload,
                 contentDescription = stringResource(R.string.auth_phone_qr_description),
-                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).keepScreenOn(),
             )
         }
         KeyBody(pluralStringResource(R.plurals.auth_phone_minutes_left, qr.minutesLeft, qr.minutesLeft), secondary = true)

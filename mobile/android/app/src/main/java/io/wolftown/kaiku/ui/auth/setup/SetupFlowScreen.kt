@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -322,7 +323,8 @@ private fun SetupCode(code: String) {
         fontFamily = FontFamily.Monospace,
         textAlign = TextAlign.Center,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.fillMaxWidth().semantics { contentDescription = description },
+        // The other person types it in: the screen stays on meanwhile.
+        modifier = Modifier.fillMaxWidth().keepScreenOn().semantics { contentDescription = description },
     )
     KeyBody(stringResource(R.string.setup_show_code_body))
     CircularProgressIndicator()
