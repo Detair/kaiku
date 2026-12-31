@@ -276,6 +276,14 @@ class DeviceSignInTest {
         assertFalse(keyStore.hasKey())
     }
 
+    @Test fun `a key that cannot be found keeps the device here and on the server`() = runTest {
+        val (signIn, repo) = setUp(loggedIn = true)
+        keyStore.delete()
+        assertEquals(DeviceSignInResult.Failed("KEY_MISSING"), signIn.signIn(activity))
+        assertFalse(api.calls.any { it.startsWith("reportInvalidated") })
+        assertTrue(repo.record.value != null)
+    }
+
     @Test fun `invalidated key without a session just forgets`() = runTest {
         val (signIn, repo) = setUp(loggedIn = false)
         keyStore.invalidated = true

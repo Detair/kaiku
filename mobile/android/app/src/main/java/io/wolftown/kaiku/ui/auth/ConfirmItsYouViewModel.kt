@@ -69,6 +69,9 @@ internal fun signInResultText(r: DeviceSignInResult): Int? = when (r) {
     DeviceSignInResult.Expired -> R.string.security_took_too_long
     is DeviceSignInResult.Failed -> when (r.code) {
         "UV_LOCKED_OUT" -> R.string.security_locked_out
+        // Android shows no key right now: the record and the server's key device stay as they are.
+        "KEY_MISSING" -> R.string.security_key_missing
+        "CHALLENGE_EXPIRED" -> R.string.security_check_clock
         // The server's word about this install was about another key; the setup is back where it was.
         "NOT_THIS_KEY" -> R.string.setup_not_this_key
         // The server has no key device for this install; the setup is back where it was.
@@ -93,6 +96,8 @@ internal fun removalFailedText(out: StepUpOutcome): Int = removalFailedText((out
 internal fun removalFailedText(code: String?): Int {
     return when (code) {
         "KEY_INVALIDATED" -> R.string.security_key_invalidated
+        "KEY_MISSING" -> R.string.security_key_missing
+        "CHALLENGE_EXPIRED" -> R.string.security_check_clock
         "LAST_STRONG_AUTHENTICATOR" -> R.string.security_only_key
         "UV_LOCKED_OUT" -> R.string.security_locked_out
         "NETWORK" -> R.string.security_network_error

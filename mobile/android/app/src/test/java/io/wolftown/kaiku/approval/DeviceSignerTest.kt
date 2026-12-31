@@ -62,12 +62,24 @@ class DeviceSignerTest {
         assertEquals(SignOutcome.Uv(UvResult.KeyInvalidated), out)
     }
 
-    @Test fun `missing key maps to KeyInvalidated without a prompt`() = runTest {
+    @Test fun `a key that cannot be found fails without a prompt and forgets nothing`() = runTest {
         val verifier = FakeUserVerifier(keyStore)
-        val out = DeviceSigner(keyStore, verifier, checks)
+        var forgotten = 0
+        val out = DeviceSigner(keyStore, verifier, checks, onKeyInvalidated = { forgotten++ })
+            .sign(activity, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, "some-key")
+        assertEquals(SignOutcome.Uv(UvResult.Failed("KEY_MISSING")), out)
+        assertTrue(verifier.prompts.isEmpty())
+        assertEquals(0, forgotten)
+    }
+
+    @Test fun `a removed screen lock invalidates the key, also when the key cannot be found`() = runTest {
+        val verifier = FakeUserVerifier(keyStore).apply { deviceSecure = false }
+        var forgotten = 0
+        val out = DeviceSigner(keyStore, verifier, checks, onKeyInvalidated = { forgotten++ })
             .sign(activity, challengeFor(SigKind.LOGIN, 1, V01_CONTEXT), SigKind.LOGIN, USER_ID, DEVICE_ID, Decision.APPROVE, ByteArray(0), prompt, "some-key")
         assertEquals(SignOutcome.Uv(UvResult.KeyInvalidated), out)
         assertTrue(verifier.prompts.isEmpty())
+        assertEquals(1, forgotten)
     }
 
     @Test fun `cancel maps to Cancelled and returns no signature`() = runTest {

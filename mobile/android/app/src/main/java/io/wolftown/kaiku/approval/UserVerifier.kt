@@ -47,13 +47,23 @@ interface UserVerifier {
 internal val KEY_CHANGED = UvResult.Failed("KEY_CHANGED")
 
 /**
- * Before any prompt (B.1): no key, or a phone without a secure screen lock, is an
- * invalidated key. Android invalidates a user-authenticated key for good when
- * the secure lock screen is turned off, so this never needs the key itself
- * (whose lookup may then fail in other ways) and never prompts. Null: go on.
+ * The result when the Keystore shows no key under the alias. That is no proof that the key is gone:
+ * Android gives the same answer while its Keystore service cannot be reached. The signature fails,
+ * and nothing is reported or forgotten.
  */
-internal fun uvPreflight(hasKey: Boolean, deviceSecure: Boolean): UvResult? =
-    if (!hasKey || !deviceSecure) UvResult.KeyInvalidated else null
+internal val KEY_MISSING = UvResult.Failed("KEY_MISSING")
+
+/**
+ * Before any prompt (B.1): on a phone without a secure screen lock the key is invalidated. Android
+ * invalidates a user-authenticated key for good when the secure lock screen is turned off, so this
+ * never needs the key itself (whose lookup may then fail in other ways) and never prompts. With a
+ * screen lock, a key that is not there is only [KEY_MISSING]. Null: go on.
+ */
+internal fun uvPreflight(hasKey: Boolean, deviceSecure: Boolean): UvResult? = when {
+    !deviceSecure -> UvResult.KeyInvalidated
+    !hasKey -> KEY_MISSING
+    else -> null
+}
 
 /** Initialises, signs and maps key failures; used right after the user was verified (or for a per-use key's CryptoObject). */
 internal fun signNow(keyStore: ApprovalKeyStore, message: ByteArray, keyId: String): UvResult = try {
@@ -61,7 +71,7 @@ internal fun signNow(keyStore: ApprovalKeyStore, message: ByteArray, keyId: Stri
 } catch (_: KeyInvalidatedException) {
     UvResult.KeyInvalidated
 } catch (_: NoApprovalKeyException) {
-    UvResult.KeyInvalidated
+    KEY_MISSING
 } catch (_: KeyChangedException) {
     KEY_CHANGED
 } catch (e: UserNotAuthenticatedException) {
@@ -156,7 +166,7 @@ class BiometricUserVerifier(private val keyStore: ApprovalKeyStore) : UserVerifi
             } catch (_: KeyInvalidatedException) {
                 return@withContext UvResult.KeyInvalidated
             } catch (_: NoApprovalKeyException) {
-                return@withContext UvResult.KeyInvalidated
+                return@withContext KEY_MISSING
             }
             when (uvClass) {
                 UvClass.WINDOW_10S -> signInWindow(activity, prompt, message, keyId)
@@ -171,7 +181,7 @@ class BiometricUserVerifier(private val keyStore: ApprovalKeyStore) : UserVerifi
         } catch (_: KeyInvalidatedException) {
             return UvResult.KeyInvalidated
         } catch (_: NoApprovalKeyException) {
-            return UvResult.KeyInvalidated
+            return KEY_MISSING
         } catch (_: KeyChangedException) {
             return KEY_CHANGED
         }

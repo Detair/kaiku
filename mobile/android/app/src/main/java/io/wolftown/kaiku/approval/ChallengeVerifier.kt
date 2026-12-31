@@ -1,5 +1,7 @@
 package io.wolftown.kaiku.approval
 
+import androidx.annotation.StringRes
+import io.wolftown.kaiku.R
 import io.wolftown.kaiku.domain.model.ApprovalChallenge
 import java.util.Base64
 
@@ -7,6 +9,14 @@ enum class RejectReason { FORMAT, MAGIC, UNKNOWN_KIND, KIND_MISMATCH, CHALLENGE_
 
 /** The device refuses a challenge; nothing was prompted or signed. */
 class ChallengeRejected(val reason: RejectReason) : Exception("challenge rejected: $reason")
+
+/**
+ * What a screen says about a challenge that was refused right after it came from the server:
+ * "expired" then means that this phone's clock is ahead of the server's; [other] for the rest.
+ */
+@StringRes
+internal fun refusedChallengeText(reason: RejectReason?, @StringRes other: Int): Int =
+    if (reason == RejectReason.EXPIRED) R.string.security_check_clock else other
 
 /** A challenge that passed every C26 check; screens show only [context]. */
 class VerifiedChallenge(

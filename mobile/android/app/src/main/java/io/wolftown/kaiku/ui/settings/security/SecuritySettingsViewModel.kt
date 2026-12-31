@@ -270,6 +270,8 @@ class SecuritySettingsViewModel internal constructor(
         "AUTHENTICATOR_TOO_NEW" -> R.string.security_authenticator_too_new
         "NETWORK" -> R.string.security_network_error
         "KEY_INVALIDATED" -> R.string.security_key_invalidated
+        "KEY_MISSING" -> R.string.security_key_missing
+        "CHALLENGE_EXPIRED" -> R.string.security_check_clock
         // The confirmation prompt stayed open past its challenge: nothing changed, a retry asks anew.
         "APPROVAL_EXPIRED" -> R.string.security_took_too_long
         // A passkey request for another website than this server was stopped (as on sign-in).

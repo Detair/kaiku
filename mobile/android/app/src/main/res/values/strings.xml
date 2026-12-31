@@ -376,6 +376,8 @@
     <string name="security_device_revoked">This phone is no longer your Kaiku key. Ask your admin to set it up again.</string>
     <string name="security_key_invalidated">This phone is no longer your key because its screen lock changed. Ask your admin to set it up again.</string>
     <string name="security_network_error">No connection to the server. Check the internet connection and try again.</string>
+    <string name="security_key_missing">Android could not find this phone\'s Kaiku key just now. Nothing was changed. Restart the phone and try again. If this stays, have this phone removed from your account (on another device, or by an admin) and set it up again.</string>
+    <string name="security_check_clock">Check the date and time of this phone, then try again. They don\'t match the server\'s.</string>
     <string name="security_locked_out">Too many tries. Unlock your phone first, then try again.</string>
     <string name="security_sign_in_failed">That didn\'t work. Try again.</string>
 

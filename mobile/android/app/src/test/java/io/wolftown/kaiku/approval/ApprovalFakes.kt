@@ -71,6 +71,10 @@ class FakeUserVerifier(
     private val keyStore: ApprovalKeyStore,
     private val result: UvResult? = null,
 ) : UserVerifier {
+    /** The phone has a screen lock. */
+    var deviceSecure = true
+
+
     val prompts = mutableListOf<UvPrompt>()
     val signedMessages = mutableListOf<ByteArray>()
 
@@ -80,6 +84,7 @@ class FakeUserVerifier(
     var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
 
     override suspend fun sign(activity: FragmentActivity, prompt: UvPrompt, message: ByteArray, keyId: String): UvResult {
+        uvPreflight(keyStore.hasKey(), deviceSecure)?.let { return it }
         prompts += prompt
         keyIds += keyId
         gate?.await()

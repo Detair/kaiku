@@ -14,11 +14,13 @@ import io.wolftown.kaiku.approval.DeviceIdProvider
 import io.wolftown.kaiku.approval.DeviceSigner
 import io.wolftown.kaiku.approval.DeviceStepUp
 import io.wolftown.kaiku.approval.EnrollContext
+import io.wolftown.kaiku.approval.KEY_MISSING
 import io.wolftown.kaiku.approval.SigKind
 import io.wolftown.kaiku.approval.SignOutcome
 import io.wolftown.kaiku.approval.StepUpOutcome
 import io.wolftown.kaiku.approval.UvPrompt
 import io.wolftown.kaiku.approval.UvResult
+import io.wolftown.kaiku.approval.refusedChallengeText
 import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.ApprovalApi
 import io.wolftown.kaiku.data.api.EnrollmentApi
@@ -173,7 +175,13 @@ class EnrollmentIssuerViewModel internal constructor(
                 StepUpOutcome.ProbationSession -> return@launch end(R.string.security_probation_read_only)
                 is StepUpOutcome.Failed -> {
                     logger.info("Step-up failed: ${out.code}")
-                    return@launch end(R.string.security_sign_in_failed)
+                    return@launch end(
+                        when (out.code) {
+                            "KEY_MISSING" -> R.string.security_key_missing
+                            "CHALLENGE_EXPIRED" -> R.string.security_check_clock
+                            else -> R.string.security_sign_in_failed
+                        },
+                    )
                 }
             }
             if (gen != generation) return@launch
@@ -262,7 +270,7 @@ class EnrollmentIssuerViewModel internal constructor(
                     signer.check(ch, SigKind.ENROLL, local.userId, keyDevices.record.value?.installId ?: deviceIds.id())
                 } catch (r: ChallengeRejected) {
                     logger.warning("Enrol challenge refused: ${r.reason}")
-                    return@launch mismatch(ch.challengeId)
+                    return@launch mismatch(ch.challengeId, refusedChallengeText(r.reason, R.string.approval_mismatch))
                 }
                 val ctx = verified.context as EnrollContext
                 if (ctx.enrollmentId != id || ctx.label != t.label || !subjectMatches(ctx, local.userId) ||
@@ -278,6 +286,7 @@ class EnrollmentIssuerViewModel internal constructor(
                         UvResult.Cancelled -> t
                         UvResult.LockedOut -> IssuerUi.Ended(R.string.security_locked_out)
                         UvResult.KeyInvalidated -> IssuerUi.Ended(R.string.security_key_invalidated)
+                        KEY_MISSING -> IssuerUi.Ended(R.string.security_key_missing)
                         else -> t
                     }
                     is SignOutcome.Signed -> {
@@ -345,7 +354,7 @@ class EnrollmentIssuerViewModel internal constructor(
         return IssuerUi.Done(label, waits = true, readyAt = at)
     }
 
-    private suspend fun mismatch(challengeId: String) {
+    private suspend fun mismatch(challengeId: String, @StringRes msg: Int = R.string.approval_mismatch) {
         try {
             approvalApi.deny(challengeId)
         } catch (c: CancellationException) {
@@ -353,7 +362,7 @@ class EnrollmentIssuerViewModel internal constructor(
         } catch (_: Exception) {
         }
         openChallengeId = null
-        end(R.string.approval_mismatch)
+        end(msg)
     }
 
     /** A setup code issued for a start that was cancelled meanwhile: deleted at once, best effort. */

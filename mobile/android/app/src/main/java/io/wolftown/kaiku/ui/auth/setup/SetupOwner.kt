@@ -11,12 +11,14 @@ import io.wolftown.kaiku.approval.DeviceSuitabilityChecker
 import io.wolftown.kaiku.approval.EnrollPopContext
 import io.wolftown.kaiku.approval.GeneratedKey
 import io.wolftown.kaiku.approval.KaikuSig
+import io.wolftown.kaiku.approval.RejectReason
 import io.wolftown.kaiku.approval.SigKind
 import io.wolftown.kaiku.approval.SignOutcome
 import io.wolftown.kaiku.approval.UnsuitableReason
 import io.wolftown.kaiku.approval.UvDecision
 import io.wolftown.kaiku.approval.UvPrompt
 import io.wolftown.kaiku.approval.UvResult
+import io.wolftown.kaiku.approval.refusedChallengeText
 import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.EnrollmentApi
 import io.wolftown.kaiku.data.api.LongPoll
@@ -890,7 +892,7 @@ class SetupOwner internal constructor(
             } catch (r: ChallengeRejected) {
                 logger.warning("PoP challenge refused: ${r.reason}")
                 dropKey(a)
-                return show(a, SetupUi.Ended(R.string.setup_mismatch, canRetry = false))
+                return show(a, SetupUi.Ended(refusedChallengeText(r.reason, R.string.setup_mismatch), canRetry = r.reason == RejectReason.EXPIRED))
             }
             val ctx = verified.context as EnrollPopContext
             if (!ctx.attestationChallenge.contentEquals(a.nonce) ||
@@ -931,7 +933,9 @@ class SetupOwner internal constructor(
             when (out) {
                 is SignOutcome.Rejected -> {
                     dropKey(a)
-                    show(a, SetupUi.Ended(R.string.setup_mismatch, canRetry = false))
+                    // The challenge was in time when the question came up: it stayed open too long.
+                    val late = out.reason == RejectReason.EXPIRED
+                    show(a, SetupUi.Ended(if (late) R.string.security_took_too_long else R.string.setup_mismatch, canRetry = late))
                 }
                 is SignOutcome.Uv -> when (out.result) {
                     UvResult.Cancelled -> show(a, shown)

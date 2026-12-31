@@ -10,11 +10,14 @@ import io.wolftown.kaiku.approval.ChallengeRejected
 import io.wolftown.kaiku.approval.Decision
 import io.wolftown.kaiku.approval.DeviceIdProvider
 import io.wolftown.kaiku.approval.DeviceSigner
+import io.wolftown.kaiku.approval.KEY_MISSING
 import io.wolftown.kaiku.approval.LoginContext
+import io.wolftown.kaiku.approval.RejectReason
 import io.wolftown.kaiku.approval.SigKind
 import io.wolftown.kaiku.approval.SignOutcome
 import io.wolftown.kaiku.approval.UvPrompt
 import io.wolftown.kaiku.approval.UvResult
+import io.wolftown.kaiku.approval.refusedChallengeText
 import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.ApprovalApi
 import io.wolftown.kaiku.data.keydevice.KeyDeviceRepository
@@ -115,9 +118,10 @@ class LoginApprovalViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 // ChallengeRejected, or a context that cannot be read: never shown, never signed.
-                logger.warning("Login challenge refused: ${(e as? ChallengeRejected)?.reason ?: e.javaClass.simpleName}")
+                val reason = (e as? ChallengeRejected)?.reason
+                logger.warning("Login challenge refused: ${reason ?: e.javaClass.simpleName}")
                 releaseQuietly(ch.challengeId)
-                _ui.value = LoginApprovalUi.Error(R.string.approval_mismatch, rescan = true)
+                _ui.value = LoginApprovalUi.Error(refusedChallengeText(reason, R.string.approval_mismatch), rescan = true)
             }
         }
     }
@@ -148,12 +152,15 @@ class LoginApprovalViewModel @Inject constructor(
             when (val out = signer.sign(activity, ch, SigKind.LOGIN, local.userId, installId, decision, token, prompt, keyDevices.record.value?.keyId)) {
                 is SignOutcome.Rejected -> {
                     releaseQuietly(ch.challengeId)
-                    _ui.value = LoginApprovalUi.Error(R.string.approval_mismatch, rescan = true)
+                    // This challenge was in time when its context was shown: the question stayed open too long.
+                    val late = out.reason == RejectReason.EXPIRED
+                    _ui.value = LoginApprovalUi.Error(if (late) R.string.approval_expired else R.string.approval_mismatch, rescan = true)
                 }
                 is SignOutcome.Uv -> _ui.value = when (out.result) {
                     UvResult.Cancelled -> LoginApprovalUi.Context(ctx)
                     UvResult.LockedOut -> LoginApprovalUi.Error(R.string.security_locked_out, rescan = false)
                     UvResult.KeyInvalidated -> LoginApprovalUi.Error(R.string.security_key_invalidated, rescan = false)
+                    KEY_MISSING -> LoginApprovalUi.Error(R.string.security_key_missing, rescan = true)
                     else -> LoginApprovalUi.Error(R.string.security_sign_in_failed, rescan = true)
                 }
                 is SignOutcome.Signed -> try {

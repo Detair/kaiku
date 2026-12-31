@@ -9,7 +9,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * B.1: Android invalidated K_approve (the screen lock was removed). Wherever a
+ * B.1: Android invalidated K_approve (the screen lock was removed); a key that merely cannot be
+ * found or used right now never comes here. Wherever a
  * signature found out, the device is reported while a session still works (the
  * unsigned `invalidated` route; the server revokes it and notifies), and the key
  * and its metadata are forgotten. Never replaced silently: the phone is set up again.

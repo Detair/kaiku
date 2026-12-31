@@ -77,7 +77,8 @@ sealed interface SetupUi {
 @StringRes
 fun endedRetryLabel(@StringRes msg: Int): Int = when (msg) {
     R.string.setup_claim_unsure, R.string.security_network_error, R.string.errors_rate_limited,
-    R.string.setup_not_this_key, R.string.setup_key_gone, R.string.security_key_storage_not_saved -> R.string.common_try_again
+    R.string.setup_not_this_key, R.string.setup_key_gone, R.string.security_key_storage_not_saved,
+    R.string.security_check_clock, R.string.security_took_too_long -> R.string.common_try_again
     R.string.setup_stopped_after_code -> R.string.setup_leave_stay
     else -> R.string.setup_start_again
 }
