@@ -76,6 +76,7 @@ describe("nativeSsoError", () => {
       "OIDC_PROVIDER_ERROR",
       "OIDC_EXCHANGE_FAILED",
       "OIDC_ACCOUNT_NOT_FOUND",
+      "AUTH_METHOD_DISABLED",
       "IDENTITY_ALREADY_LINKED",
       "OIDC_LINK_INVALID",
     ]) {

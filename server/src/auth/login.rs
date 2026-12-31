@@ -921,6 +921,13 @@ pub async fn oidc_callback(
     // From here on the state is valid and consumed: failures go back to the
     // sign-in origin (desktop loopback / browser popup) with a generic code
     // instead of an HTTP error the origin never sees.
+
+    // Provider sign-in may have been switched off since the flow started
+    // (login, link and the request factor alike).
+    if !get_auth_methods_allowed(&state.db).await?.oidc {
+        tracing::info!(provider = %flow_state.slug, "provider sign-in is switched off");
+        return Ok(flow_failure_response(&flow_state, AUTH_METHOD_DISABLED));
+    }
     let code = match (query.code.as_deref(), query.error.as_deref()) {
         (Some(code), None) => code,
         (_, provider_error) => {
@@ -1420,6 +1427,9 @@ const OIDC_PROVIDER_ERROR: &str = "OIDC_PROVIDER_ERROR";
 const OIDC_EXCHANGE_FAILED: &str = "OIDC_EXCHANGE_FAILED";
 /// The provider identity is linked to no account (a sign-in creates none).
 const OIDC_ACCOUNT_NOT_FOUND: &str = "OIDC_ACCOUNT_NOT_FOUND";
+/// Provider sign-in was switched off while the flow ran (the code of the
+/// start's 403).
+const AUTH_METHOD_DISABLED: &str = "AUTH_METHOD_DISABLED";
 
 /// Every code a provider flow hands back to where it started (`error`,
 /// `link_error` or `error_code`), for the code tests.
@@ -1429,6 +1439,7 @@ pub const FLOW_FAILURE_CODES: &[&str] = &[
     OIDC_PROVIDER_ERROR,
     OIDC_EXCHANGE_FAILED,
     OIDC_ACCOUNT_NOT_FOUND,
+    AUTH_METHOD_DISABLED,
     "INVALID_CREDENTIALS",
     "SERVICE_UNAVAILABLE",
     "IDENTITY_ALREADY_LINKED",

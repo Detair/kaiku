@@ -38,7 +38,9 @@ struct OidcApp {
 }
 
 /// App with an OIDC manager (providers loaded from `pool`) and `PUBLIC_URL`.
+/// Provider sign-in is switched on.
 async fn oidc_app(pool: &PgPool, public_url: &str) -> OidcApp {
+    provider_sign_in(pool, true).await;
     let mut config = Config::default_for_test();
     config.public_url = Some(public_url.to_string());
     // The default test MFA key is not 32 bytes; the OIDC flow state needs one.
@@ -70,6 +72,14 @@ async fn oidc_app(pool: &PgPool, public_url: &str) -> OidcApp {
         state,
         config,
     }
+}
+
+async fn provider_sign_in(pool: &PgPool, on: bool) {
+    let mut methods = db::get_auth_methods_allowed(pool).await.unwrap();
+    methods.oidc = on;
+    db::set_auth_methods_allowed(pool, &methods, None)
+        .await
+        .unwrap();
 }
 
 fn enc_key(config: &Config) -> Vec<u8> {
@@ -664,6 +674,38 @@ async fn test_callback_exchange_failure_returns_to_desktop(pool: PgPool) {
     assert_eq!(
         location(&resp),
         format!("{LOOPBACK}?error=OIDC_EXCHANGE_FAILED")
+    );
+}
+
+/// Provider sign-in switched off while a flow runs: the callback of a
+/// sign-in, a link and a request factor hands that back and goes no further.
+#[sqlx::test]
+async fn test_callback_respects_a_switched_off_provider_sign_in(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    provider_sign_in(&pool, false).await;
+    let request = OidcFlowState {
+        purpose: OidcFlowPurpose::RequestFactor,
+        ..flow(None, None)
+    };
+    for (state, answer) in [
+        (flow(None, None), "\"error\":\"AUTH_METHOD_DISABLED\""),
+        (
+            flow(None, Some(Uuid::new_v4())),
+            "\"error_code\":\"AUTH_METHOD_DISABLED\"",
+        ),
+        (request, "\"error\":\"AUTH_METHOD_DISABLED\""),
+    ] {
+        let st = store_flow(&app, &state).await;
+        let resp = get(&app, &format!("/auth/oidc/callback?code=abc&state={st}")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = body_text(resp).await;
+        assert!(html.contains(answer), "{html}");
+    }
+    let st = store_flow(&app, &flow(Some(LOOPBACK), Some(Uuid::new_v4()))).await;
+    let resp = get(&app, &format!("/auth/oidc/callback?code=abc&state={st}")).await;
+    assert_eq!(
+        location(&resp),
+        format!("{LOOPBACK}?link_error=AUTH_METHOD_DISABLED")
     );
 }
 

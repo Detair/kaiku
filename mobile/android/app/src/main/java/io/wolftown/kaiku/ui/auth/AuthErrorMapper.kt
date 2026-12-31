@@ -57,6 +57,7 @@ object AuthErrorMapper {
                 e.normalizedCode == "CLIENT_OUTDATED" || e.normalizedCode == "OIDC_CLIENT_OUTDATED" ->
                     return R.string.auth_login_client_outdated
                 e.normalizedCode == "OIDC_ACCOUNT_NOT_FOUND" -> return R.string.auth_sso_account_not_found
+                e.normalizedCode == "AUTH_METHOD_DISABLED" -> return R.string.auth_login_method_off
                 e.normalizedCode == "INVALID_CREDENTIALS" || e.status == HttpStatusCode.Unauthorized ->
                     return R.string.auth_login_invalid_credentials
             }
