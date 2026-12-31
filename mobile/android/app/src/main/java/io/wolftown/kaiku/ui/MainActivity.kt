@@ -33,6 +33,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import io.wolftown.kaiku.data.keydevice.KeyDeviceRepository
 import io.wolftown.kaiku.data.keydevice.AppEntry
 import io.wolftown.kaiku.data.keydevice.KeyDeviceState
+import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.ws.RealtimeConnectionManager
@@ -216,7 +217,8 @@ class MainActivity : FragmentActivity() {
         )
         val uri = intent?.data ?: return
         if (oidcHandler.isOidcCallback(uri)) {
-            PendingOidcCallback.post(uri)
+            // Signed in, no sign-in can be waiting: the link is dropped, not kept for a later one.
+            if (authState.session.value !is AuthSession.LoggedIn) PendingOidcCallback.post(uri)
             // Strip the consumed link so a recreation never replays it.
             intent.data = null
             return

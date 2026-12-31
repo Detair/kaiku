@@ -211,22 +211,25 @@ class LoginAttemptViewModel @Inject constructor(
     }
 
     /**
-     * The `kaiku://auth/callback` of the SSO start: only a one-time code, redeemed
-     * with this attempt's verifier. Tokens in the link, a link without a waiting
-     * SSO sign-in or a provider error install nothing.
+     * The `kaiku://auth/callback` of the SSO start: only a one-time code, redeemed once
+     * with this attempt's verifier. Without a waiting SSO sign-in a callback does nothing.
+     *
+     * The callback names no flow, so it cannot be told whether an error belongs to the sign-in
+     * that waits. Its reason is shown, and the sign-in keeps waiting for its code: only a code
+     * ends the wait (one of another flow is refused by the server, which binds it to the verifier).
      */
     fun onOidcCallback(uri: Uri) {
+        val callback = oidcHandler.handleCallback(uri)
         val secret = oidcSecret
         if (secret == null) {
-            // Nobody waits for it (a stale or foreign link): a running sign-in is never touched.
-            if (!_state.value.busy && _state.value.screen == null) {
+            // Nobody waits for it: a running sign-in is never touched. A code without its sign-in
+            // (the app was closed meanwhile) says that it did not work; an error says nothing.
+            if (callback is OidcCallback.Code && !_state.value.busy && _state.value.screen == null) {
                 _state.update { it.copy(formError = R.string.auth_login_sso_failed, retryMinutes = null) }
             }
             return
         }
-        oidcSecret = null
         val server = tokenStorage.getServerUrl()
-        val callback = oidcHandler.handleCallback(uri)
         if (callback is OidcCallback.Error) {
             // The server's reason (C27 OIDC hand-back), worded like a refused start.
             val e = callback.code?.let { code ->
@@ -236,7 +239,10 @@ class LoginAttemptViewModel @Inject constructor(
             _state.update { it.copy(formError = AuthErrorMapper.oidc(e), retryMinutes = null, busy = false) }
             return
         }
-        if (server == null || callback !is OidcCallback.Code) {
+        // Neither a code nor an error (tokens in the link, or nothing): not an answer to this sign-in.
+        if (callback !is OidcCallback.Code) return
+        oidcSecret = null
+        if (server == null) {
             _state.update { it.copy(formError = R.string.auth_login_sso_failed, retryMinutes = null, busy = false) }
             return
         }

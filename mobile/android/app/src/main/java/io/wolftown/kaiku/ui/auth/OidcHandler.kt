@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
-import java.util.logging.Level
 import java.util.logging.Logger
 import javax.inject.Inject
 
@@ -61,7 +60,8 @@ class OidcHandler @Inject constructor() {
         try {
             CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(providerUrl))
         } catch (e: Exception) {
-            logger.log(Level.WARNING, "Failed to launch OIDC login", e)
+            // Type only: the message names the provider page with the state of this sign-in.
+            logger.warning("Failed to launch OIDC login: ${e.javaClass.simpleName}")
             throw e
         }
     }

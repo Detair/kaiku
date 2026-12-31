@@ -83,8 +83,38 @@ class OidcHandlerTest {
         assertEquals(listOf("oidcStart:google"), api.calls)
         coVerify(exactly = 0) { repo.completeAttempt(any(), any(), any()) }
         verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
-        assertEquals(R.string.auth_login_sso_failed, v.state.value.formError)
+        assertNull(v.state.value.formError)
         assertNull(v.state.value.screen)
+    }
+
+    @Test fun `an error callback leaves the waiting sign-in its code, which is taken once`() = runTest {
+        val handler = spyk(OidcHandler())
+        every { handler.openProvider(any(), any()) } returns Unit
+        api.exchangeStep = LoginStep(
+            LoginStepStatus.CONFIRMATION_REQUIRED,
+            attempt("a-oidc", "oidc", qr = "kaiku://login/v1?o=https%3A%2F%2Fchat.example.com&t=O1"),
+        )
+        val v = vm(handler)
+        v.startOidc(context, "google")
+        runCurrent()
+        v.onOidcCallback(callback(mapOf("error" to "ACCOUNT_BANNED")))
+        assertEquals(R.string.auth_login_banned, v.state.value.formError)
+
+        v.onOidcCallback(callback(mapOf("code" to "one-time")))
+        runCurrent()
+        assertNull(v.state.value.formError)
+        assertTrue(v.state.value.screen is LoginAttemptUi.ShowQr)
+
+        v.onOidcCallback(callback(mapOf("code" to "another")))
+        runCurrent()
+        assertEquals(listOf("exchangeOidc:one-time"), api.calls.filter { it.startsWith("exchangeOidc") })
+    }
+
+    @Test fun `an error callback without a waiting sign-in changes nothing on the form`() = runTest {
+        val v = vm(OidcHandler())
+        v.onOidcCallback(callback(mapOf("error" to "ACCOUNT_BANNED")))
+        advanceUntilIdle()
+        assertNull(v.state.value.formError)
     }
 
     @Test fun `oidc code is exchanged with the attempt verifier`() = runTest {
