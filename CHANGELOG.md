@@ -216,8 +216,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: a setup code shows the server's address first and large; the name the server gives itself comes after it, and Kaiku says when the address is not the server set in the app.
 - Android: when you confirm a sign-in, the phone reminds you to say yes only to a code you opened yourself, and shows the name of the other device as what that device says about itself.
 - Android: the live connection follows no redirect, so the sign-in token only ever goes to the server set in the app.
-- Android: a link that reports a failed single sign-on no longer ends a sign-in that is still waiting, and does nothing when none is.
-- Android: activities of other apps can no longer be placed in Kaiku's window stack.
+- Android: only the answer to your own single sign-on ends it; a link that reports a failure, or brings a code the server refuses, no longer does. The app waits ten minutes at most and stops when you sign in another way or leave the screen. While nothing waits, such a link does nothing.
+- Android: the typed password and the setup code leave the app's memory as soon as they were sent.
 - After signing in with a passkey in the browser, the long-lived session key only ever goes into the protected cookie, whatever the request says about its client. Only the Android app, recognised by its signature, gets it in the answer.
 - Cancelling a set-up link now needs a full sign-in, like creating one.
 - The desktop app no longer writes the typed user name to its log, and neither exported traces nor the server's log down to the `debug` level contain the query part of request addresses any more. In the log's request span the field `uri` is now `path`.
@@ -350,14 +350,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
-- Android: the phone no longer gives up its key when Android does not find it for a moment. Only a removed screen lock ends the key; otherwise Kaiku says that nothing was changed and what to do.
-- Android: a sign-in survives a moment in which Android's key storage does not answer. Kaiku no longer signs you out or closes itself then, but says so and offers "Try again". It also reads the key storage less often.
+- Android: the phone no longer gives up its key when Android does not find it for a moment. Only a removed screen lock ends the key; otherwise Kaiku says that nothing was changed and what to do, wherever the key is asked for.
+- Android: if the key stays missing on a phone that is signed in, "Set this phone up again" removes the phone from your account and starts the setup, after asking.
+- Android: a sign-in survives a moment in which Android's key storage does not answer. Kaiku no longer signs you out or closes itself then, but says so, tries again by itself and offers "Try again". The same holds when the server address or a sign-in cannot be saved. It also reads the key storage less often.
 - Android: creating an account says what to change when the server refuses it (password too short, too common or with your name in it, user name or email address, registration switched off) instead of only "Registration failed".
 - Android: the scanner leads to the phone's settings when Android no longer asks for the camera, and starts as soon as the camera is allowed there.
 - Android: a proxy or filter that refuses the live connection no longer signs the phone out; Kaiku tries again. When the server itself keeps refusing the sign-in, it is also ended on the server.
 - Android: when the phone's date or time is wrong, confirming with the phone's key says so instead of "That didn't work".
 - Android: a sign-in that cannot be saved on the phone (for example with a full storage) says so and is ended again, instead of being gone at the next start. A sign-in whose answer got lost on the way has its own message.
-- Android: a setup link opened during a confirmation, while scanning or while adding a phone waits until that is done.
+- Android: a sign-out that could not be written to a full storage is completed at the next start.
+- Android: a setup link opened during a confirmation, on "Confirm it's you", over an open request to change your sign-in, while scanning or while adding a phone waits until that is done.
 - Android: buttons and text on the sign-in, server address, setup and confirmation screens no longer lie under the system bars or the keyboard, and the server address screen scrolls.
 - Confirming a recovery or "Secure my account" with a sign-in provider in the browser no longer fails when the provider's window closes a moment before the answer arrives.
 - Linking a sign-in provider in the browser no longer fails silently when its window closes a moment before the answer arrives, and a window closed early now says that linking was cancelled. In the desktop app, linking also finishes when the sign-in's short-lived token runs out while the browser is open.

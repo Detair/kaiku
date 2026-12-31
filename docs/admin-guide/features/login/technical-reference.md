@@ -394,7 +394,12 @@ hash of a code.
   and the app then reports `POST /api/approval-devices/{id}/invalidated` (event `key_invalidated`).
   Only that counts as invalidated: no secure lock screen, or Android's own "permanently invalidated"
   answer. A key that Android does not find, or any other Keystore error, fails the signature with its
-  own text; nothing is reported and nothing is deleted.
+  own text; nothing is reported and nothing is deleted. The same holds when Android gives no answer
+  about the lock screen. On a signed-in key phone the text for a missing key offers **Set this phone
+  up again**: after a dialog the app checks once more that the key is missing, sends the same
+  `invalidated` report (it needs the key's session, no signature), and only when the server confirmed
+  it deletes the record, signs out and opens the scanner for setup codes. A signed-out phone has no
+  session for the report, so it is removed on another device or by an admin.
 - **Attestation minimum** (`approvals/devices/attestation.rs`). The claim carries the attestation
   chain (leaf first, at most 8 certificates of at most 8 KiB each). The chain is stored
   **unverified** (verification against Google's roots and revocation list is deferred to v1.x).
@@ -615,9 +620,11 @@ provider was linked since.
 
 The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
-from a deep link. It looks at `kaiku://auth/callback` only while a sign-in it started waits, and
-takes one code for it. The callback carries no value of the flow, so the app cannot tell whose
-`error=` it is: it shows the reason and keeps waiting for the code.
+from a deep link. It looks at `kaiku://auth/callback` only while a sign-in it started waits.
+The callback carries no value of the flow, so the app cannot tell whose it is. Neither an `error=`
+nor a code the server refuses ends the wait; only a code the server takes for the verifier does, or
+10 minutes, another way of signing in, or leaving the sign-in screen. A known `error=` code shows its
+text, any other one a fixed sentence. A callback while nothing waits is dropped.
 
 ### 7.5 Passkey sign-in (F1) → full
 
@@ -837,11 +844,16 @@ storage" for the app; "if this phone is your only key, ask your admin first"). A
 was opened with is kept in memory and goes to the setup screen once "Try again" worked.
 
 **The stored session.** Tokens and server address are encrypted under a Keystore key and kept in
-memory once read. A failed read is tried again after 0.1 s and 0.3 s. Only when every try says that
-the data is gone (the value is damaged, or its key does not exist) are the tokens deleted and the
-person asked to sign in again. After any other failure nothing is deleted, and the app shows the same
-kind of screen as for an unreadable key record. A new storage key is made only while nothing encrypted
-is stored. A new session counts as signed in only once it is stored; otherwise it is ended on the server.
+memory once read, as one state that is replaced as a whole. Only a value that is damaged (found so
+twice in a row) deletes the tokens, and the person is asked to sign in again. After any other failure,
+a storage key that Android does not find included, nothing is deleted: the app shows the same kind of
+screen as for an unreadable key record and reads again by itself after 0.2 s, 0.5 s and 1.5 s. A new
+storage key is made only while nothing encrypted is stored. A write that fails leaves what was stored
+as it was. A new session counts as signed in only once it is stored; otherwise it is ended on the
+server. Tokens renewed by a refresh are used even if they could not be written yet, and are written
+before the next refresh check. A sign-out whose removal did not reach storage is over for the running
+app; the next start removes the tokens before anything reads them and ends the session on the server
+again.
 
 **The WebSocket** follows no redirect. Only a close with 1008 after the `authenticate` frame counts as a
 refused session (after three in a row the app signs out the ordinary way); any HTTP answer to the
