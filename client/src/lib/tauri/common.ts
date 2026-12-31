@@ -31,7 +31,11 @@ export function isTauri(): boolean {
 // Session types
 // ============================================================================
 
-/** Result from get_current_user Tauri command. */
+/**
+ * Result of a session restore. `error_reason`: `session_expired`,
+ * `network_error`, `keyring_unavailable` (desktop: the stored login could not
+ * be read) or `logout_pending` (browser: a sign-out has not reached the server).
+ */
 export interface SessionRestoreResult {
   user: User | null;
   error_reason: string | null;
@@ -264,6 +268,8 @@ export function setBrowserToken(serverUrl: string, accessToken: string, expiresI
   browserState.tokenExpiresAt = Date.now() + expiresIn * 1000;
   // A new sign-in: the cookie is this session's, not a signed-out one's.
   storePendingLogouts([]);
+  // Only a finished sign-in lifts the sign-out's block, not a started one.
+  setSessionRestoreBlocked(false);
   setSessionHint(true);
   sessionRefused = false;
   lastSessionId = sessionIdOf(accessToken);
@@ -374,16 +380,16 @@ export function hasSessionHint(): boolean {
 
 const SESSION_RESTORE_BLOCK_KEY = "kaiku:skip-session-restore";
 
+/**
+ * Browser: after a sign-out the cookie restores no session, until somebody
+ * has signed in again (`setBrowserToken`).
+ */
 export function setSessionRestoreBlocked(blocked: boolean) {
   if (typeof localStorage === "undefined") {
     return;
   }
 
-  if (blocked) {
-    localStorage.setItem(SESSION_RESTORE_BLOCK_KEY, "1");
-  } else {
-    localStorage.removeItem(SESSION_RESTORE_BLOCK_KEY);
-  }
+  setFlag(SESSION_RESTORE_BLOCK_KEY, blocked);
 }
 
 export function isSessionRestoreBlocked(): boolean {
@@ -391,7 +397,7 @@ export function isSessionRestoreBlocked(): boolean {
     return false;
   }
 
-  return localStorage.getItem(SESSION_RESTORE_BLOCK_KEY) === "1";
+  return hasFlag(SESSION_RESTORE_BLOCK_KEY);
 }
 
 /**

@@ -4,11 +4,11 @@ import { Router, Route } from "@solidjs/router";
 import SessionExpiredModal from "../SessionExpiredModal";
 import Modal from "@/components/ui/Modal";
 import { MODAL_LAYER } from "@/lib/a11y/modalLayer";
-import { setAuthState, logout } from "@/stores/auth";
+import { setAuthState, leaveEndedSession } from "@/stores/auth";
 
 vi.mock("@/stores/auth", async (original) => ({
   ...(await original<typeof import("@/stores/auth")>()),
-  logout: vi.fn(async () => {}),
+  leaveEndedSession: vi.fn(async () => {}),
 }));
 
 afterEach(() => {
@@ -70,14 +70,14 @@ describe("SessionExpiredModal layer", () => {
     expect(fireEvent.keyDown(logIn, { key: "Tab", shiftKey: true })).toBe(false);
     expect(document.activeElement).toBe(logIn);
 
-    expect(logout).not.toHaveBeenCalled();
+    expect(leaveEndedSession).not.toHaveBeenCalled();
     // Held Escape plus a click: still one sign-out.
     fireEvent.keyDown(logIn, { key: "Escape" });
     fireEvent.keyDown(logIn, { key: "Escape" });
     fireEvent.click(logIn);
     await new Promise((r) => setTimeout(r, 0));
     // Escape is Log in here, as before this change; the window below is not asked to close.
-    expect(logout).toHaveBeenCalledTimes(1);
+    expect(leaveEndedSession).toHaveBeenCalledTimes(1);
     expect(closeBelow).not.toHaveBeenCalled();
     expect(below.isConnected).toBe(true);
   });

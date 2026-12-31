@@ -550,6 +550,8 @@ async function attemptRestore(): Promise<void> {
       isLoading: false,
       isInitialized: true,
       restorePending: false,
+      // The sign-out of an earlier visit still waits for the server.
+      error: result.error_reason === "logout_pending" ? t("auth.logout.pending") : null,
     });
 
     // Show toast for failed restore (only when there WAS a stored session)
@@ -867,6 +869,22 @@ export async function logout(): Promise<void> {
       error,
     });
   }
+}
+
+/**
+ * The button of the "session ended" notice: clean up here and end nothing on
+ * the server. In a browser another tab may have signed in meanwhile, and the
+ * cookie is shared; the desktop app has one session, so its own sign-out
+ * clears whatever Rust still holds of it.
+ */
+export async function leaveEndedSession(): Promise<void> {
+  if (isTauri()) {
+    await logout();
+  } else {
+    tauri.forgetEndedSession();
+    resetE2EEState();
+  }
+  setAuthState({ sessionExpired: false });
 }
 
 /**

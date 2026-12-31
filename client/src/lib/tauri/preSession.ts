@@ -15,7 +15,6 @@ import {
   isTauri,
   scheduleTokenRefresh,
   setBrowserToken,
-  setSessionRestoreBlocked,
   type AuthResponse,
   type AuthResult,
 } from "./common";
@@ -38,7 +37,6 @@ export function useBrowserServer(serverUrl: string): void {
   } catch {
     // Storage blocked: the in-memory URL still works for this tab.
   }
-  setSessionRestoreBlocked(false);
 }
 
 /** Whether the caller still wants a session that is being made. */

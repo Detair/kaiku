@@ -288,7 +288,7 @@
   "auth.login.usernamePlaceholder": "",
   "auth.login.usernameRequired": "",
   "auth.logout.failed": "",
-  "auth.logout.pending": "In diesem Browser bist du abgemeldet, aber der Server war nicht erreichbar. Kaiku schließt die Abmeldung ab, sobald er wieder antwortet.",
+  "auth.logout.pending": "Du bist noch nicht ganz abgemeldet: Der Server war nicht erreichbar, deshalb ist dieses Gerät dort noch angemeldet. Kaiku schließt die Abmeldung ab, sobald der Server wieder antwortet.",
   "auth.notFound.body": "",
   "auth.notFound.heading": "",
   "auth.notFound.title": "",

@@ -3,7 +3,7 @@ import { Portal } from "solid-js/web";
 import { useNavigate } from "@solidjs/router";
 import { LogIn } from "lucide-solid";
 import { t } from "@/i18n";
-import { authState, setAuthState, logout } from "@/stores/auth";
+import { authState, leaveEndedSession } from "@/stores/auth";
 import { createDialog } from "@/lib/a11y/dialog";
 import { createModalLayer, MODAL_LAYER } from "@/lib/a11y/modalLayer";
 
@@ -17,17 +17,16 @@ const REASON_TEXT = {
 const SessionExpiredModal: Component = () => {
   const navigate = useNavigate();
 
-  // One sign-out per notice, however often Escape or the button fires.
+  // One clean-up per notice, however often Escape or the button fires.
   let leaving = false;
   const handleLogin = async () => {
     if (leaving) return;
     leaving = true;
     try {
-      await logout();
-    } catch {
-      // Logout may fail if session is already gone
+      await leaveEndedSession();
+    } catch (err) {
+      console.error("[Auth] Leaving the ended session failed:", err);
     }
-    setAuthState({ sessionExpired: false });
     navigate("/login", { replace: true });
     leaving = false;
   };

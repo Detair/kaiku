@@ -29,6 +29,8 @@ import {
   setNativeAuthInfo,
   hasSessionHint,
   setSessionHint,
+  isLogoutPending,
+  isSessionRestoreBlocked,
   setSessionRestoreBlocked,
   wasRefreshUnanswered,
   validateFileSize,
@@ -252,7 +254,6 @@ export async function register(
 
   browserState.serverUrl = serverUrl;
   localStorage.setItem("serverUrl", serverUrl);
-  setSessionRestoreBlocked(false);
 
   return httpRequest<RegistrationStarted>("POST", "/auth/register", {
     username,
@@ -291,12 +292,24 @@ export async function logout(): Promise<void> {
   setSessionHint(false);
 
   if (token !== null) holdLogout(sessionId, base, token);
-  // A slow server does not keep the user waiting; the sign-out goes on.
-  await Promise.race([
+  await waitForPendingLogout();
+  if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
+}
+
+/** Try the pending sign-out; a slow server does not keep the user waiting, it goes on. */
+function waitForPendingLogout(): Promise<void> {
+  return Promise.race([
     settlePendingLogout(),
     new Promise<void>((resolve) => setTimeout(resolve, LOGOUT_WAIT_MS)),
   ]);
-  if (isLogoutUnconfirmed(sessionId)) throw new LogoutPendingError();
+}
+
+/**
+ * Browser: drop what this tab holds of a session the server has ended. Ends
+ * nothing on the server: the shared cookie may be a newer sign-in's by now.
+ */
+export function forgetEndedSession(): void {
+  clearBrowserTokens();
 }
 
 export async function getCurrentUser(): Promise<SessionRestoreResult> {
@@ -308,6 +321,12 @@ export async function getCurrentUser(): Promise<SessionRestoreResult> {
 
   // Browser mode - check if we have a token
   if (!browserState.accessToken) {
+    // Signed out here: finish that before anything else, and restore nothing.
+    if (isLogoutPending()) {
+      await waitForPendingLogout();
+      return { user: null, error_reason: isLogoutPending() ? "logout_pending" : null };
+    }
+    if (isSessionRestoreBlocked()) return { user: null, error_reason: null };
     // Try to refresh via HttpOnly cookie
     const hadSession = hasSessionHint();
     const refreshed = await refreshAccessToken();

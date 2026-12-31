@@ -59,6 +59,7 @@ describe("sign-out while the server is unreachable", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    localStorage.removeItem("kaiku:skip-session-restore"); // set for every test file
     vi.stubGlobal("fetch", fetchMock);
     server.up = true;
     server.meUp = true;
@@ -112,11 +113,42 @@ describe("sign-out while the server is unreachable", () => {
     vi.clearAllTimers();
 
     const page = await openPage();
-    expect(await page.auth.getCurrentUser()).toEqual({ user: null, error_reason: null });
+    expect(await page.auth.getCurrentUser()).toEqual({ user: null, error_reason: "logout_pending" });
     server.up = true;
     expect((await page.auth.getCurrentUser()).user).toBeNull();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(server.alive.has("s1")).toBe(false);
+  });
+
+  it("ends the session before it answers who is signed in", async () => {
+    await signedOutOffline();
+    vi.clearAllTimers();
+    server.up = true;
+
+    const page = await openPage();
+    expect(await page.auth.getCurrentUser()).toEqual({ user: null, error_reason: null });
+    expect(server.alive.has("s1")).toBe(false);
+  });
+
+  it("a sign-in that was only started restores nothing, a finished one does", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    await page.auth.logout();
+    // The cookie would still work (say, the server lost the sign-out).
+    server.alive.add("s1");
+    const { useBrowserServer } = await import("../tauri/preSession");
+    useBrowserServer("https://kaiku.test");
+    vi.clearAllTimers();
+
+    const again = await openPage();
+    expect(await again.auth.getCurrentUser()).toEqual({ user: null, error_reason: null });
+    expect(server.alive.has("s1")).toBe(true);
+
+    server.alive = new Set(["s2"]);
+    server.cookie = "s2";
+    again.common.setBrowserToken("https://kaiku.test", tokenOf("s2"), 900);
+    vi.clearAllTimers();
+    expect((await (await openPage()).auth.getCurrentUser()).user?.id).toBe("u1");
   });
 
   it("leaves a new sign-in alone", async () => {
@@ -155,6 +187,23 @@ describe("sign-out while the server is unreachable", () => {
 
     expect(server.calls).toEqual([]);
     expect(server.alive.has("s1")).toBe(true);
+  });
+
+  it("leaving an ended session spares the sign-in of another tab, also after a request used its cookie", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    page.common.endBrowserSession("revoked");
+    // Another tab signed in; a request of this tab renews through the shared cookie.
+    server.alive = new Set(["s2"]);
+    server.cookie = "s2";
+    await page.common.refreshAccessToken();
+    server.calls = [];
+
+    page.auth.forgetEndedSession();
+
+    expect(page.common.browserState.accessToken).toBeNull();
+    expect(server.calls).toEqual([]);
+    expect([...server.alive]).toEqual(["s2"]);
   });
 
   it("signs out through the cookie when only the access token is missing", async () => {

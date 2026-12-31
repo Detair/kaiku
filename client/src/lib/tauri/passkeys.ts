@@ -18,7 +18,6 @@ import {
   loadNativeAuthInfo,
   scheduleTokenRefresh,
   setBrowserToken,
-  setSessionRestoreBlocked,
   type AuthResult,
 } from "./common";
 import { discardAdoptedSession } from "./loginAttempts";
@@ -293,7 +292,6 @@ export async function passkeySignIn(
   // L2a: the token is bound to the server that issued it.
   setBrowserToken(serverUrl, response.access_token, response.expires_in);
   localStorage.setItem("serverUrl", browserState.serverUrl);
-  setSessionRestoreBlocked(false);
   scheduleTokenRefresh();
   return {
     user,

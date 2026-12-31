@@ -219,5 +219,5 @@ export const auth = {
   "auth.session.notRememberedTitle": "Login not saved",
   "auth.session.notRemembered": "Kaiku couldn't save your login on this computer, so you'll need to sign in again next time.",
   "auth.logout.failed": "Sign-out failed.",
-  "auth.logout.pending": "You're signed out in this browser, but the server couldn't be reached. Kaiku finishes signing you out as soon as it answers.",
+  "auth.logout.pending": "You're not fully signed out yet: the server couldn't be reached, so this device is still signed in there. Kaiku finishes signing you out as soon as the server answers.",
 } as const satisfies Record<`auth.${string}`, string>;
