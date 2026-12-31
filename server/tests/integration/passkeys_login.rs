@@ -122,13 +122,6 @@ async fn passkey_sign_in_returns_session(pool: PgPool) {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(me).await.status(), 200);
-    let (s, b, cookie) = signed_in(&app, &mut auth, &row, Some("android")).await;
-    assert_eq!(s, 200, "{b}");
-    assert!(
-        b["refresh_token"].is_string(),
-        "native: refresh in the body"
-    );
-    assert!(cookie.is_none());
 }
 
 #[sqlx::test]
@@ -188,6 +181,52 @@ async fn android_origin_sign_in_works(pool: PgPool) {
     )
     .await;
     assert_eq!(s, 200, "{b}");
+}
+
+/// The verified origin decides how the refresh token goes out and what kind
+/// of session it is, not the client header: the web origin always gets a web
+/// session with the cookie, the Android app's origin an Android session with
+/// the token in the body.
+#[sqlx::test]
+async fn the_verified_origin_decides_the_kind_of_session(pool: PgPool) {
+    let app = TestApp::with_passkeys(pool).await;
+    let (user, _) = create_test_user(&app.pool).await;
+    let (mut auth, row) = seed_passkey(&app, user, PasskeyState::Active).await;
+    for (origin, header, class) in [
+        (TEST_ORIGIN, None, "web"),
+        (TEST_ORIGIN, Some("android"), "web"),
+        (TEST_ORIGIN, Some("desktop"), "web"),
+        (TEST_APK_ORIGIN, Some("android"), "android"),
+        (TEST_APK_ORIGIN, None, "android"),
+    ] {
+        let (s, b, cookie) = sign_in_with(
+            &app.router,
+            &app.pool,
+            &mut auth,
+            &row.credential_id,
+            user,
+            origin,
+            true,
+            None,
+            header,
+        )
+        .await;
+        assert_eq!(s, 200, "{b}");
+        let native = class == "android";
+        assert_eq!(
+            b["refresh_token"].is_string(),
+            native,
+            "{origin} {header:?}"
+        );
+        assert_eq!(cookie.is_some(), !native, "{origin} {header:?}");
+        let stored: String =
+            sqlx::query_scalar("SELECT client_class FROM sessions WHERE id = $1::uuid")
+                .bind(b["session_id"].as_str().unwrap())
+                .fetch_one(&app.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored, class, "{origin} {header:?}");
+    }
 }
 
 #[sqlx::test]

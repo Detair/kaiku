@@ -87,16 +87,23 @@ impl PasskeyRp {
     /// The exact-string origin check (C29: Android origins first, then the
     /// web origin), on the raw `clientDataJSON` before the crate parses it.
     pub(crate) fn check_origin(&self, client_data_json: &[u8]) -> Result<(), PasskeyFailure> {
-        let origin = serde_json::from_slice::<serde_json::Value>(client_data_json)
-            .ok()
-            .and_then(|v| v.get("origin").and_then(|o| o.as_str().map(str::to_owned)))
-            .ok_or(PasskeyFailure::Invalid)?;
+        let origin = client_data_origin(client_data_json).ok_or(PasskeyFailure::Invalid)?;
         if self.allowed_origins.contains(&origin) {
             Ok(())
         } else {
             tracing::debug!("passkey assertion from an origin outside the allow-list");
             Err(PasskeyFailure::Invalid)
         }
+    }
+
+    /// Whether a verified assertion was made by the Android app: its origin
+    /// (exactly one of the allowed ones, see [`Self::check_origin`]) is an
+    /// APK signature, not the web origin.
+    #[must_use]
+    pub fn from_android_app(&self, cred: &PublicKeyCredential) -> bool {
+        let web = self.config.web_origin.origin().ascii_serialization();
+        client_data_origin(cred.response.client_data_json.as_ref())
+            .is_some_and(|origin| origin != web)
     }
 
     /// Creation options in the profile: `residentKey: required`, UV required,
@@ -229,6 +236,13 @@ impl PasskeyRp {
         check_flags(&result, stored_be)?;
         Ok(result)
     }
+}
+
+/// The raw `origin` of `clientDataJSON`.
+fn client_data_origin(client_data_json: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(client_data_json)
+        .ok()
+        .and_then(|v| v.get("origin").and_then(|o| o.as_str().map(str::to_owned)))
 }
 
 /// The crate's working copy of a stored passkey, with the signature counter

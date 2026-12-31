@@ -619,8 +619,11 @@ sequenceDiagram
     A-->>C: assertion (UV)
     C->>S: POST /auth/passkeys/login/finish {ceremony_id, credential, username|null}
     S->>S: exact origin, RP ID hash, UV, BE, challenge, signature, counter = signal
-    S-->>C: 200 AuthResponse (full, passkey) [web: refresh cookie, native: body]
+    S-->>C: 200 AuthResponse (full, passkey) [web origin: refresh cookie, Android origin: body]
 ```
+
+The verified origin of the assertion decides between the two (and the session's client class), not
+the `X-Kaiku-Client` header.
 
 The browser login page also runs conditional mediation (autofill) in the user-name field. Android
 requests carry `X-Kaiku-Client: android` and need `assetlinks.json`; there is no Custom Tab
