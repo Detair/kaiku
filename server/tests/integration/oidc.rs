@@ -754,8 +754,11 @@ async fn test_first_user_detection(pool: PgPool) {
 // External Identity Linking (user_identities table)
 // ============================================================================
 
+const ISSUER: &str = "https://idp.example.com";
+
 async fn find_owner(pool: &PgPool, slug: &str, sub: &str) -> sqlx::Result<Option<uuid::Uuid>> {
-    let linked = vc_server::db::find_linked_identity(pool, slug, sub).await?;
+    let mut conn = pool.acquire().await?;
+    let linked = vc_server::db::find_linked_identity(&mut conn, slug, ISSUER, sub).await?;
     Ok(linked.map(|l| l.user_id))
 }
 
@@ -774,6 +777,7 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
         &pool,
         user_id,
         "google",
+        ISSUER,
         "sub-123",
         Some("a@example.com"),
     )
@@ -802,12 +806,19 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
 async fn test_user_identity_list_multiple_providers(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "g-1", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "g-1", None)
         .await
         .unwrap();
-    vc_server::db::insert_user_identity(&pool, user_id, "github", "gh-1", Some("u@example.com"))
-        .await
-        .unwrap();
+    vc_server::db::insert_user_identity(
+        &pool,
+        user_id,
+        "github",
+        ISSUER,
+        "gh-1",
+        Some("u@example.com"),
+    )
+    .await
+    .unwrap();
 
     let identities = vc_server::db::list_user_identities(&pool, user_id)
         .await
@@ -826,14 +837,15 @@ async fn test_user_identity_subject_unique_across_accounts(pool: PgPool) {
     let user_a = create_test_user(&pool).await;
     let user_b = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_a, "google", "shared-sub", None)
+    vc_server::db::insert_user_identity(&pool, user_a, "google", ISSUER, "shared-sub", None)
         .await
         .expect("first insert should succeed");
 
     // The same (provider, subject) cannot be claimed by a second account.
-    let err = vc_server::db::insert_user_identity(&pool, user_b, "google", "shared-sub", None)
-        .await
-        .expect_err("duplicate (provider, subject) must be rejected");
+    let err =
+        vc_server::db::insert_user_identity(&pool, user_b, "google", ISSUER, "shared-sub", None)
+            .await
+            .expect_err("duplicate (provider, subject) must be rejected");
     match err {
         sqlx::Error::Database(db_err) => assert!(db_err.is_unique_violation()),
         other => panic!("expected unique violation, got {other:?}"),
@@ -848,12 +860,12 @@ async fn test_user_identity_subject_unique_across_accounts(pool: PgPool) {
 async fn test_user_identity_one_per_provider_per_user(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-1", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-1", None)
         .await
         .expect("first insert should succeed");
 
     // The same user cannot link a second identity for the same provider.
-    let err = vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-2", None)
+    let err = vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-2", None)
         .await
         .expect_err("second identity for same provider must be rejected");
     match err {
@@ -865,7 +877,7 @@ async fn test_user_identity_one_per_provider_per_user(pool: PgPool) {
 #[sqlx::test]
 async fn test_user_identity_cascade_on_user_delete(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-del", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-del", None)
         .await
         .unwrap();
 

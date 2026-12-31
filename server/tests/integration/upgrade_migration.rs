@@ -384,3 +384,52 @@ async fn requests_started_with_an_old_recovery_code_end(pool: PgPool) {
         10
     );
 }
+
+/// The migration that records whose identity a link is.
+const IDENTITY_ISSUER: i64 = 20_261_231_000_000;
+
+/// Existing links get the issuer of their provider as it is configured, so
+/// they go on working; one whose provider is gone has none, matches once and
+/// then belongs to the issuer it was used with.
+#[sqlx::test(migrations = false)]
+async fn existing_links_get_the_issuer_of_their_provider(pool: PgPool) {
+    apply_until(&pool, IDENTITY_ISSUER).await;
+    sqlx::query(
+        "INSERT INTO oidc_providers (slug, display_name, issuer_url, authorization_url, token_url,
+                                     client_id, client_secret_encrypted)
+         VALUES ('kc', 'KC', 'https://kc.example', NULL, NULL, 'c', 's'),
+                ('github', 'GitHub', NULL, 'https://github.example/authorize',
+                 'https://github.example/token', 'c', 's')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let person = user(&pool, "linked", true, true).await;
+    for slug in ["kc", "github", "gone"] {
+        sqlx::query(
+            "INSERT INTO user_identities (user_id, provider_slug, subject) VALUES ($1, $2, 'sub-1')",
+        )
+        .bind(person)
+        .bind(slug)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    apply_from(&pool, IDENTITY_ISSUER).await;
+
+    let mut conn = pool.acquire().await.unwrap();
+    for (slug, issuer, matches) in [
+        ("kc", "https://other.example", false),
+        ("kc", "https://kc.example", true),
+        ("github", "https://github.example/authorize", true),
+        ("gone", "https://first.example", true),
+        ("gone", "https://second.example", false),
+        ("gone", "https://first.example", true),
+    ] {
+        let found = vc_server::db::find_linked_identity(&mut conn, slug, issuer, "sub-1")
+            .await
+            .unwrap();
+        let want = matches.then_some(person);
+        assert_eq!(found.map(|l| l.user_id), want, "{slug} at {issuer}");
+    }
+}

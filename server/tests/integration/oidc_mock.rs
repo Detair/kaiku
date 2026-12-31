@@ -180,24 +180,20 @@ pub(super) struct Ctx {
     pub(super) config: Arc<Config>,
     pub(super) pool: PgPool,
     pub(super) slug: String,
+    /// The mock provider's issuer.
+    pub(super) issuer: String,
     next: Arc<Mutex<Option<NextToken>>>,
 }
 
-/// Start the mock provider and a Kaiku server that has it configured.
-pub(super) async fn setup(pool: &PgPool) -> Ctx {
-    setup_with(pool, false).await
-}
-
-pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
-    // Mock provider
+/// Start a mock provider that answers with `next`; returns its issuer.
+async fn spawn_provider(next: Arc<Mutex<Option<NextToken>>>) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock");
     let issuer = format!("http://{}", listener.local_addr().expect("addr"));
-    let next = Arc::new(Mutex::new(None));
     let mock = MockState {
         issuer: issuer.clone(),
-        next: next.clone(),
+        next,
         codes: Arc::new(Mutex::new(HashMap::new())),
     };
     let mock_router = Router::new()
@@ -212,6 +208,50 @@ pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
             .await
             .expect("mock server");
     });
+    issuer
+}
+
+/// A second provider with the same people under another issuer (it answers
+/// with the same next token).
+pub(super) async fn another_issuer(ctx: &Ctx) -> String {
+    spawn_provider(ctx.next.clone()).await
+}
+
+/// An admin changes the provider's issuer address in the admin area.
+pub(super) async fn change_issuer(ctx: &Ctx, issuer: &str) {
+    let admin = create_user(&ctx.pool, true).await;
+    super::helpers::make_admin(&ctx.pool, admin).await;
+    let token = super::helpers::create_elevated_session(&ctx.pool, &ctx.config, admin).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM oidc_providers WHERE slug = $1")
+        .bind(&ctx.slug)
+        .fetch_one(&ctx.pool)
+        .await
+        .expect("provider");
+    let resp = client()
+        .put(format!("{}/api/admin/oidc-providers/{id}", ctx.server.url))
+        .bearer_auth(token)
+        .json(&json!({
+            "display_name": "Mock SSO",
+            "issuer_url": issuer,
+            "client_id": CLIENT_ID,
+            "scopes": "openid",
+            "enabled": true,
+        }))
+        .send()
+        .await
+        .expect("change the provider");
+    let status = resp.status().as_u16();
+    assert_eq!(status, 200, "{}", resp.text().await.unwrap_or_default());
+}
+
+/// Start the mock provider and a Kaiku server that has it configured.
+pub(super) async fn setup(pool: &PgPool) -> Ctx {
+    setup_with(pool, false).await
+}
+
+pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
+    let next = Arc::new(Mutex::new(None));
+    let issuer = spawn_provider(next.clone()).await;
 
     // Kaiku: bind first so its public URL (the provider redirect) is known.
     let kaiku_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -299,6 +339,7 @@ pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
         config: Arc::new(config),
         pool: pool.clone(),
         slug,
+        issuer,
         next,
     }
 }
@@ -327,7 +368,7 @@ pub(super) async fn create_user(pool: &PgPool, password: bool) -> Uuid {
 }
 
 pub(super) async fn link(ctx: &Ctx, user_id: Uuid, sub: &str) {
-    vc_server::db::insert_user_identity(&ctx.pool, user_id, &ctx.slug, sub, None)
+    vc_server::db::insert_user_identity(&ctx.pool, user_id, &ctx.slug, &ctx.issuer, sub, None)
         .await
         .expect("link identity");
 }

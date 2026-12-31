@@ -979,8 +979,16 @@ pub async fn oidc_callback(
     // Resolve the external identity to an account. A sign-in never creates
     // one: people get an account from an admin or by registering and link the
     // provider afterwards. Nothing is stored for an unknown identity.
-    let linked = match find_linked_identity(&state.db, &flow_state.slug, &user_info.subject).await?
-    {
+    let mut conn = state.db.acquire().await?;
+    let linked = find_linked_identity(
+        &mut conn,
+        &flow_state.slug,
+        &user_info.issuer,
+        &user_info.subject,
+    )
+    .await?;
+    drop(conn);
+    let linked = match linked {
         Some(linked) => find_user_by_id(&state.db, linked.user_id)
             .await?
             .map(|user| (user, linked.id)),
@@ -997,9 +1005,7 @@ pub async fn oidc_callback(
     }
 
     // Best-effort: record that this identity was just used to log in.
-    if let Err(e) =
-        db::touch_user_identity_last_used(&state.db, &flow_state.slug, &user_info.subject).await
-    {
+    if let Err(e) = db::touch_user_identity_last_used(&state.db, identity_id).await {
         tracing::warn!(error = %e, provider = %flow_state.slug, "Failed to update identity last_used_at");
     }
 
@@ -1167,7 +1173,11 @@ async fn request_factor_callback(
     let fresh = claims.auth_time.is_some_and(|t| {
         (now - t).num_seconds() <= OIDC_FRESH_SECS && (t - now).num_seconds() <= 60
     });
-    let user = match find_linked_identity(&state.db, &flow_state.slug, &claims.subject).await {
+    let linked = async {
+        let mut conn = state.db.acquire().await?;
+        find_linked_identity(&mut conn, &flow_state.slug, &claims.issuer, &claims.subject).await
+    };
+    let user = match linked.await {
         Ok(linked) => linked.map(|l| l.user_id),
         Err(_) => return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"),
     };
@@ -1354,10 +1364,16 @@ async fn handle_identity_link(
             super::identities::LINK_SESSION_INVALID,
         ));
     };
-    if find_linked_identity(&state.db, &flow_state.slug, &user_info.subject)
-        .await?
-        .is_some_and(|linked| linked.user_id != link_user_id)
-    {
+    let mut conn = state.db.acquire().await?;
+    let linked = find_linked_identity(
+        &mut conn,
+        &flow_state.slug,
+        &user_info.issuer,
+        &user_info.subject,
+    )
+    .await?;
+    drop(conn);
+    if linked.is_some_and(|linked| linked.user_id != link_user_id) {
         tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity link rejected: linked elsewhere");
         return Ok(flow_failure_response(flow_state, "IDENTITY_ALREADY_LINKED"));
     }
@@ -1367,6 +1383,7 @@ async fn handle_identity_link(
         user_id: link_user_id,
         session_id,
         slug: flow_state.slug.clone(),
+        issuer: user_info.issuer.clone(),
         subject: user_info.subject.clone(),
         email: user_info.email.clone(),
         created_at: Utc::now().timestamp(),

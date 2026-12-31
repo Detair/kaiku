@@ -196,6 +196,16 @@ pub async fn link_complete(
     if !db::get_auth_methods_allowed(&state.db).await?.oidc {
         return Err(AuthError::AuthMethodDisabled);
     }
+    // The identity belongs to its issuer: a provider changed since the
+    // callback proves nothing about it.
+    let current = match state.oidc_manager.as_ref() {
+        Some(manager) => manager.get_provider_row(&grant.slug).await,
+        None => None,
+    };
+    if current.is_none_or(|row| row.identity_issuer() != grant.issuer) {
+        tracing::info!(provider = %grant.slug, "identity link code refused (provider changed)");
+        return Err(AuthError::OidcLinkInvalid);
+    }
 
     // The account lock, then the session row: an end of the session, a ban or
     // an unlink commits either before this (and is seen) or after it.
@@ -212,8 +222,10 @@ pub async fn link_complete(
     if account.is_admin && !elevated {
         return Err(AuthError::ElevationRequired);
     }
-    match db::find_linked_identity(&mut *tx, &grant.slug, &grant.subject).await? {
+    match db::find_linked_identity(&mut tx, &grant.slug, &grant.issuer, &grant.subject).await? {
         Some(linked) if linked.user_id == auth_user.id => {
+            // Its issuer may just have been recorded.
+            tx.commit().await?;
             tracing::info!(provider = %grant.slug, "OIDC identity already linked to this account");
             return Ok(StatusCode::NO_CONTENT);
         }
@@ -224,6 +236,7 @@ pub async fn link_complete(
         &mut *tx,
         auth_user.id,
         &grant.slug,
+        &grant.issuer,
         &grant.subject,
         grant.email.as_deref(),
     )

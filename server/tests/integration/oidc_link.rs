@@ -14,7 +14,8 @@ use vc_server::auth::oidc::link_key;
 
 use super::helpers::{create_session_with_token, grant_step_up, make_admin, wait_for_lock_waiters};
 use super::oidc_mock::{
-    callback_response, client, create_user, follow, fresh, issue, link, setup, Ctx, DESKTOP_RETURN,
+    another_issuer, callback_response, change_issuer, client, create_user, follow, fresh, issue,
+    link, setup, Ctx, DESKTOP_RETURN,
 };
 
 /// Per-flow value the desktop puts in its return address.
@@ -251,6 +252,30 @@ async fn a_session_ended_meanwhile_links_nothing(pool: PgPool) {
     });
     assert_eq!(status, 401);
     assert_eq!(identities(&ctx).await, vec![]);
+}
+
+/// The provider's issuer changed between the callback and the redemption:
+/// the proven identity is not the provider's any more. A new link records
+/// the issuer that proved it.
+#[sqlx::test]
+async fn a_changed_issuer_ends_a_pending_link(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let (_, sid, token) = person(&ctx).await;
+    let code = proven(&ctx, sid, &token, "sub-moved").await;
+    let moved = another_issuer(&ctx).await;
+    change_issuer(&ctx, &moved).await;
+    assert_eq!(
+        redeem(&ctx, &token, &code).await,
+        refused(400, "OIDC_LINK_INVALID")
+    );
+    assert_eq!(identities(&ctx).await, vec![]);
+    let code = proven(&ctx, sid, &token, "sub-moved").await;
+    assert_eq!(redeem(&ctx, &token, &code).await, (204, None));
+    let issuer: Option<String> = sqlx::query_scalar("SELECT issuer FROM user_identities")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(issuer, Some(moved));
 }
 
 /// A system admin finishes the link only from an elevated session, and the

@@ -66,25 +66,44 @@ pub struct LinkedIdentity {
     pub user_id: Uuid,
 }
 
-/// Resolve an external identity `(provider_slug, subject)` to its Kaiku account.
+/// Resolve an external identity `(provider_slug, issuer, subject)` to its
+/// Kaiku account.
 ///
 /// This is the authoritative lookup for an OIDC login: it supports accounts
 /// with multiple linked identities, unlike the legacy `users.external_id` key.
+/// `issuer` is the provider's current one
+/// ([`OidcProviderRow::identity_issuer`]); an identity of another issuer never
+/// matches. A link from before issuers were recorded, whose provider was gone
+/// at that time, matches once and gets `issuer`.
 pub async fn find_linked_identity(
-    exec: impl sqlx::PgExecutor<'_>,
+    conn: &mut sqlx::PgConnection,
     provider_slug: &str,
+    issuer: &str,
     subject: &str,
 ) -> sqlx::Result<Option<LinkedIdentity>> {
-    sqlx::query_as::<_, LinkedIdentity>(
-        "SELECT i.id, i.user_id FROM user_identities i
+    const EXACT: &str = "SELECT i.id, i.user_id FROM user_identities i
            JOIN users u ON u.id = i.user_id
-          WHERE i.provider_slug = $1 AND i.subject = $2 AND NOT u.is_system",
-    )
-    .bind(provider_slug)
-    .bind(subject)
-    .fetch_optional(exec)
-    .await
-    .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))
+          WHERE i.provider_slug = $1 AND i.issuer = $2 AND i.subject = $3 AND NOT u.is_system";
+    const RECORD_ISSUER: &str = "UPDATE user_identities i SET issuer = $2
+           FROM users u
+          WHERE i.provider_slug = $1 AND i.issuer IS NULL AND i.subject = $3
+            AND u.id = i.user_id AND NOT u.is_system
+          RETURNING i.id, i.user_id";
+    // The last look finds a link whose issuer a concurrent sign-in recorded
+    // between the first two.
+    for sql in [EXACT, RECORD_ISSUER, EXACT] {
+        let found = sqlx::query_as::<_, LinkedIdentity>(sql)
+            .bind(provider_slug)
+            .bind(issuer)
+            .bind(subject)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
 }
 
 /// Whether the identity row `id` still belongs to `user_id`.
@@ -107,11 +126,13 @@ pub async fn identity_is_linked(
 ///
 /// Generic over the executor so it can run on a pool or inside the linking
 /// transaction. Surfaces a unique-violation error to the caller
-/// (the `(provider_slug, subject)` and `(user_id, provider_slug)` constraints).
+/// (the `(provider_slug, subject, issuer)` and `(user_id, provider_slug)`
+/// constraints).
 pub async fn insert_user_identity<'e, E>(
     executor: E,
     user_id: Uuid,
     provider_slug: &str,
+    issuer: &str,
     subject: &str,
     email: Option<&str>,
 ) -> sqlx::Result<UserIdentity>
@@ -119,12 +140,13 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     sqlx::query_as::<_, UserIdentity>(
-        "INSERT INTO user_identities (user_id, provider_slug, subject, email)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO user_identities (user_id, provider_slug, issuer, subject, email)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING *",
     )
     .bind(user_id)
     .bind(provider_slug)
+    .bind(issuer)
     .bind(subject)
     .bind(email)
     .fetch_one(executor)
@@ -202,7 +224,7 @@ pub async fn unlink_identity_tx(
 /// Count legacy OIDC users whose `external_id` has no `:` separator.
 ///
 /// Such rows got no `user_identities` back-fill (the slug/subject split needs a
-/// colon), so the `(provider_slug, subject)` login lookup can't resolve them.
+/// colon), so the `(provider_slug, issuer, subject)` login lookup can't resolve them.
 /// Expected to be zero — accounts made by a provider sign-in (before v1.0) got
 /// `{slug}:{subject}`. A positive count means an operator must reconcile those accounts.
 pub async fn count_unsplittable_oidc_external_ids(pool: &PgPool) -> sqlx::Result<i64> {
@@ -215,22 +237,14 @@ pub async fn count_unsplittable_oidc_external_ids(pool: &PgPool) -> sqlx::Result
     .await
 }
 
-/// Mark an identity as just used for login. Best-effort; matches by
-/// `(provider_slug, subject)`. No-op if the row does not exist.
-pub async fn touch_user_identity_last_used(
-    pool: &PgPool,
-    provider_slug: &str,
-    subject: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE user_identities SET last_used_at = NOW()
-         WHERE provider_slug = $1 AND subject = $2",
-    )
-    .bind(provider_slug)
-    .bind(subject)
-    .execute(pool)
-    .await
-    .map_err(db_error!("touch_user_identity_last_used", provider_slug = %provider_slug))?;
+/// Mark an identity as just used for login. Best-effort; no-op if the row
+/// does not exist.
+pub async fn touch_user_identity_last_used(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE user_identities SET last_used_at = NOW() WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(db_error!("touch_user_identity_last_used", identity_id = %id))?;
     Ok(())
 }
 

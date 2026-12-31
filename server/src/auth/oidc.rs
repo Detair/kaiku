@@ -42,6 +42,9 @@ type DiscoveredClient = CoreClient<
 /// The identity a provider proved for one finished flow.
 #[derive(Debug, Clone)]
 pub struct OidcUserInfo {
+    /// The provider's issuer ([`OidcProviderRow::identity_issuer`]) as
+    /// configured for this exchange.
+    pub issuer: String,
     /// Provider-specific subject identifier: the `sub` of the verified ID
     /// token, or the user-info subject of a manual `OAuth2` provider, which
     /// has no ID token.
@@ -185,6 +188,8 @@ impl From<OidcFlowStateWire> for OidcFlowState {
 /// Verified ID token claims needed for re-authentication.
 #[derive(Debug, Clone)]
 pub struct VerifiedIdClaims {
+    /// The provider's issuer, as in [`OidcUserInfo::issuer`].
+    pub issuer: String,
     /// `sub` of the verified ID token.
     pub subject: String,
     /// `auth_time`, when the provider sent it.
@@ -354,6 +359,8 @@ pub struct OidcLinkGrant {
     pub session_id: Uuid,
     /// Provider slug.
     pub slug: String,
+    /// The issuer that proved the identity; it must still be the provider's.
+    pub issuer: String,
     /// The provider's subject.
     pub subject: String,
     /// The provider's e-mail address (shown in Settings).
@@ -701,6 +708,7 @@ impl OidcProviderManager {
                 .claims(&client.id_token_verifier(), &Nonce::new(nonce.to_string()))
                 .map_err(|e| anyhow::anyhow!("ID token verification failed: {e}"))?;
             let verified = VerifiedIdClaims {
+                issuer: cached.row.identity_issuer().to_string(),
                 subject: claims.subject().to_string(),
                 auth_time: claims.auth_time(),
             };
@@ -783,6 +791,7 @@ impl OidcProviderManager {
             .ok_or_else(|| anyhow::anyhow!("No subject identifier in userinfo response"))?;
 
         Ok(OidcUserInfo {
+            issuer: cached.row.identity_issuer().to_string(),
             subject,
             email: body["email"].as_str().map(String::from),
         })
@@ -817,6 +826,7 @@ impl OidcProviderManager {
             .map_err(|e| anyhow::anyhow!("Userinfo request failed: {e}"))?;
 
         Ok(OidcUserInfo {
+            issuer: cached.row.identity_issuer().to_string(),
             subject: claims.subject().to_string(),
             email: claims.email().map(|e| e.to_string()),
         })

@@ -61,7 +61,7 @@ pub enum AuthMethod {
 /// An external (OIDC/OAuth) identity linked to a user account.
 ///
 /// One account may have several of these — the authoritative lookup key for an
-/// OIDC login is `(provider_slug, subject)`.
+/// OIDC login is `(provider_slug, issuer, subject)`.
 #[derive(Debug, Clone, FromRow, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct UserIdentity {
     /// Unique identity row ID.
@@ -70,6 +70,10 @@ pub struct UserIdentity {
     pub user_id: Uuid,
     /// Provider slug (mirrors `oidc_providers.slug`).
     pub provider_slug: String,
+    /// The issuer that proved it ([`OidcProviderRow::identity_issuer`]); it
+    /// signs in only while that is the provider's current one. `None`: linked
+    /// before issuers were recorded, with the provider gone since.
+    pub issuer: Option<String>,
     /// Provider-specific subject (`sub`) claim.
     pub subject: String,
     /// Email reported by the provider at link time (informational).
@@ -345,6 +349,20 @@ pub struct OidcProviderRow {
     pub updated_at: DateTime<Utc>,
     /// User who created the provider.
     pub created_by: Option<Uuid>,
+}
+
+impl OidcProviderRow {
+    /// Whose subjects this provider names: its issuer address, or for a
+    /// provider with manual addresses its authorization address. A linked
+    /// identity belongs to this value, not to the slug alone.
+    #[must_use]
+    pub fn identity_issuer(&self) -> &str {
+        self.issuer_url
+            .as_deref()
+            .filter(|issuer| !issuer.is_empty())
+            .or(self.authorization_url.as_deref())
+            .unwrap_or_default()
+    }
 }
 
 /// Public-facing OIDC provider info (no secrets).

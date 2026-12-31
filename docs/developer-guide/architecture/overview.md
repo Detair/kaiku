@@ -249,12 +249,12 @@ flowchart TD
     end
     OIDC --> SSOProviders["Authentik, Keycloak, Azure AD, Okta, Google..."]
     Local --> UserStore
-    SSOProviders --> Identities["user_identities<br/>(provider_slug, subject) → account"]
+    SSOProviders --> Identities["user_identities<br/>(provider_slug, issuer, subject) → account"]
     Identities --> UserStore["Unified User Store"]
 ```
 
 An OIDC login resolves through the **`user_identities`** table, which maps each
-external identity `(provider_slug, subject)` to one Kaiku account — so a single
+external identity `(provider_slug, issuer, subject)` to one Kaiku account — so a single
 account can have several linked external identities. (`users.external_id`
 remains the original/primary-identity marker but is no longer the authoritative
 lookup key.) Authenticated users manage linked identities via

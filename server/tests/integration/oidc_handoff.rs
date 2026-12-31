@@ -19,8 +19,8 @@ use vc_server::auth::mfa_crypto::{decrypt_mfa_secret, encrypt_mfa_secret};
 use vc_server::auth::oidc::{handoff_key, OidcFlowState};
 
 use super::oidc_mock::{
-    callback_response, client, create_user, follow, form_fields, fresh, issue, link, query_of,
-    setup, setup_with, Ctx, DESKTOP_RETURN,
+    another_issuer, callback_response, change_issuer, client, create_user, follow, form_fields,
+    fresh, issue, link, query_of, setup, setup_with, Ctx, DESKTOP_RETURN,
 };
 
 /// RFC 7636 appendix B verifier and its S256 challenge.
@@ -495,6 +495,89 @@ async fn the_identity_comes_from_the_verified_id_token(pool: PgPool) {
     }
     let (_, fields) = handoff(&ctx, "sub-proven").await;
     assert!(fields.contains_key("code"), "the unchanged answer signs in");
+}
+
+async fn issuer_of(ctx: &Ctx, user: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT issuer FROM user_identities WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap()
+}
+
+/// A link belongs to the issuer that proved it: once the provider's issuer
+/// is changed it signs nobody in, also not someone with the same subject
+/// there, who can link their own; changed back, it signs in again.
+#[sqlx::test]
+async fn a_link_belongs_to_its_issuer(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-same").await;
+    let (_, fields) = handoff(&ctx, "sub-same").await;
+    assert!(fields.contains_key("code"), "{fields:?}");
+
+    change_issuer(&ctx, &another_issuer(&ctx).await).await;
+    let (_, fields) = handoff(&ctx, "sub-same").await;
+    assert_eq!(
+        fields.get("error").map(String::as_str),
+        Some("OIDC_ACCOUNT_NOT_FOUND")
+    );
+    // Still listed for its owner, who can unlink it.
+    let (_, token) = super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
+    let list: Value = client()
+        .get(format!("{}/auth/me/identities", ctx.server.url))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["identities"].as_array().unwrap().len(), 1, "{list}");
+    // The person with that subject at the new issuer is someone else.
+    let other = create_user(&ctx.pool, true).await;
+    let current: String =
+        sqlx::query_scalar("SELECT issuer_url FROM oidc_providers WHERE slug = $1")
+            .bind(&ctx.slug)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap();
+    vc_server::db::insert_user_identity(&ctx.pool, other, &ctx.slug, &current, "sub-same", None)
+        .await
+        .expect("the same subject at another issuer");
+
+    change_issuer(&ctx, &ctx.issuer).await;
+    let (_, fields) = handoff(&ctx, "sub-same").await;
+    let (status, step) = exchange(&ctx, &fields["code"], VERIFIER).await;
+    assert_eq!(status, 202, "{step}");
+    let owner: Uuid = sqlx::query_scalar("SELECT user_id FROM login_attempts WHERE id = $1::uuid")
+        .bind(step["attempt"]["attempt_id"].as_str().unwrap())
+        .fetch_one(&ctx.pool)
+        .await
+        .unwrap();
+    assert_eq!(owner, user);
+}
+
+/// A link without an issuer (its provider was gone when issuers were first
+/// recorded) signs in once more and then belongs to that issuer.
+#[sqlx::test]
+async fn a_link_without_an_issuer_gets_the_first_one(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-old").await;
+    sqlx::query("UPDATE user_identities SET issuer = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (_, fields) = handoff(&ctx, "sub-old").await;
+    assert!(fields.contains_key("code"), "{fields:?}");
+    assert_eq!(issuer_of(&ctx, user).await.as_ref(), Some(&ctx.issuer));
+
+    change_issuer(&ctx, &another_issuer(&ctx).await).await;
+    let (_, fields) = handoff(&ctx, "sub-old").await;
+    assert_eq!(
+        fields.get("error").map(String::as_str),
+        Some("OIDC_ACCOUNT_NOT_FOUND")
+    );
+    assert_eq!(issuer_of(&ctx, user).await.as_ref(), Some(&ctx.issuer));
 }
 
 /// Unlink `user`'s only identity through the API from a fresh full session.

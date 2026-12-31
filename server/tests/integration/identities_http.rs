@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use super::helpers::{body_to_json, create_test_user, generate_access_token, TestApp};
 
+const ISSUER: &str = "https://idp.example.com";
+
 /// Insert a passwordless OIDC-only user (NULL `password_hash`) and return its ID.
 async fn create_passwordless_user(pool: &PgPool, external_id: &str) -> Uuid {
     let suffix = &Uuid::new_v4().to_string()[..8];
@@ -65,10 +67,17 @@ async fn test_list_identities_returns_linked(pool: PgPool) {
     let (user_id, _) = create_test_user(&app.pool).await;
     let token = generate_access_token(&app.config, user_id);
 
-    vc_server::db::insert_user_identity(&app.pool, user_id, "google", "g-sub", Some("a@x.io"))
-        .await
-        .unwrap();
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "gh-sub", None)
+    vc_server::db::insert_user_identity(
+        &app.pool,
+        user_id,
+        "google",
+        ISSUER,
+        "g-sub",
+        Some("a@x.io"),
+    )
+    .await
+    .unwrap();
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "gh-sub", None)
         .await
         .unwrap();
 
@@ -97,11 +106,11 @@ async fn test_unlink_identity_success(pool: PgPool) {
     let (user_id, _) = create_test_user(&app.pool).await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "s1", None)
+    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "s1", None)
         .await
         .unwrap()
         .id;
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "s2", None)
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "s2", None)
         .await
         .unwrap();
 
@@ -137,7 +146,7 @@ async fn test_unlink_other_users_identity_is_404(pool: PgPool) {
     let attacker_token = generate_access_token(&app.config, attacker);
 
     let victim_identity =
-        vc_server::db::insert_user_identity(&app.pool, owner, "google", "s", None)
+        vc_server::db::insert_user_identity(&app.pool, owner, "google", ISSUER, "s", None)
             .await
             .unwrap()
             .id;
@@ -160,10 +169,11 @@ async fn test_unlink_last_identity_blocked_for_passwordless_user(pool: PgPool) {
     let user_id = create_passwordless_user(&app.pool, "google:only").await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "only", None)
-        .await
-        .unwrap()
-        .id;
+    let id =
+        vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "only", None)
+            .await
+            .unwrap()
+            .id;
 
     // Removing the sole login method of a passwordless account is refused (409).
     assert_eq!(unlink(&app, &token, id).await, 409);
@@ -182,11 +192,12 @@ async fn test_unlink_one_of_two_allowed_for_passwordless_user(pool: PgPool) {
     let user_id = create_passwordless_user(&app.pool, "google:first").await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "first", None)
-        .await
-        .unwrap()
-        .id;
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "second", None)
+    let id1 =
+        vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "first", None)
+            .await
+            .unwrap()
+            .id;
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "second", None)
         .await
         .unwrap();
 

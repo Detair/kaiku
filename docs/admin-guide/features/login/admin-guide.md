@@ -843,6 +843,7 @@ The registration answers
 | `ACCOUNT_REQUEST_NOT_READY` (409, `state`) | Finish or staging before `ready`, or after it expired | Wait, or start again. |
 | `ACCOUNT_REQUEST_COMPLETED` (409) | Cancel came too late | "Remove device now". |
 | `CANCEL_NOT_ALLOWED` (403) / `REPUDIATE_NOT_ALLOWED` (403) | The reader may not act on this request or event | – |
+| `OIDC_ACCOUNT_NOT_FOUND` for everyone after a provider was changed | A link belongs to the provider's issuer address (with manual addresses: the authorization address), so links made under the old address no longer sign in | Change the address back, or have people unlink the old entry under Settings and link the provider again. |
 | `AUTH_METHOD_DISABLED` (403) | Local accounts (or sign-in through providers) are switched off in the admin settings | Use a passkey, a key phone or the other method, or switch it on again. |
 | `CLIENT_OUTDATED` / `OIDC_CLIENT_OUTDATED` (400) | An app from before v1.0 | Update the app. |
 | `PASSKEY_*` | See [Passkeys → Troubleshooting](../../ops/passkeys.md#troubleshooting). | |

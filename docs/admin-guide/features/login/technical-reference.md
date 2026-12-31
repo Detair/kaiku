@@ -579,6 +579,14 @@ caller must be the session that started the flow (else 400 `OIDC_LINK_INVALID`),
 account lock the session is re-read live and full, the ban, the elevation of an admin and conflicts
 (409 `IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
 
+**An identity belongs to its issuer:** `user_identities` is unique by `(provider_slug, subject,
+issuer)`; `issuer` is the provider's `issuer_url`, with manual addresses its `authorization_url`.
+Sign-in, link and request factor match only rows of the provider's current issuer. Rows of another
+issuer stay listed in Settings and can be unlinked. The migration fills in the issuer of each
+configured provider; a row whose provider was gone has none, matches once and then gets the issuer.
+For a provider found by discovery the subject is that of the verified ID token (required), and the
+user info must name the same one.
+
 **Unlinking** ends, in the same transaction, the account's live sessions whose `auth_methods` contain
 `oidc` (`factor_ended`; a session does not record which provider it used) and expires its open `oidc`
 attempts. A sign-in that was proven before and not yet turned into an attempt finds the identity gone.
