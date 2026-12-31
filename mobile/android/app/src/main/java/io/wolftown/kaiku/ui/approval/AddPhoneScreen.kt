@@ -25,6 +25,7 @@ import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
 import io.wolftown.kaiku.ui.shared.QrImage
 import io.wolftown.kaiku.ui.shared.SecureScreen
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 import java.time.Duration
 import java.time.Instant
@@ -97,6 +98,7 @@ fun AddPhoneScreen(
             }
             is IssuerUi.Ended -> {
                 KeyNotice(stringResource(u.msg), warning = true)
+                SetUpAgainAction(u.msg)
                 KeyPrimaryButton(stringResource(R.string.common_back), onClick = onDone)
             }
         }

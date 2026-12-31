@@ -21,6 +21,7 @@ import io.wolftown.kaiku.domain.model.RepudiateResult
 import io.wolftown.kaiku.domain.model.SecurityEvent
 import io.wolftown.kaiku.domain.model.SecurityNotice
 import io.wolftown.kaiku.domain.model.StepUpAction
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -166,12 +167,12 @@ class NoticeActionsViewModel internal constructor(
             NoticeAction.UNKNOWN -> return NoticeActionUi.Idle
         }
         if (stepAction != null && part2 == null) {
-            when (stepUp.stepUp(activity, stepAction, target)) {
+            when (val out = stepUp.stepUp(activity, stepAction, target)) {
                 is StepUpOutcome.Granted -> Unit
                 StepUpOutcome.Cancelled -> return NoticeActionUi.Idle
                 StepUpOutcome.ProbationSession -> return NoticeActionUi.Error(R.string.security_probation_read_only)
                 StepUpOutcome.NotKeyDevice -> return NoticeActionUi.Error(R.string.security_step_up_none)
-                is StepUpOutcome.Failed -> return NoticeActionUi.Error(R.string.security_sign_in_failed)
+                is StepUpOutcome.Failed -> return NoticeActionUi.Error(stepUpFailedText(out.code))
             }
         }
         return try {

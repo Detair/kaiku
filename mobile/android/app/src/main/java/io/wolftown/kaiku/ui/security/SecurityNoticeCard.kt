@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.ui.security
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,7 @@ import io.wolftown.kaiku.domain.model.SecurityNotice
 import io.wolftown.kaiku.ui.auth.setup.parseInstant
 import io.wolftown.kaiku.ui.auth.setup.readyText
 import io.wolftown.kaiku.ui.shared.KeyScreenSizes
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 
 /**
@@ -149,7 +151,12 @@ internal fun ActionDialogs(ui: NoticeActionUi, actions: NoticeActionsViewModel) 
         )
         is NoticeActionUi.Error -> AlertDialog(
             onDismissRequest = actions::dismiss,
-            text = { Text(stringResource(ui.msg), fontSize = 18.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(stringResource(ui.msg), fontSize = 18.sp)
+                    SetUpAgainAction(ui.msg)
+                }
+            },
             confirmButton = { TextButton(onClick = actions::dismiss) { Text(stringResource(R.string.common_ok)) } },
         )
         NoticeActionUi.Idle, NoticeActionUi.Working -> Unit

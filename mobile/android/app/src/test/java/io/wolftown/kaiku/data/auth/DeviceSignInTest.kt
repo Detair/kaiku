@@ -329,6 +329,18 @@ class DeviceSignInTest {
         assertEquals(KeyDeviceState.Lapsed(SigFixtures.USER_ID), repo.current())
     }
 
+    @Test fun `a session that could not be stored is said as that`() = runTest {
+        val (signIn, repo) = setUp()
+        coEvery { authRepository.installDeviceSession(any(), any(), any(), any(), any()) } returns
+            Result.failure(io.wolftown.kaiku.data.repository.SessionNotStoredException())
+
+        val r = signIn.signIn(activity)
+
+        assertEquals(DeviceSignInResult.Failed("SESSION_NOT_STORED"), r)
+        assertEquals(io.wolftown.kaiku.R.string.auth_login_not_saved, io.wolftown.kaiku.ui.auth.confirmSignInText(r))
+        assertEquals(KeyDeviceState.Lapsed(SigFixtures.USER_ID), repo.current())
+    }
+
     @Test fun `a challenge that ran out during a slow prompt says so and keeps the key`() = runTest {
         // The device_login challenge lives 120 s; a prompt left open longer is answered 410.
         val (signIn, repo) = setUp()

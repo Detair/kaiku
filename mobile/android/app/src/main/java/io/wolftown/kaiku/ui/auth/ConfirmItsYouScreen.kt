@@ -24,6 +24,7 @@ import io.wolftown.kaiku.ui.shared.KeyScreen
 import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
 import io.wolftown.kaiku.ui.shared.SecureScreen
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 
 /**
@@ -59,6 +60,7 @@ fun ConfirmItsYouScreen(
         KeyBody(stringResource(R.string.security_confirm_body), secondary = true)
         ui.notice?.let { KeyNotice(stringResource(it), warning = true) }
         ui.error?.let { KeyNotice(stringResource(it), warning = true) }
+        SetUpAgainAction(ui.error)
         Spacer(Modifier.height(8.dp))
         if (ui.keyGone) {
             KeyPrimaryButton(stringResource(R.string.common_ok), onClick = viewModel::acknowledgeKeyGone)

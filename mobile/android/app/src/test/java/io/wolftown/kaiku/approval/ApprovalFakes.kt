@@ -25,7 +25,14 @@ class SoftwareApprovalKeyStore : ApprovalKeyStore {
         return GeneratedKey(pair!!.public.encoded, listOf(byteArrayOf(1, 2, 3), byteArrayOf(4, 5)), d.uvClass)
     }
 
-    override fun publicKeySpki(): ByteArray? = pair?.public?.encoded
+    /** The alias is there, its public key cannot be read: null is answered, or this is thrown. */
+    var publicKeyUnreadable = false
+    var publicKeyFailure: RuntimeException? = null
+
+    override fun publicKeySpki(): ByteArray? {
+        publicKeyFailure?.let { throw it }
+        return if (publicKeyUnreadable) null else pair?.public?.encoded
+    }
 
     override fun keyUvClass(expectedKeyId: String): UvClass? {
         val p = pair ?: return null
@@ -61,6 +68,7 @@ class SoftwareApprovalKeyStore : ApprovalKeyStore {
     override fun signature(expectedKeyId: String): Signature {
         if (invalidated) throw KeyInvalidatedException()
         val p = pair ?: throw NoApprovalKeyException()
+        if (publicKeyUnreadable) throw NoApprovalKeyException()
         if (KeyId.of(p.public.encoded) != expectedKeyId) throw KeyChangedException()
         return Signature.getInstance("SHA256withECDSA").apply { initSign(p.private) }
     }
@@ -72,8 +80,7 @@ class FakeUserVerifier(
     private val result: UvResult? = null,
 ) : UserVerifier {
     /** The phone has a screen lock. */
-    var deviceSecure = true
-
+    var deviceSecure: Boolean? = true
 
     val prompts = mutableListOf<UvPrompt>()
     val signedMessages = mutableListOf<ByteArray>()

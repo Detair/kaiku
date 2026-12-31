@@ -53,13 +53,18 @@ internal val KEY_CHANGED = UvResult.Failed("KEY_CHANGED")
  */
 internal val KEY_MISSING = UvResult.Failed("KEY_MISSING")
 
+/** The result when Android gives no answer about the screen lock: a failure that changes nothing. */
+internal val NO_KEYGUARD = UvResult.Failed("NO_KEYGUARD")
+
 /**
  * Before any prompt (B.1): on a phone without a secure screen lock the key is invalidated. Android
  * invalidates a user-authenticated key for good when the secure lock screen is turned off, so this
  * never needs the key itself (whose lookup may then fail in other ways) and never prompts. With a
- * screen lock, a key that is not there is only [KEY_MISSING]. Null: go on.
+ * screen lock, a key that is not there is only [KEY_MISSING]. [deviceSecure] null: Android did not
+ * say whether there is a screen lock, which is no reason to give up the key. Null: go on.
  */
-internal fun uvPreflight(hasKey: Boolean, deviceSecure: Boolean): UvResult? = when {
+internal fun uvPreflight(hasKey: Boolean, deviceSecure: Boolean?): UvResult? = when {
+    deviceSecure == null -> NO_KEYGUARD
     !deviceSecure -> UvResult.KeyInvalidated
     !hasKey -> KEY_MISSING
     else -> null
@@ -157,7 +162,7 @@ class BiometricUserVerifier(private val keyStore: ApprovalKeyStore) : UserVerifi
 
     override suspend fun sign(activity: FragmentActivity, prompt: UvPrompt, message: ByteArray, keyId: String): UvResult =
         withContext(Dispatchers.Main) {
-            val deviceSecure = activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+            val deviceSecure = activity.getSystemService(KeyguardManager::class.java)?.isDeviceSecure
             uvPreflight(keyStore.hasKey(), deviceSecure)?.let { return@withContext it }
             val uvClass = try {
                 keyStore.keyUvClass(keyId)
@@ -243,11 +248,11 @@ class BiometricUserVerifier(private val keyStore: ApprovalKeyStore) : UserVerifi
 
     /** Null when the screen lock was confirmed, else the result to return. */
     private suspend fun confirmCredential(activity: FragmentActivity, prompt: UvPrompt): UvResult? {
-        val keyguard = activity.getSystemService(KeyguardManager::class.java)
+        val keyguard = activity.getSystemService(KeyguardManager::class.java) ?: return NO_KEYGUARD
         @Suppress("DEPRECATION")
         // No intent means no secure screen lock any more: Android has invalidated the key (B.1).
         val text = listOfNotNull(prompt.subtitle, prompt.description).joinToString("\n")
-        val intent = keyguard?.createConfirmDeviceCredentialIntent(activity.getString(prompt.title), text)
+        val intent = keyguard.createConfirmDeviceCredentialIntent(activity.getString(prompt.title), text)
             ?: return UvResult.KeyInvalidated
         var launcher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>? = null
         // "Confirmed" travels as a Signed placeholder through the wait; every other result is returned.

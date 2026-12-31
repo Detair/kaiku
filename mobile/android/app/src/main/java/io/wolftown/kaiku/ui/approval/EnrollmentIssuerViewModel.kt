@@ -34,6 +34,7 @@ import io.wolftown.kaiku.domain.model.EnrollmentIssued
 import io.wolftown.kaiku.domain.model.EnrollmentState
 import io.wolftown.kaiku.domain.model.StepUpAction
 import io.wolftown.kaiku.ui.auth.setup.parseInstant
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -175,13 +176,7 @@ class EnrollmentIssuerViewModel internal constructor(
                 StepUpOutcome.ProbationSession -> return@launch end(R.string.security_probation_read_only)
                 is StepUpOutcome.Failed -> {
                     logger.info("Step-up failed: ${out.code}")
-                    return@launch end(
-                        when (out.code) {
-                            "KEY_MISSING" -> R.string.security_key_missing
-                            "CHALLENGE_EXPIRED" -> R.string.security_check_clock
-                            else -> R.string.security_sign_in_failed
-                        },
-                    )
+                    return@launch end(stepUpFailedText(out.code))
                 }
             }
             if (gen != generation) return@launch
@@ -281,7 +276,7 @@ class EnrollmentIssuerViewModel internal constructor(
                 val digits = t.digits.toByteArray(Charsets.US_ASCII)
                 val prompt = UvPrompt(R.string.security_uv_title, activity.getString(R.string.issuer_uv_subtitle, ctx.label, ctx.subjectUsername))
                 when (val out = signer.sign(activity, ch, SigKind.ENROLL, local.userId, keyDevices.record.value?.installId ?: deviceIds.id(), Decision.APPROVE, digits, prompt, keyDevices.record.value?.keyId)) {
-                    is SignOutcome.Rejected -> mismatch(ch.challengeId)
+                    is SignOutcome.Rejected -> mismatch(ch.challengeId, refusedChallengeText(out.reason, R.string.approval_mismatch))
                     is SignOutcome.Uv -> _ui.value = when (out.result) {
                         UvResult.Cancelled -> t
                         UvResult.LockedOut -> IssuerUi.Ended(R.string.security_locked_out)

@@ -101,6 +101,12 @@ class PromptWaitTest {
         } catch (_: NoApprovalKeyException) {
         }
         assertFalse(looked)
+        // A key that cannot be named is no other key either.
+        try {
+            keyFor<Any>("mine", hasAlias = { true }, publicId = { null }, privateKey = lookup)
+            fail()
+        } catch (_: NoApprovalKeyException) {
+        }
         // This very key, invalidated: that is what is said.
         try {
             keyFor<Any>("mine", hasAlias = { true }, publicId = { "mine" }, privateKey = lookup)

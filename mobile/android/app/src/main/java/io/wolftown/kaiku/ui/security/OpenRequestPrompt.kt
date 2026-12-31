@@ -19,6 +19,7 @@ import io.wolftown.kaiku.ui.shared.KeyPrimaryButton
 import io.wolftown.kaiku.ui.shared.KeyScreen
 import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 
 /** L2-A10: the full-screen open-request prompt at app open, with a 64 dp "Cancel this request". */
@@ -45,6 +46,7 @@ fun OpenRequestPrompt(onDone: () -> Unit, viewModel: OpenRequestViewModel = hilt
             KeyBody(stringResource(R.string.security_open_request_lost, r.lostDevices.joinToString { it.label }))
         }
         message?.let { KeyNotice(stringResource(it), warning = true) }
+        SetUpAgainAction(message)
         KeyPrimaryButton(
             stringResource(R.string.security_open_request_cancel),
             onClick = { if (r.cancel?.via == "part2") askPart2 = true else activity?.let { viewModel.cancel(it) } },

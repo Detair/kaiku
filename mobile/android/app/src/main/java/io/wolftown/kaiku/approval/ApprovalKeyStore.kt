@@ -108,7 +108,9 @@ interface ApprovalKeyStore {
  */
 internal inline fun <K : Any> keyFor(expectedKeyId: String, hasAlias: () -> Boolean, publicId: () -> String?, privateKey: () -> K?): K {
     if (!hasAlias()) throw NoApprovalKeyException()
-    if (publicId() != expectedKeyId) throw KeyChangedException()
+    // A public key that cannot be read names no other key.
+    val present = publicId() ?: throw NoApprovalKeyException()
+    if (present != expectedKeyId) throw KeyChangedException()
     return privateKey() ?: throw NoApprovalKeyException()
 }
 

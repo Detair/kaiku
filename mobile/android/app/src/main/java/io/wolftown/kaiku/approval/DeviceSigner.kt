@@ -32,6 +32,13 @@ class DeviceSigner(
     fun check(ch: ApprovalChallenge, expected: SigKind, userId: String, deviceId: String, ceremonyOrigin: String? = null): VerifiedChallenge =
         checks.verify(ch, expected, userId, deviceId, ceremonyOrigin)
 
+    /** The key in the alias; null when there is none or it cannot be read now. */
+    private fun presentKey(): String? = try {
+        keyStore.keyId()
+    } catch (_: Exception) {
+        null
+    }
+
     suspend fun sign(
         activity: FragmentActivity,
         ch: ApprovalChallenge,
@@ -55,9 +62,10 @@ class DeviceSigner(
         val r = try {
             when {
                 keyId == null -> KEY_CHANGED
-                // No key in the alias: the verifier tells a removed screen lock (the key is
-                // invalidated) from a key that merely cannot be found now ([KEY_MISSING]).
-                keyStore.hasKey() && keyStore.keyId() != keyId -> KEY_CHANGED
+                // Only a key that can be read and is another one. With no key, or one whose public
+                // key cannot be read now, the verifier tells a removed screen lock (the key is
+                // invalidated) from a key that merely cannot be found ([KEY_MISSING]).
+                presentKey().let { it != null && it != keyId } -> KEY_CHANGED
                 else -> verifier.sign(activity, prompt, message, keyId)
             }
         } catch (e: CancellationException) {

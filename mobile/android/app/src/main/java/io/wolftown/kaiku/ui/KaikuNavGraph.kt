@@ -29,6 +29,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import io.wolftown.kaiku.data.keydevice.AppEntry
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
+import io.wolftown.kaiku.navigation.PhoneSetupRequest
 import io.wolftown.kaiku.ui.auth.ConfirmItsYouScreen
 import io.wolftown.kaiku.domain.ScanMode
 import io.wolftown.kaiku.navigation.ScanHandoff
@@ -121,6 +122,16 @@ fun KaikuNavGraph(
                 popUpTo(SETUP_PENDING_ROUTE) { inclusive = true }
                 launchSingleTop = true
             }
+        }
+    }
+
+    // "Set this phone up again" removed the phone from the account and signed out: over the sign-in
+    // the scanner for setup codes opens.
+    val setUpAgain by PhoneSetupRequest.pending.collectAsState()
+    LaunchedEffect(setUpAgain, isLoggedIn, entry, currentRoute) {
+        if (setUpAgain && opensSetupScanner(isLoggedIn, entry, currentRoute)) {
+            PhoneSetupRequest.done()
+            navController.navigate(SCAN_SETUP_ROUTE) { launchSingleTop = true }
         }
     }
 
@@ -555,12 +566,19 @@ val CEREMONY_ROUTES = setOf(
     SCAN_ROUTE, APPROVE_LOGIN_ROUTE, ADD_PHONE_ROUTE, CONFIRM_RENEW_ROUTE, "admin/user/{userId}/setup",
 )
 
+/** Whether a phone that is to be set up again has arrived where its setup starts: signed out, no key left, at the sign-in. */
+internal fun opensSetupScanner(isLoggedIn: Boolean, entry: AppEntry, route: String?): Boolean =
+    !isLoggedIn && entry == AppEntry.SIGN_IN && route == "login"
+
 /**
  * Whether a waiting setup link may open its screen over [route]: not before the first route is
- * known, not over itself, and never over a running ceremony (it follows once that ends).
+ * known, not over itself, never over a running ceremony, and not over "Confirm it's you" or an
+ * open account request, where the person is in the middle of an answer (it follows once that ends).
  */
 internal fun setupLinkOpensOver(route: String?): Boolean =
-    route != null && route != SETUP_FLOW_ROUTE && route !in CEREMONY_ROUTES
+    route != null && route !in SETUP_LINK_WAITS
+
+private val SETUP_LINK_WAITS = CEREMONY_ROUTES + SETUP_FLOW_ROUTE + CONFIRM_ROUTE + OPEN_REQUEST_ROUTE
 
 /** The small admin area on the admin's own key phone (F5c, coordinator call 1). */
 const val ADMIN_ROUTE = "admin"

@@ -32,6 +32,7 @@ import io.wolftown.kaiku.ui.shared.KeyScreenSizes
 import io.wolftown.kaiku.ui.shared.KeySecondaryButton
 import io.wolftown.kaiku.ui.shared.KeyTitle
 import io.wolftown.kaiku.ui.shared.SecureScreen
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 import io.wolftown.kaiku.ui.shared.currentFragmentActivity
 
 /**
@@ -81,6 +82,7 @@ fun LoginApprovalScreen(
             }
             is LoginApprovalUi.Error -> {
                 KeyNotice(stringResource(u.msg), warning = true)
+                SetUpAgainAction(u.msg)
                 if (u.rescan) KeyPrimaryButton(stringResource(R.string.scan_again), onClick = { viewModel.back(); onRescan() })
                 KeySecondaryButton(stringResource(R.string.common_back), onClick = { viewModel.back(); onDone() })
             }

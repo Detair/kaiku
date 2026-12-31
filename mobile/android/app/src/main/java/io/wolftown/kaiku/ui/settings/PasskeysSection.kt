@@ -27,6 +27,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.wolftown.kaiku.R
 import io.wolftown.kaiku.domain.model.Passkey
+import io.wolftown.kaiku.ui.shared.SetUpAgainAction
 
 internal fun Context.findActivity(): Activity? {
     var c: Context? = this
@@ -75,6 +76,7 @@ fun PasskeysSection(viewModel: PasskeysViewModel = hiltViewModel()) {
             }
             Text(text, color = MaterialTheme.colorScheme.error)
         }
+        SetUpAgainAction(state.errorRes)
     }
 }
 

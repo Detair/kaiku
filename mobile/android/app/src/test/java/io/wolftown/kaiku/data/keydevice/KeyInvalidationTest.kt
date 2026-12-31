@@ -70,4 +70,76 @@ class KeyInvalidationTest {
         KeyInvalidation(FakeApprovalApi(), repo, mockk { every { hasLiveSession() } returns false }).handle(null)
         assertNull(repo.local())
     }
+
+    // -- "Set this phone up again" ------------------------------------------------------------------
+
+    private fun kotlinx.coroutines.test.TestScope.signedInKeyPhone(store: InMemoryKeyDeviceStore = InMemoryKeyDeviceStore()): KeyDeviceRepository {
+        val authState = AuthState(backgroundScope).apply { setLoggedIn("u1") }
+        return KeyDeviceRepository(store, keyStore, authState, backgroundScope).apply {
+            saveClaimed(this@KeyInvalidationTest.local())
+            markActive("u1", "kd1")
+        }
+    }
+
+    private fun auth(live: Boolean = true): AuthRepository = mockk(relaxed = true) { every { hasLiveSession() } returns live }
+
+    @Test fun `a key that stays missing is given up on the person's word`() = runTest {
+        val repo = signedInKeyPhone()
+        val api = FakeApprovalApi()
+        val auth = auth()
+        val invalidation = KeyInvalidation(api, repo, auth)
+        assertTrue(invalidation.canSetUpAgain())
+        keyStore.delete()
+
+        assertEquals(SetUpAgain.DONE, invalidation.setUpAgain())
+
+        assertEquals(listOf("reportInvalidated:kd1"), api.calls)
+        assertNull(repo.local())
+        io.mockk.coVerify(exactly = 1) { auth.logout() }
+    }
+
+    @Test fun `a key that is there again is not given up`() = runTest {
+        val repo = signedInKeyPhone()
+        val api = FakeApprovalApi()
+        assertEquals(SetUpAgain.KEY_FOUND, KeyInvalidation(api, repo, auth()).setUpAgain())
+        // Nor while the Keystore cannot say.
+        keyStore.publicKeyFailure = java.security.ProviderException("busy")
+        assertEquals(SetUpAgain.NOT_POSSIBLE, KeyInvalidation(api, repo, auth()).setUpAgain())
+        keyStore.publicKeyFailure = null
+        assertTrue(api.calls.isEmpty())
+        assertNotNull(repo.local())
+        assertTrue(keyStore.hasKey())
+    }
+
+    @Test fun `without the server's word the phone keeps its record`() = runTest {
+        val repo = signedInKeyPhone()
+        keyStore.delete()
+        val auth = auth()
+        val hanging = FakeApprovalApi().apply { reportHangs = true }
+        assertEquals(SetUpAgain.NOT_REMOVED, KeyInvalidation(hanging, repo, auth).setUpAgain())
+        val offline: io.wolftown.kaiku.data.api.ApprovalApi = mockk { io.mockk.coEvery { reportInvalidated(any()) } throws java.io.IOException("offline") }
+        assertEquals(SetUpAgain.NOT_REMOVED, KeyInvalidation(offline, repo, auth).setUpAgain())
+        assertNotNull(repo.local())
+        io.mockk.coVerify(exactly = 0) { auth.logout() }
+    }
+
+    @Test fun `a signed-out phone cannot be removed without its key`() = runTest {
+        val repo = signedInKeyPhone()
+        keyStore.delete()
+        val api = FakeApprovalApi()
+        val invalidation = KeyInvalidation(api, repo, auth(live = false))
+        assertEquals(false, invalidation.canSetUpAgain())
+        assertEquals(SetUpAgain.NOT_POSSIBLE, invalidation.setUpAgain())
+        assertTrue(api.calls.isEmpty())
+        assertNotNull(repo.local())
+    }
+
+    @Test fun `a record that cannot be cleared is said`() = runTest {
+        val store = InMemoryKeyDeviceStore()
+        val repo = signedInKeyPhone(store)
+        keyStore.delete()
+        store.failWrites = true
+        assertEquals(SetUpAgain.NOT_FORGOTTEN, KeyInvalidation(FakeApprovalApi(), repo, auth()).setUpAgain())
+        assertNotNull(repo.local())
+    }
 }

@@ -222,4 +222,14 @@ class NoticeActionsViewModelTest {
         vm.dismiss()
         assertEquals(null, vm.activeNoticeId)
     }
+
+    @Test fun `a key that is not found and a wrong clock are said as that`() = runTest {
+        for ((code, text) in listOf("KEY_MISSING" to R.string.security_key_missing, "CHALLENGE_EXPIRED" to R.string.security_check_clock)) {
+            coEvery { stepUp.stepUp(any(), any(), any()) } returns StepUpOutcome.Failed(code)
+            val repudiate = EventAction(NoticeAction.REPUDIATE, via = "step_up")
+            vm.run(activity, repudiate, event(repudiate), notice())
+            assertEquals(NoticeActionUi.Error(text), vm.ui.value)
+            vm.dismiss()
+        }
+    }
 }

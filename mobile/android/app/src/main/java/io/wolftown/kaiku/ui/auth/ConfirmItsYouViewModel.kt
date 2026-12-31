@@ -80,6 +80,8 @@ internal fun signInResultText(r: DeviceSignInResult): Int? = when (r) {
         "INSTALL_ID_LOST" -> R.string.confirm_install_unknown
         // Signed in, but what the phone was to note of it did not reach storage (setup: "Try again").
         "NOT_SAVED" -> R.string.security_key_storage_not_saved
+        // The key was accepted, but the session could not be stored: nobody is signed in.
+        "SESSION_NOT_STORED" -> R.string.auth_login_not_saved
         else -> R.string.security_sign_in_failed
     }
 }
