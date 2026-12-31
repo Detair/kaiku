@@ -30,6 +30,8 @@ Tauri 2.0 Rust backend for the Kaiku desktop client. Provides native functionali
 | `src/navigation.rs` | Which pages the main window may load (only the app; links open outside) |
 | `src/main.rs` | Binary entry point (calls vc_client::run()) |
 
+**Links that open a new window:** a click on `<a target="_blank">` never makes one: the init script of `tauri-plugin-shell` catches it on every platform and opens `http(s)`, `mailto` and `tel` in the system's programs (`plugin:shell|open`, allowed by `shell:allow-open` in `capabilities/`). What gets past the script (a middle click, `window.open`) asks the webview for a new window, which Tauri refuses on Linux, macOS and Windows unless the window's configuration sets `onNewWindow`; keep it unset.
+
 ## Subdirectories
 
 ### `src/`

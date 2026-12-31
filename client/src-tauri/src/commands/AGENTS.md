@@ -50,13 +50,24 @@ clipboard.
   and LP's passkey sign-in (full, `adopt_tokens_for`), all through
   `SessionManager::adopt_tokens_checked`,
   which ends a session that was live before (best effort `POST /auth/logout`
-  with the old bearer and refresh token).
+  with the old bearer and refresh token). Its keyring entry goes while the token
+  lock is held; its server is asked in the background, for 10 s at most.
+- **A sign-in wins over a restore:** `abandon_restore` (the person chose to sign
+  in) and every sign-in that has its tokens keep a restore still running from
+  installing its session. If its server answers late, that session is ended
+  there and its entry removed.
 - **A stored login that was never restored** (its server did not answer at the
   start) ends when another sign-in is stored: its entry goes at once, and its
-  own server is asked to end the session in the background.
+  own server is asked to end the session in the background. If the keyring
+  could not be read or cleared then, this is made up for before the next login
+  is stored, and at a sign-out.
 - **Server addresses:** `normalize_server_url` takes `https`, or `http` for
-  `localhost`, `127.0.0.1` and `[::1]`; the webview has the same rule in
-  `lib/serverAddress.ts`. A stored login for another address needs a new sign-in.
+  `localhost`, `127.0.0.1` and `[::1]`, refuses a query, a fragment, user info
+  and control characters, and returns one spelling (lower case, no default port,
+  no trailing slash); the webview has the same rule in `lib/serverAddress.ts`.
+  Keyring entries are named after the address, so one that is already spelled
+  that way must stay as it is. A stored login for another address needs a new
+  sign-in.
 - **Keyring failures are said:** a renewed login that cannot be stored removes
   the old entry and emits `auth:not_remembered` once; a restore that cannot read
   the keyring answers `error_reason: "keyring_unavailable"`.
@@ -73,7 +84,9 @@ clipboard.
   + `account_request_server`), deleted after `finish`, a withdraw or a terminal
   `GET …/current`. `register` keeps `registration_ticket` in memory and, with
   its expiry (30 min), in the keyring (`registration_ticket`), so a restart
-  continues the registration; `pending_registration` names its server.
+  continues the registration; `pending_registration` names its server. It is
+  deleted when something is bound, the server no longer knows it, its time is
+  over or somebody signs in.
   `pre_session_request(kind, method, path, body)` sends only allowlisted
   method + path pairs (no query) with `X-Kaiku-Request-Secret` /
   `X-Kaiku-Ticket`; anything else is `PATH_NOT_ALLOWED` without a request.
