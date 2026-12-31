@@ -718,6 +718,7 @@ pub async fn withdraw_tx(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoidCause {
     GenerationEnded,
+    ProviderUnlinked,
     NoRouteLeft,
     IssuerGone,
     EntitlementConsumed,
@@ -759,16 +760,41 @@ pub async fn on_generation_ended(
     user_id: Uuid,
     used: FactorRef,
 ) -> AuthResult<()> {
+    let factor =
+        serde_json::json!([{"factor": used.factor.as_str(), "generation": used.generation}]);
+    void_open_with_factor(conn, ctx, user_id, factor, VoidCause::GenerationEnded).await
+}
+
+/// A sign-in provider was unlinked: open requests with an `oidc` factor are
+/// `void`, as for an ended generation (the factor records no provider). The
+/// caller holds the account lock.
+pub async fn on_provider_unlinked(
+    conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
+    user_id: Uuid,
+) -> AuthResult<()> {
+    let factor = serde_json::json!([{"factor": "oidc"}]);
+    void_open_with_factor(conn, ctx, user_id, factor, VoidCause::ProviderUnlinked).await
+}
+
+/// `void` the account's open requests whose recorded factors contain `factor`.
+async fn void_open_with_factor(
+    conn: &mut PgConnection,
+    ctx: &AuthCtx<'_>,
+    user_id: Uuid,
+    factor: serde_json::Value,
+    why: VoidCause,
+) -> AuthResult<()> {
     let rows: Vec<RequestRow> = sqlx::query_as(
         "SELECT * FROM account_requests
           WHERE user_id = $1 AND state IN ('waiting', 'ready') AND factors @> $2",
     )
     .bind(user_id)
-    .bind(serde_json::json!([{"factor": used.factor.as_str(), "generation": used.generation}]))
+    .bind(factor)
     .fetch_all(&mut *conn)
     .await?;
     for r in rows {
-        void_row_tx(conn, ctx, &r, VoidCause::GenerationEnded).await?;
+        void_row_tx(conn, ctx, &r, why).await?;
     }
     Ok(())
 }

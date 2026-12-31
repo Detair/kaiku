@@ -8,8 +8,9 @@
 //!   sessions whose confirming device is unknown (from before the approver was recorded);
 //! - ending a factor generation ends the sessions that signed in with it, then expires the login
 //!   attempts and voids the account requests that used it ([`on_generation_ended`]);
-//! - unlinking a sign-in provider ends the sessions that signed in through one and expires the
-//!   account's open `oidc` login attempts ([`on_provider_unlinked`]).
+//! - unlinking a sign-in provider ends the sessions that signed in through one, expires the
+//!   account's open `oidc` login attempts and voids its open account requests that used one
+//!   ([`on_provider_unlinked`]).
 //!
 //! Lock order (B.7): the callers hold the account lock; then sessions (rows ended here), then
 //! grants and enrolments (the session cascade), then challenges, attempts and requests. Every
@@ -95,8 +96,10 @@ pub async fn on_generation_ended(
 ///
 /// Every live session that signed in through a provider ends
 /// (`factor_ended`; a session does not record which provider, so with two
-/// linked ones it ends for either) and its open `oidc` login attempts
-/// expire. Returns the ended sessions. The caller holds the account lock.
+/// linked ones it ends for either), its open `oidc` login attempts expire
+/// and its open account requests with an `oidc` factor are void (they record
+/// no provider either). Returns the ended sessions. The caller holds the
+/// account lock.
 #[tracing::instrument(skip(conn, ctx))]
 pub async fn on_provider_unlinked(
     conn: &mut PgConnection,
@@ -112,6 +115,7 @@ pub async fn on_provider_unlinked(
     .await?;
     let ended = end_sessions_tx(conn, ctx, user_id, &sids, EndReason::FactorEnded).await?;
     crate::auth::login_attempts::core::on_provider_unlinked(conn, user_id).await?;
+    crate::auth::account_requests::core::on_provider_unlinked(conn, ctx, user_id).await?;
     Ok(ended)
 }
 

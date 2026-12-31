@@ -210,7 +210,10 @@ pub async fn start_recovery(
             // so the recovery code stays unused and no start is counted.
             match redeem_oidc_code(ctx, oidc_code, verifier.as_deref()).await {
                 Err(AuthError::ServiceUnavailable) => return Err(AuthError::ServiceUnavailable),
-                f => f.is_ok_and(|f| f.user_id == user.id),
+                Ok(f) if f.user_id == user.id => {
+                    provider_still_signs_in(&mut tx, user.id, &f.provider_slug).await?
+                }
+                _ => false,
             }
         }
         _ => false,
@@ -341,6 +344,20 @@ pub async fn redeem_oidc_code(
         }
         _ => Err(AuthError::InvalidCredentials),
     }
+}
+
+/// Whether the account can still sign in with `provider_slug`: provider
+/// sign-in is switched on and its identity of that provider is active. Read
+/// under the account lock when a request starts with a provider code, so a
+/// code from before an unlink starts nothing after it.
+pub(super) async fn provider_still_signs_in(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    provider_slug: &str,
+) -> AuthResult<bool> {
+    use crate::db;
+    Ok(db::get_auth_methods_allowed(&mut *conn).await?.oidc
+        && db::identity_is_active(conn, user_id, db::IdentityRef::Provider(provider_slug)).await?)
 }
 
 /// `POST /auth/account-requests/oidc/authorize/{provider_id}` body (native
