@@ -497,12 +497,24 @@ async fn the_identity_comes_from_the_verified_id_token(pool: PgPool) {
     assert!(fields.contains_key("code"), "the unchanged answer signs in");
 }
 
-async fn issuer_of(ctx: &Ctx, user: Uuid) -> Option<String> {
-    sqlx::query_scalar("SELECT issuer FROM user_identities WHERE user_id = $1")
-        .bind(user)
-        .fetch_one(&ctx.pool)
+/// Whether each of `user`'s listed links is said to sign in.
+async fn active_links(ctx: &Ctx, user: Uuid) -> Vec<bool> {
+    let (_, token) = super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
+    let list: Value = client()
+        .get(format!("{}/auth/me/identities", ctx.server.url))
+        .bearer_auth(token)
+        .send()
         .await
         .unwrap()
+        .json()
+        .await
+        .unwrap();
+    list["identities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["active"].as_bool().expect("active"))
+        .collect()
 }
 
 /// A link belongs to the issuer that proved it: once the provider's issuer
@@ -521,18 +533,8 @@ async fn a_link_belongs_to_its_issuer(pool: PgPool) {
         fields.get("error").map(String::as_str),
         Some("OIDC_ACCOUNT_NOT_FOUND")
     );
-    // Still listed for its owner, who can unlink it.
-    let (_, token) = super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
-    let list: Value = client()
-        .get(format!("{}/auth/me/identities", ctx.server.url))
-        .bearer_auth(token)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(list["identities"].as_array().unwrap().len(), 1, "{list}");
+    // Still listed for its owner, who can unlink it, as no longer valid.
+    assert_eq!(active_links(&ctx, user).await, vec![false]);
     // The person with that subject at the new issuer is someone else.
     let other = create_user(&ctx.pool, true).await;
     let current: String =
@@ -546,6 +548,7 @@ async fn a_link_belongs_to_its_issuer(pool: PgPool) {
         .expect("the same subject at another issuer");
 
     change_issuer(&ctx, &ctx.issuer).await;
+    assert_eq!(active_links(&ctx, user).await, vec![true]);
     let (_, fields) = handoff(&ctx, "sub-same").await;
     let (status, step) = exchange(&ctx, &fields["code"], VERIFIER).await;
     assert_eq!(status, 202, "{step}");
@@ -558,30 +561,98 @@ async fn a_link_belongs_to_its_issuer(pool: PgPool) {
 }
 
 /// A link without an issuer (its provider was gone when issuers were first
-/// recorded) signs in once more and then belongs to that issuer.
+/// recorded) signs nobody in and stays as it is; its owner can unlink it.
 #[sqlx::test]
-async fn a_link_without_an_issuer_gets_the_first_one(pool: PgPool) {
+async fn a_link_without_an_issuer_never_signs_in(pool: PgPool) {
     let ctx = setup(&pool).await;
     let user = linked_user(&ctx, "sub-old").await;
     sqlx::query("UPDATE user_identities SET issuer = NULL")
         .execute(&pool)
         .await
         .unwrap();
+    for _ in 0..2 {
+        let (_, fields) = handoff(&ctx, "sub-old").await;
+        assert_eq!(
+            fields.get("error").map(String::as_str),
+            Some("OIDC_ACCOUNT_NOT_FOUND")
+        );
+    }
+    let issuer: Option<String> =
+        sqlx::query_scalar("SELECT issuer FROM user_identities WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(issuer, None);
+    assert_eq!(active_links(&ctx, user).await, vec![false]);
+    unlink(&ctx, user).await;
+    link(&ctx, user, "sub-old").await;
     let (_, fields) = handoff(&ctx, "sub-old").await;
-    assert!(fields.contains_key("code"), "{fields:?}");
-    assert_eq!(issuer_of(&ctx, user).await.as_ref(), Some(&ctx.issuer));
+    assert!(fields.contains_key("code"), "linked again: {fields:?}");
+}
 
-    change_issuer(&ctx, &another_issuer(&ctx).await).await;
-    let (_, fields) = handoff(&ctx, "sub-old").await;
-    assert_eq!(
-        fields.get("error").map(String::as_str),
-        Some("OIDC_ACCOUNT_NOT_FOUND")
-    );
-    assert_eq!(issuer_of(&ctx, user).await.as_ref(), Some(&ctx.issuer));
+/// The switch and the provider are read after the wait for the account lock,
+/// from the database: what changed meanwhile keeps the sign-in from starting.
+#[sqlx::test]
+async fn a_sign_in_is_decided_after_the_lock_wait(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let user = linked_user(&ctx, "sub-wait").await;
+    for (change, back, want) in [
+        (
+            "UPDATE server_config SET value = jsonb_set(value, '{oidc}', 'false')
+              WHERE key = 'auth_methods_allowed'"
+                .to_string(),
+            "UPDATE server_config SET value = jsonb_set(value, '{oidc}', 'true')
+              WHERE key = 'auth_methods_allowed'"
+                .to_string(),
+            (403, "AUTH_METHOD_DISABLED"),
+        ),
+        (
+            "UPDATE oidc_providers SET enabled = false".to_string(),
+            "UPDATE oidc_providers SET enabled = true".to_string(),
+            (400, "OIDC_HANDOFF_INVALID"),
+        ),
+        (
+            "UPDATE oidc_providers SET issuer_url = 'https://moved.example'".to_string(),
+            format!("UPDATE oidc_providers SET issuer_url = '{}'", ctx.issuer),
+            (400, "OIDC_HANDOFF_INVALID"),
+        ),
+    ] {
+        let (_, fields) = handoff(&ctx, "sub-wait").await;
+        let mut holder = pool.begin().await.unwrap();
+        vc_server::approvals::transition::lock_accounts(&mut holder, &[user])
+            .await
+            .unwrap();
+        let ((status, body), ()) = tokio::join!(exchange(&ctx, &fields["code"], VERIFIER), async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            sqlx::query(sqlx::AssertSqlSafe(change.clone()))
+                .execute(&pool)
+                .await
+                .unwrap();
+            holder.commit().await.unwrap();
+        });
+        assert_eq!(
+            (status, body["error"].as_str()),
+            (want.0, Some(want.1)),
+            "{change}"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(back))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let attempts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM login_attempts")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
+    let (_, fields) = handoff(&ctx, "sub-wait").await;
+    let (status, step) = exchange(&ctx, &fields["code"], VERIFIER).await;
+    assert_eq!(status, 202, "{step}");
 }
 
 /// Unlink `user`'s only identity through the API from a fresh full session.
-async fn unlink(ctx: &Ctx, user: Uuid) -> Uuid {
+pub(super) async fn unlink(ctx: &Ctx, user: Uuid) -> Uuid {
     let (sid, token) =
         super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
     let id: Uuid = sqlx::query_scalar("SELECT id FROM user_identities WHERE user_id = $1")

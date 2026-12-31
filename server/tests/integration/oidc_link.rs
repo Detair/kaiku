@@ -254,6 +254,92 @@ async fn a_session_ended_meanwhile_links_nothing(pool: PgPool) {
     assert_eq!(identities(&ctx).await, vec![]);
 }
 
+/// All that decides is read after the wait for the account lock: a switch
+/// turned off, a provider changed or switched off and an elevation that ran
+/// out meanwhile. The change is made in the database only, so the server's
+/// loaded copy of the provider still has the old addresses.
+#[sqlx::test]
+async fn the_link_is_decided_after_the_lock_wait(pool: PgPool) {
+    use vc_server::approvals::transition::lock_accounts;
+    let ctx = setup(&pool).await;
+    let (user, sid, token) = person(&ctx).await;
+    let set_switch = |on: bool| {
+        format!(
+            "UPDATE server_config SET value = jsonb_set(value, '{{oidc}}', '{on}')
+              WHERE key = 'auth_methods_allowed'"
+        )
+    };
+    for (change, back, want) in [
+        (
+            set_switch(false),
+            set_switch(true),
+            refused(403, "AUTH_METHOD_DISABLED"),
+        ),
+        (
+            "UPDATE oidc_providers SET enabled = false".to_string(),
+            "UPDATE oidc_providers SET enabled = true".to_string(),
+            refused(400, "OIDC_LINK_INVALID"),
+        ),
+        (
+            "UPDATE oidc_providers SET issuer_url = 'https://moved.example'".to_string(),
+            format!("UPDATE oidc_providers SET issuer_url = '{}'", ctx.issuer),
+            refused(400, "OIDC_LINK_INVALID"),
+        ),
+    ] {
+        let code = proven(&ctx, sid, &token, "sub-wait").await;
+        let mut holder = pool.begin().await.unwrap();
+        lock_accounts(&mut holder, &[user]).await.unwrap();
+        let (answer, ()) = tokio::join!(redeem(&ctx, &token, &code), async {
+            wait_for_lock_waiters(&pool, 1).await;
+            sqlx::query(sqlx::AssertSqlSafe(change.clone()))
+                .execute(&pool)
+                .await
+                .unwrap();
+            holder.commit().await.unwrap();
+        });
+        assert_eq!(answer, want, "{change}");
+        assert_eq!(identities(&ctx).await, vec![]);
+        sqlx::query(sqlx::AssertSqlSafe(back))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    make_admin(&pool, user).await;
+    let elevate = |seconds: f64| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("DELETE FROM elevated_sessions")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO elevated_sessions (user_id, session_id, ip_address, elevated_at, expires_at, reason)
+                 VALUES ($1, $2, '127.0.0.1'::inet, NOW(), clock_timestamp() + make_interval(secs => $3), 'test')",
+            )
+            .bind(user)
+            .bind(sid)
+            .bind(seconds)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    elevate(900.0).await;
+    let code = proven(&ctx, sid, &token, "sub-wait").await;
+    let mut holder = pool.begin().await.unwrap();
+    lock_accounts(&mut holder, &[user]).await.unwrap();
+    let (answer, ()) = tokio::join!(redeem(&ctx, &token, &code), async {
+        // The redemption's transaction starts before the elevation runs out.
+        wait_for_lock_waiters(&pool, 1).await;
+        elevate(0.2).await;
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        holder.commit().await.unwrap();
+    });
+    assert_eq!(answer, refused(403, "ELEVATION_REQUIRED"));
+    assert_eq!(identities(&ctx).await, vec![]);
+}
+
 /// The provider's issuer changed between the callback and the redemption:
 /// the proven identity is not the provider's any more. A new link records
 /// the issuer that proved it.

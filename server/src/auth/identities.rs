@@ -49,26 +49,28 @@ pub async fn list_identities(
 ) -> AuthResult<Json<IdentityListResponse>> {
     let identities = db::list_user_identities(&state.db, auth_user.id).await?;
 
-    // Resolve provider slugs to human-readable names (fall back to the slug if
-    // the provider has since been removed).
-    let provider_names: HashMap<String, String> = db::list_oidc_providers(&state.db)
+    // The enabled providers: their names (the slug stands in for one that is
+    // gone or switched off) and the issuer an identity must have to sign in.
+    let providers: HashMap<String, db::OidcProviderRow> = db::list_oidc_providers(&state.db)
         .await?
         .into_iter()
-        .map(|p| (p.slug, p.display_name))
+        .map(|p| (p.slug.clone(), p))
         .collect();
 
     let infos = identities
         .into_iter()
-        .map(|i| IdentityInfo {
-            provider_name: provider_names
-                .get(&i.provider_slug)
-                .cloned()
-                .unwrap_or_else(|| i.provider_slug.clone()),
-            id: i.id,
-            provider_slug: i.provider_slug,
-            email: i.email,
-            created_at: i.created_at,
-            last_used_at: i.last_used_at,
+        .map(|i| {
+            let provider = providers.get(&i.provider_slug);
+            IdentityInfo {
+                provider_name: provider
+                    .map_or_else(|| i.provider_slug.clone(), |p| p.display_name.clone()),
+                active: provider.is_some_and(|p| i.issuer == Some(p.identity_issuer())),
+                id: i.id,
+                provider_slug: i.provider_slug,
+                email: i.email,
+                created_at: i.created_at,
+                last_used_at: i.last_used_at,
+            }
         })
         .collect();
 
@@ -193,22 +195,10 @@ pub async fn link_complete(
         tracing::info!(provider = %grant.slug, "identity link code refused (expired or another session)");
         return Err(AuthError::OidcLinkInvalid);
     }
-    if !db::get_auth_methods_allowed(&state.db).await?.oidc {
-        return Err(AuthError::AuthMethodDisabled);
-    }
-    // The identity belongs to its issuer: a provider changed since the
-    // callback proves nothing about it.
-    let current = match state.oidc_manager.as_ref() {
-        Some(manager) => manager.get_provider_row(&grant.slug).await,
-        None => None,
-    };
-    if current.is_none_or(|row| row.identity_issuer() != grant.issuer) {
-        tracing::info!(provider = %grant.slug, "identity link code refused (provider changed)");
-        return Err(AuthError::OidcLinkInvalid);
-    }
 
     // The account lock, then the session row: an end of the session, a ban or
-    // an unlink commits either before this (and is seen) or after it.
+    // an unlink commits either before this (and is seen) or after it. All that
+    // decides is read after the locks.
     let mut tx = state.db.begin().await?;
     let locked = crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
     let sid = step_up::lock_full_session(&mut tx, &auth_user).await?;
@@ -216,16 +206,24 @@ pub async fn link_complete(
     if account.banned {
         return Err(AuthError::AccountBanned);
     }
+    if !db::get_auth_methods_allowed(&mut *tx).await?.oidc {
+        return Err(AuthError::AuthMethodDisabled);
+    }
+    // The identity belongs to its issuer: a provider changed since the
+    // callback proves nothing about it.
+    let current = db::find_enabled_oidc_provider(&mut *tx, &grant.slug).await?;
+    if current.is_none_or(|provider| provider.identity_issuer() != grant.issuer) {
+        tracing::info!(provider = %grant.slug, "identity link code refused (provider changed)");
+        return Err(AuthError::OidcLinkInvalid);
+    }
     let elevated = crate::admin::queries::has_active_elevated_session(&mut *tx, auth_user.id, sid)
         .await
         .map_err(|e| AuthError::Internal(format!("Elevation lookup failed: {e}")))?;
     if account.is_admin && !elevated {
         return Err(AuthError::ElevationRequired);
     }
-    match db::find_linked_identity(&mut tx, &grant.slug, &grant.issuer, &grant.subject).await? {
+    match db::find_linked_identity(&mut *tx, &grant.slug, &grant.issuer, &grant.subject).await? {
         Some(linked) if linked.user_id == auth_user.id => {
-            // Its issuer may just have been recorded.
-            tx.commit().await?;
             tracing::info!(provider = %grant.slug, "OIDC identity already linked to this account");
             return Ok(StatusCode::NO_CONTENT);
         }
@@ -332,8 +330,8 @@ pub(super) async fn link_refusal(
 
 /// Unlink an external identity from the authenticated account.
 ///
-/// Ends the account's sessions that signed in through a provider and its
-/// open provider sign-ins.
+/// Ends the account's sessions that signed in through a provider, its open
+/// provider sign-ins and its open account requests that used one as a factor.
 ///
 /// `DELETE /auth/me/identities/{id}`
 #[utoipa::path(

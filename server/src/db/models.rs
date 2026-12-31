@@ -72,7 +72,8 @@ pub struct UserIdentity {
     pub provider_slug: String,
     /// The issuer that proved it ([`OidcProviderRow::identity_issuer`]); it
     /// signs in only while that is the provider's current one. `None`: linked
-    /// before issuers were recorded, with the provider gone since.
+    /// before issuers were recorded, with the provider gone since; it never
+    /// signs in.
     pub issuer: Option<String>,
     /// Provider-specific subject (`sub`) claim.
     pub subject: String,
@@ -352,16 +353,32 @@ pub struct OidcProviderRow {
 }
 
 impl OidcProviderRow {
-    /// Whose subjects this provider names: its issuer address, or for a
-    /// provider with manual addresses its authorization address. A linked
-    /// identity belongs to this value, not to the slug alone.
+    /// The configured issuer address. A provider that has one is used only
+    /// through discovery, with a verified ID token; one without is a manual
+    /// `OAuth2` provider.
     #[must_use]
-    pub fn identity_issuer(&self) -> &str {
+    pub fn discovery_issuer(&self) -> Option<&str> {
         self.issuer_url
             .as_deref()
             .filter(|issuer| !issuer.is_empty())
-            .or(self.authorization_url.as_deref())
-            .unwrap_or_default()
+    }
+
+    /// Whose subjects this provider names: its issuer address, or for a
+    /// provider with manual addresses the three that decide whose identity
+    /// comes back (`authorization_url token_url userinfo_url`, joined by one
+    /// space). A linked identity belongs to this value, not to the slug alone.
+    /// The migration that introduced `user_identities.issuer` computed the
+    /// same string.
+    #[must_use]
+    pub fn identity_issuer(&self) -> String {
+        self.discovery_issuer().map_or_else(
+            || {
+                [&self.authorization_url, &self.token_url, &self.userinfo_url]
+                    .map(|url| url.as_deref().unwrap_or_default())
+                    .join(" ")
+            },
+            str::to_string,
+        )
     }
 }
 

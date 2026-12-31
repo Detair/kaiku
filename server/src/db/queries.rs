@@ -72,54 +72,81 @@ pub struct LinkedIdentity {
 /// This is the authoritative lookup for an OIDC login: it supports accounts
 /// with multiple linked identities, unlike the legacy `users.external_id` key.
 /// `issuer` is the provider's current one
-/// ([`OidcProviderRow::identity_issuer`]); an identity of another issuer never
-/// matches. A link from before issuers were recorded, whose provider was gone
-/// at that time, matches once and gets `issuer`.
+/// ([`OidcProviderRow::identity_issuer`]); an identity of another issuer, or
+/// without a recorded one, never matches.
 pub async fn find_linked_identity(
-    conn: &mut sqlx::PgConnection,
+    exec: impl sqlx::PgExecutor<'_>,
     provider_slug: &str,
     issuer: &str,
     subject: &str,
 ) -> sqlx::Result<Option<LinkedIdentity>> {
-    const EXACT: &str = "SELECT i.id, i.user_id FROM user_identities i
+    sqlx::query_as::<_, LinkedIdentity>(
+        "SELECT i.id, i.user_id FROM user_identities i
            JOIN users u ON u.id = i.user_id
-          WHERE i.provider_slug = $1 AND i.issuer = $2 AND i.subject = $3 AND NOT u.is_system";
-    const RECORD_ISSUER: &str = "UPDATE user_identities i SET issuer = $2
-           FROM users u
-          WHERE i.provider_slug = $1 AND i.issuer IS NULL AND i.subject = $3
-            AND u.id = i.user_id AND NOT u.is_system
-          RETURNING i.id, i.user_id";
-    // The last look finds a link whose issuer a concurrent sign-in recorded
-    // between the first two.
-    for sql in [EXACT, RECORD_ISSUER, EXACT] {
-        let found = sqlx::query_as::<_, LinkedIdentity>(sql)
-            .bind(provider_slug)
-            .bind(issuer)
-            .bind(subject)
-            .fetch_optional(&mut *conn)
-            .await
-            .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))?;
-        if found.is_some() {
-            return Ok(found);
-        }
-    }
-    Ok(None)
+          WHERE i.provider_slug = $1 AND i.issuer = $2 AND i.subject = $3 AND NOT u.is_system",
+    )
+    .bind(provider_slug)
+    .bind(issuer)
+    .bind(subject)
+    .fetch_optional(exec)
+    .await
+    .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))
 }
 
-/// Whether the identity row `id` still belongs to `user_id`.
-pub async fn identity_is_linked(
+/// The enabled provider `slug` as PostgreSQL has it now.
+///
+/// For decisions inside a transaction; the provider manager's copy may be
+/// older.
+pub async fn find_enabled_oidc_provider(
     exec: impl sqlx::PgExecutor<'_>,
-    id: Uuid,
+    slug: &str,
+) -> sqlx::Result<Option<OidcProviderRow>> {
+    sqlx::query_as::<_, OidcProviderRow>("SELECT * FROM oidc_providers WHERE slug = $1 AND enabled")
+        .bind(slug)
+        .fetch_optional(exec)
+        .await
+        .map_err(db_error!("find_enabled_oidc_provider", slug = %slug))
+}
+
+/// Which linked identity of an account is meant.
+#[derive(Debug, Clone, Copy)]
+pub enum IdentityRef<'a> {
+    /// The row `user_identities.id`.
+    Id(Uuid),
+    /// The account's identity of this provider (there is at most one).
+    Provider(&'a str),
+}
+
+/// Whether `user_id` still has this identity linked and it is valid for
+/// signing in: its provider is enabled and still has the identity's issuer.
+///
+/// Callers decide under the account lock, so an unlink is seen or comes
+/// after the decision.
+pub async fn identity_is_active(
+    conn: &mut sqlx::PgConnection,
     user_id: Uuid,
+    identity: IdentityRef<'_>,
 ) -> sqlx::Result<bool> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM user_identities WHERE id = $1 AND user_id = $2)",
+    let (id, slug) = match identity {
+        IdentityRef::Id(id) => (Some(id), None),
+        IdentityRef::Provider(slug) => (None, Some(slug)),
+    };
+    let found: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT provider_slug, issuer FROM user_identities
+          WHERE user_id = $1 AND (id = $2 OR provider_slug = $3)",
     )
-    .bind(id)
     .bind(user_id)
-    .fetch_one(exec)
+    .bind(id)
+    .bind(slug)
+    .fetch_optional(&mut *conn)
     .await
-    .map_err(db_error!("identity_is_linked", user_id = %user_id))
+    .map_err(db_error!("identity_is_active", user_id = %user_id))?;
+    let Some((slug, Some(issuer))) = found else {
+        return Ok(false);
+    };
+    Ok(find_enabled_oidc_provider(conn, &slug)
+        .await?
+        .is_some_and(|provider| provider.identity_issuer() == issuer))
 }
 
 /// Insert an external identity row, returning the created record.
@@ -196,7 +223,14 @@ pub async fn unlink_identity_tx(
     };
 
     // Ownership / existence: treat "not yours" as not-found (no probing).
-    if !identity_is_linked(&mut *conn, identity_id, user_id).await? {
+    let linked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_identities WHERE id = $1 AND user_id = $2)",
+    )
+    .bind(identity_id)
+    .bind(user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !linked {
         return Ok(UnlinkOutcome::NotFound);
     }
 

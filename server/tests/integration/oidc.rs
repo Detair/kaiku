@@ -757,8 +757,7 @@ async fn test_first_user_detection(pool: PgPool) {
 const ISSUER: &str = "https://idp.example.com";
 
 async fn find_owner(pool: &PgPool, slug: &str, sub: &str) -> sqlx::Result<Option<uuid::Uuid>> {
-    let mut conn = pool.acquire().await?;
-    let linked = vc_server::db::find_linked_identity(&mut conn, slug, ISSUER, sub).await?;
+    let linked = vc_server::db::find_linked_identity(pool, slug, ISSUER, sub).await?;
     Ok(linked.map(|l| l.user_id))
 }
 

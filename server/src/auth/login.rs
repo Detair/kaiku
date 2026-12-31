@@ -396,16 +396,16 @@ pub(super) enum AttemptBasis {
     Password(FactorRef),
     /// The linked provider identity (`user_identities.id`).
     Identity(Uuid),
-    /// A hand-off code from before the identity was recorded in it.
-    Unchecked,
 }
 
 /// Create the `password`/`oidc` attempt of a correct first factor and its
 /// `LoginStep` (202; the attempt cookie for a browser).
 ///
-/// A provider identity must still be linked, read under the account lock:
-/// unlinking expires the account's open attempts under the same lock, so none
-/// can appear after it (else `OidcHandoffInvalid`).
+/// A provider identity is checked again under the account lock: provider
+/// sign-in is switched on (else `AuthMethodDisabled`), and the identity is
+/// still linked and of its provider's current issuer (else
+/// `OidcHandoffInvalid`). Unlinking expires the account's open attempts under
+/// the same lock, so none can appear after it.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_attempt(
     state: &AppState,
@@ -428,12 +428,14 @@ pub(super) async fn start_attempt(
         AttemptBasis::Identity(id) => {
             // The account before any attempt row (the PC side's lock order).
             crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
-            if !db::identity_is_linked(&mut *tx, id, user_id).await? {
+            if !get_auth_methods_allowed(&mut *tx).await?.oidc {
+                return Err(AuthError::AuthMethodDisabled);
+            }
+            if !db::identity_is_active(&mut tx, user_id, db::IdentityRef::Id(id)).await? {
                 return Err(AuthError::OidcHandoffInvalid);
             }
             None
         }
-        AttemptBasis::Unchecked => None,
     };
     if let Some(old) = handlers::cookie_secret(&jar, &state.config) {
         core::cancel_by_cookie(&mut tx, &ctx, &old).await?;
@@ -974,15 +976,13 @@ pub async fn oidc_callback(
     // Resolve the external identity to an account. A sign-in never creates
     // one: people get an account from an admin or by registering and link the
     // provider afterwards. Nothing is stored for an unknown identity.
-    let mut conn = state.db.acquire().await?;
     let linked = find_linked_identity(
-        &mut conn,
+        &state.db,
         &flow_state.slug,
         &user_info.issuer,
         &user_info.subject,
     )
     .await?;
-    drop(conn);
     let linked = match linked {
         Some(linked) => find_user_by_id(&state.db, linked.user_id)
             .await?
@@ -1045,9 +1045,12 @@ pub async fn oidc_callback(
             .await
             {
                 Ok(started) => started,
-                // Unlinked since the lookup above.
+                // Unlinked, or the provider changed, since the lookup above.
                 Err(AuthError::OidcHandoffInvalid) => {
                     return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
+                }
+                Err(AuthError::AuthMethodDisabled) => {
+                    return Ok(flow_failure_response(&flow_state, AUTH_METHOD_DISABLED));
                 }
                 Err(e) => return Err(e),
             };
@@ -1108,7 +1111,7 @@ async fn native_hand_back(
     let code = new_handoff_code();
     let grant = OidcHandoffGrant {
         user_id,
-        identity_id: Some(identity_id),
+        identity_id,
         slug: flow_state.slug.clone(),
         client_challenge,
         created_at: Utc::now().timestamp(),
@@ -1168,10 +1171,7 @@ async fn request_factor_callback(
     let fresh = claims.auth_time.is_some_and(|t| {
         (now - t).num_seconds() <= OIDC_FRESH_SECS && (t - now).num_seconds() <= 60
     });
-    let linked = async {
-        let mut conn = state.db.acquire().await?;
-        find_linked_identity(&mut conn, &flow_state.slug, &claims.issuer, &claims.subject).await
-    };
+    let linked = find_linked_identity(&state.db, &flow_state.slug, &claims.issuer, &claims.subject);
     let user = match linked.await {
         Ok(linked) => linked.map(|l| l.user_id),
         Err(_) => return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"),
@@ -1249,7 +1249,7 @@ fn loopback_redirect(url: &openidconnect::url::Url) -> Response {
     responses(
         (status = 200, description = "Signed in", body = AuthResponse),
         (status = 400, description = "Unknown, expired, used or wrongly verified code (`OIDC_HANDOFF_INVALID`)"),
-        (status = 403, description = "Account banned (`ACCOUNT_BANNED`)"),
+        (status = 403, description = "Account banned (`ACCOUNT_BANNED`) or provider sign-in switched off (`AUTH_METHOD_DISABLED`)"),
         (status = 429, description = "Rate limited"),
         (status = 503, description = "Valkey unavailable (`SERVICE_UNAVAILABLE`)"),
     ),
@@ -1317,9 +1317,7 @@ pub async fn oidc_desktop_exchange(
         CookieJar::new(),
         user.id,
         super::login_attempts::core::AttemptKind::Oidc,
-        grant
-            .identity_id
-            .map_or(AttemptBasis::Unchecked, AttemptBasis::Identity),
+        AttemptBasis::Identity(grant.identity_id),
         super::login_attempts::core::CollectionBinding::S256(grant.client_challenge.clone()),
         step,
     )
@@ -1359,15 +1357,13 @@ async fn handle_identity_link(
             super::identities::LINK_SESSION_INVALID,
         ));
     };
-    let mut conn = state.db.acquire().await?;
     let linked = find_linked_identity(
-        &mut conn,
+        &state.db,
         &flow_state.slug,
         &user_info.issuer,
         &user_info.subject,
     )
     .await?;
-    drop(conn);
     if linked.is_some_and(|linked| linked.user_id != link_user_id) {
         tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity link rejected: linked elsewhere");
         return Ok(flow_failure_response(flow_state, "IDENTITY_ALREADY_LINKED"));

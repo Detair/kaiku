@@ -349,6 +349,9 @@ pub struct IdentityInfo {
     /// Human-readable provider name, resolved from the provider config.
     /// Falls back to the slug if the provider has since been removed.
     pub provider_name: String,
+    /// Whether it is valid for signing in: its provider is enabled and still
+    /// has the issuer that proved it. An inactive one can only be unlinked.
+    pub active: bool,
     /// Email reported by the provider at link time, if any.
     pub email: Option<String>,
     /// When the identity was linked.

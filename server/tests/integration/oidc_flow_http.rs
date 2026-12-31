@@ -478,21 +478,34 @@ async fn post_exchange(app: &OidcApp, body: &serde_json::Value) -> axum::respons
         .unwrap()
 }
 
-/// Store a hand-off grant the way the callback does; returns the code.
+/// Link `user_id` to a manual provider and store a hand-off grant the way
+/// the callback does; returns the code.
 async fn store_grant(app: &OidcApp, user_id: Uuid, created_at: i64) -> String {
-    let code = format!("code-{}", Uuid::new_v4().simple());
+    let pool = &app.state.db;
+    let slug = create_manual_provider(pool).await;
+    let provider = db::get_oidc_provider_by_slug(pool, &slug).await.unwrap();
+    let issuer = provider.identity_issuer();
+    let identity = db::insert_user_identity(pool, user_id, &slug, &issuer, "sub", None)
+        .await
+        .unwrap();
     let grant = OidcHandoffGrant {
         user_id,
-        identity_id: None,
-        slug: "wire".to_string(),
+        identity_id: identity.id,
+        slug,
         client_challenge: CHALLENGE.to_string(),
         created_at,
     };
+    store_record(app, &serde_json::to_value(&grant).unwrap()).await
+}
+
+/// Store `record` as a hand-off grant; returns the code.
+async fn store_record(app: &OidcApp, record: &serde_json::Value) -> String {
+    let code = format!("code-{}", Uuid::new_v4().simple());
     app.state
         .redis
         .set::<(), _, _>(
             handoff_key(&code),
-            serde_json::to_string(&grant).unwrap().as_str(),
+            record.to_string().as_str(),
             None,
             None,
             false,
@@ -500,6 +513,32 @@ async fn store_grant(app: &OidcApp, user_id: Uuid, created_at: i64) -> String {
         .await
         .unwrap();
     code
+}
+
+/// A record that names no identity is no grant: which link it rests on
+/// cannot be checked.
+#[sqlx::test]
+async fn test_exchange_refuses_a_grant_without_an_identity(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let (user_id, username) = create_test_user(&pool).await;
+    super::helpers::login::enable_totp(&pool, &app.config, user_id, &username).await;
+    let code = store_record(
+        &app,
+        &serde_json::json!({
+            "user_id": user_id,
+            "slug": "wire",
+            "client_challenge": CHALLENGE,
+            "created_at": chrono::Utc::now().timestamp(),
+        }),
+    )
+    .await;
+    let resp = post_exchange(
+        &app,
+        &serde_json::json!({ "code": code, "verifier": VERIFIER }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(resp).await, "OIDC_HANDOFF_INVALID");
 }
 
 #[sqlx::test]

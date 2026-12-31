@@ -99,6 +99,85 @@ async fn test_list_identities_returns_linked(pool: PgPool) {
     assert_eq!(google["email"], "a@x.io");
 }
 
+/// The list says which links still sign in: the provider is enabled and has
+/// the addresses it had when the identity was linked.
+#[sqlx::test]
+async fn test_list_identities_says_which_are_active(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user_id, _) = create_test_user(&pool).await;
+    let token = generate_access_token(&app.config, user_id);
+    let active = || async {
+        let (status, json) = get_identities(&app, &token).await;
+        assert_eq!(status, 200);
+        json["identities"][0]["active"].as_bool().expect("active")
+    };
+    let provider = vc_server::db::create_oidc_provider(
+        &pool,
+        vc_server::db::CreateOidcProviderParams {
+            slug: "manual",
+            display_name: "Manual",
+            icon_hint: None,
+            provider_type: "custom",
+            issuer_url: None,
+            authorization_url: Some("https://idp.example.com/auth"),
+            token_url: Some("https://idp.example.com/token"),
+            userinfo_url: Some("https://idp.example.com/user"),
+            client_id: "c",
+            client_secret_encrypted: "s",
+            scopes: "openid",
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        provider.identity_issuer(),
+        "https://idp.example.com/auth https://idp.example.com/token https://idp.example.com/user"
+    );
+    vc_server::db::insert_user_identity(
+        &pool,
+        user_id,
+        "manual",
+        &provider.identity_issuer(),
+        "sub",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(active().await);
+    for (change, back) in [
+        (
+            "authorization_url = 'https://x.example'",
+            "authorization_url = 'https://idp.example.com/auth'",
+        ),
+        (
+            "token_url = 'https://x.example'",
+            "token_url = 'https://idp.example.com/token'",
+        ),
+        (
+            "userinfo_url = 'https://x.example'",
+            "userinfo_url = 'https://idp.example.com/user'",
+        ),
+        ("issuer_url = 'https://x.example'", "issuer_url = NULL"),
+        ("enabled = false", "enabled = true"),
+    ] {
+        for (set, want) in [(change, false), (back, true)] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE oidc_providers SET {set}"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(active().await, want, "{set}");
+        }
+    }
+    sqlx::query("UPDATE user_identities SET issuer = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!active().await, "without a recorded issuer");
+}
+
 #[sqlx::test]
 async fn test_unlink_identity_success(pool: PgPool) {
     let app = TestApp::with_pool(pool).await;

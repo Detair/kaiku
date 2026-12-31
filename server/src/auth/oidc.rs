@@ -324,9 +324,8 @@ pub struct OidcHandoffGrant {
     /// The account the provider login resolved to.
     pub user_id: Uuid,
     /// The linked identity it resolved through; it must still be linked when
-    /// the code is redeemed. `None` only in codes from before this field.
-    #[serde(default)]
-    pub identity_id: Option<Uuid>,
+    /// the code is redeemed. A record without it is no grant.
+    pub identity_id: Uuid,
     /// Provider slug (logs).
     pub slug: String,
     /// S256 challenge from the authorize request.
@@ -708,7 +707,7 @@ impl OidcProviderManager {
                 .claims(&client.id_token_verifier(), &Nonce::new(nonce.to_string()))
                 .map_err(|e| anyhow::anyhow!("ID token verification failed: {e}"))?;
             let verified = VerifiedIdClaims {
-                issuer: cached.row.identity_issuer().to_string(),
+                issuer: cached.row.identity_issuer(),
                 subject: claims.subject().to_string(),
                 auth_time: claims.auth_time(),
             };
@@ -791,7 +790,7 @@ impl OidcProviderManager {
             .ok_or_else(|| anyhow::anyhow!("No subject identifier in userinfo response"))?;
 
         Ok(OidcUserInfo {
-            issuer: cached.row.identity_issuer().to_string(),
+            issuer: cached.row.identity_issuer(),
             subject,
             email: body["email"].as_str().map(String::from),
         })
@@ -826,7 +825,7 @@ impl OidcProviderManager {
             .map_err(|e| anyhow::anyhow!("Userinfo request failed: {e}"))?;
 
         Ok(OidcUserInfo {
-            issuer: cached.row.identity_issuer().to_string(),
+            issuer: cached.row.identity_issuer(),
             subject: claims.subject().to_string(),
             email: claims.email().map(|e| e.to_string()),
         })
