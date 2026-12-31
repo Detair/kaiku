@@ -590,15 +590,25 @@ in, and does not keep the same subject from being linked to another account. For
 discovery the subject is that of the verified ID token (required), and the user info must name the
 same one.
 
-**A provider with an issuer address is used only through its discovery.** If the discovery fails when
-the providers are loaded (at the start and after each change in the admin area), the provider is not
-available until they are loaded again; its manual addresses are never used instead. Requests to a
-provider follow no redirect and accept only a 2xx answer.
+**A provider with an issuer address is used only through its discovery,** also for the user info. If the
+discovery fails when the providers are loaded (at the start and after each change in the admin area),
+the provider is not available; its manual addresses are never used instead. The server tries it again,
+at most once per 30 s, when a flow asks for it (the start waits for the answer) or when the providers
+are listed (`GET /auth/oidc/providers`, `GET /api/settings`; in the background). If the providers
+cannot be read from the database after a change, the changed one is not available until the next flow
+that asks for it loads it. Requests to a provider follow no redirect, wait at most 10 s and accept only
+a 2xx answer.
+
+**Decisions hold what they read:** starting a sign-in, linking, and starting an account request with a
+provider lock the account, for a link the session, then share-lock the switch for provider sign-in and
+the provider row, in this order. A change by an admin takes effect before or after the decision, never
+in between.
 
 **Unlinking** ends, in the same transaction, the account's live sessions whose `auth_methods` contain
 `oidc` (`factor_ended`; a session does not record which provider it used), expires its open `oidc`
 attempts and voids its open account requests with an `oidc` factor. A sign-in or request factor that
-was proven before and not yet used finds the identity gone.
+was proven before and not yet used finds the identity gone, also when another identity of the same
+provider was linked since.
 
 The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens

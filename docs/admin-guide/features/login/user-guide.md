@@ -135,8 +135,9 @@ The provider has to be linked to your account first: sign in with your passkey o
 your account settings and choose **Link ...** under **Linked accounts**. Signing in with a provider
 never creates an account; without a link, Kaiku says that no account is linked to this sign-in.
 Unlinking a provider also ends every sign-in made through a provider, and an account request that is
-still open and used one as proof. If a link says **No longer valid for signing in**, your admin has
-changed the provider: unlink it and link it again.
+still open and used one as proof. This holds for every provider you have linked, not only for the one
+you unlink. If a link says **Not valid for signing in at the moment**, your admin has switched the
+provider off or changed it. If it stays that way, unlink it and link it again.
 
 ## Chat-only and full sign-ins
 

@@ -160,9 +160,10 @@ a `private_key` that is not an RSA private key, or a `project_id` that is not a 
 | `LOKI_URL` | unset (empty = unset) | Loki URL |
 | `PROMETHEUS_URL` | unset (empty = unset) | Prometheus URL |
 
-At `debug` and below the server logs request addresses. For a returning provider sign-in these contain
-one-time values, so keep `RUST_LOG` at `info` in normal operation. Exported traces never carry a
-request's query.
+Down to `debug` the server logs the path of a request, never its query. At `trace` the server's own log
+also has the query (`url.query` of the OpenTelemetry request span), which for a returning provider
+sign-in contains one-time values, so do not use `trace` in normal operation. Exported traces never
+carry a request's query.
 
 ## Other variables
 
