@@ -141,6 +141,7 @@ These follow [OTel HTTP semantic conventions](https://opentelemetry.io/docs/spec
 
 **Forbidden on HTTP spans (ERROR):**
 - `url.full` containing query strings with tokens or passwords
+- `url.query`, `uri` (the server removes every attribute with `query` or `uri` as a word of its key)
 - `http.request.header.authorization`
 - `http.request.header.cookie`
 

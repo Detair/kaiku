@@ -576,20 +576,29 @@ a random code (`oidc:link:…`) and hands back only that code: `postMessage {typ
 success, provider_slug, link_code}` to the popup's own origin, or `?link_code=…` on the desktop's
 loopback address. `POST /auth/me/identities/link {code}` then links it: any try uses the code up, the
 caller must be the session that started the flow (else 400 `OIDC_LINK_INVALID`), and under the
-account lock the session is re-read live and full, the ban, the elevation of an admin and conflicts
-(409 `IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
+account lock the session is re-read live and full, the ban, the switch for provider sign-in, the
+provider (enabled, issuer unchanged), the elevation of an admin and conflicts (409
+`IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
 
 **An identity belongs to its issuer:** `user_identities` is unique by `(provider_slug, subject,
-issuer)`; `issuer` is the provider's `issuer_url`, with manual addresses its `authorization_url`.
-Sign-in, link and request factor match only rows of the provider's current issuer. Rows of another
-issuer stay listed in Settings and can be unlinked. The migration fills in the issuer of each
-configured provider; a row whose provider was gone has none, matches once and then gets the issuer.
-For a provider found by discovery the subject is that of the verified ID token (required), and the
-user info must name the same one.
+issuer)`; `issuer` is the provider's `issuer_url`, with manual addresses the three that decide whose
+identity comes back, joined by one space (`authorization_url token_url userinfo_url`). Sign-in, link
+and request factor match only rows of the provider's current issuer. Rows of another issuer stay
+listed in Settings (`active: false` in `GET /auth/me/identities`) and can be unlinked. The migration
+fills in the issuer of each configured provider; a row whose provider was gone has none, never signs
+in, and does not keep the same subject from being linked to another account. For a provider found by
+discovery the subject is that of the verified ID token (required), and the user info must name the
+same one.
+
+**A provider with an issuer address is used only through its discovery.** If the discovery fails when
+the providers are loaded (at the start and after each change in the admin area), the provider is not
+available until they are loaded again; its manual addresses are never used instead. Requests to a
+provider follow no redirect and accept only a 2xx answer.
 
 **Unlinking** ends, in the same transaction, the account's live sessions whose `auth_methods` contain
-`oidc` (`factor_ended`; a session does not record which provider it used) and expires its open `oidc`
-attempts. A sign-in that was proven before and not yet turned into an attempt finds the identity gone.
+`oidc` (`factor_ended`; a session does not record which provider it used), expires its open `oidc`
+attempts and voids its open account requests with an `oidc` factor. A sign-in or request factor that
+was proven before and not yet used finds the identity gone.
 
 The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
@@ -1169,7 +1178,7 @@ stateDiagram-v2
     ready --> cancelled
     waiting --> withdrawn: the request client (self)
     ready --> withdrawn
-    waiting --> void: a used generation ended, all cancellers gone, issuing admin demoted or device revoked, bootstrap used up
+    waiting --> void: a used generation ended or provider unlinked, all cancellers gone, issuing admin demoted or device revoked, bootstrap used up
     ready --> void
 ```
 
@@ -1491,7 +1500,8 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
    device is unknown); demoting an
    admin voids the `admin` requests they started; a new factor generation ends the sessions that
    signed in with the old one (`factor_ended`), then attempts (`expired`) and requests (`void`)
-   that used it; a request with no route left is `void`; ending a
+   that used it; unlinking a sign-in provider does the same for what used one (section 7.4); a
+   request with no route left is `void`; ending a
    request voids its child enrolment and pending authenticator.
 3. **Timers** run in a sweep every minute under rule 1.
 4. **Consumption re-checks authorisation:** collect only while the approving device is active and
@@ -1804,7 +1814,7 @@ All errors use the body `{"error": CODE, "message": string}`; listed extra field
 | `TOO_MANY_ATTEMPTS` | 429 | Per-account delay or a v1.0 request limit; `Retry-After` |
 | `CLIENT_OUTDATED` | 400 | A pre-v1.0 request shape (e.g. `mfa_code`, missing `client_challenge`, no desktop header) |
 | `OIDC_CLIENT_OUTDATED` | 400 | An old desktop OIDC start |
-| `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier |
+| `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier, or its link no longer signs in |
 | `OIDC_LINK_INVALID` | 400 | Link code unknown, used, expired or of another session |
 | `IDENTITY_ALREADY_LINKED` | 409 | The identity belongs to another account, or the account already has one of this provider |
 | `OIDC_ACCOUNT_NOT_FOUND` | hand-back | The provider identity is linked to no account |
