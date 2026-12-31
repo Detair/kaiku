@@ -388,6 +388,7 @@
     <string name="security_set_up_again_confirm">Remove and set up again</string>
     <string name="security_set_up_again_key_found">Android found this phone\'s key again. Nothing was changed. Go back and try again.</string>
     <string name="security_set_up_again_not_removed">The server did not confirm that this phone was removed. The phone keeps its key. Check the internet connection and try again.</string>
+    <string name="security_set_up_again_not_deleted">This phone was removed from your account, but Kaiku could not delete its key on the phone. If the storage is full, free up some space, then choose \"Set this phone up again\" once more.</string>
     <string name="security_check_clock">Check the date and time of this phone, then try again. They don\'t match the server\'s.</string>
     <string name="security_locked_out">Too many tries. Unlock your phone first, then try again.</string>
     <string name="security_sign_in_failed">That didn\'t work. Try again.</string>

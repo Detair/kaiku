@@ -42,6 +42,9 @@ class SetUpAgainViewModel @Inject constructor(
     /** Only where it can work: this phone's key can be removed from the account without a signature. */
     val offered: Boolean get() = invalidation.canSetUpAgain()
 
+    /** Removed at the server, but not deleted here yet: said, with the button, wherever the person is now. */
+    val deletionOwed: Boolean get() = invalidation.deletionOwed()
+
     fun confirmed() {
         if (_ui.value.working) return
         _ui.value = SetUpAgainUi(working = true)
@@ -58,24 +61,28 @@ internal fun setUpAgainText(r: SetUpAgain): Int? = when (r) {
     SetUpAgain.DONE -> null
     SetUpAgain.KEY_FOUND -> R.string.security_set_up_again_key_found
     SetUpAgain.NOT_REMOVED -> R.string.security_set_up_again_not_removed
-    SetUpAgain.NOT_FORGOTTEN -> R.string.confirm_removal_not_saved
+    SetUpAgain.NOT_FORGOTTEN -> R.string.security_set_up_again_not_deleted
     SetUpAgain.NOT_POSSIBLE -> R.string.security_sign_in_failed
 }
 
 /**
  * Below a notice [message]: when it says that Android does not find this phone's key, the person's
  * own way on, behind a dialog that says what happens. Nothing for any other message, and nothing
- * where it could not work (signed out, only the key itself could remove this phone).
+ * where it could not work (signed out, only the key itself could remove this phone). A phone that
+ * the server removed and that could not delete its key then is signed out: the screen it lands on
+ * says so here, whatever its own [message] is, and the button tries the deletion again.
  */
 @Composable
 fun SetUpAgainAction(@StringRes message: Int?) {
-    if (message != R.string.security_key_missing) return
     val viewModel: SetUpAgainViewModel = hiltViewModel()
     val ui by viewModel.ui.collectAsState()
+    val deletionOwed = viewModel.deletionOwed
+    if (message != R.string.security_key_missing && !deletionOwed) return
     var asking by remember { mutableStateOf(false) }
     if (!viewModel.offered && !ui.working && ui.error == null) return
 
-    ui.error?.let { KeyNotice(stringResource(it), warning = true) }
+    val error = ui.error ?: R.string.security_set_up_again_not_deleted.takeIf { deletionOwed && !ui.working }
+    error?.let { KeyNotice(stringResource(it), warning = true) }
     KeySecondaryButton(stringResource(R.string.security_set_up_again), onClick = { asking = true }, enabled = !ui.working)
     if (asking) {
         AlertDialog(

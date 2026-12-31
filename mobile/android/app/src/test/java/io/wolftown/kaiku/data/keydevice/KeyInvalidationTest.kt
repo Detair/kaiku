@@ -134,12 +134,32 @@ class KeyInvalidationTest {
         assertNotNull(repo.local())
     }
 
-    @Test fun `a record that cannot be cleared is said`() = runTest {
+    @Test fun `a phone removed at the server signs out and later only deletes its record`() = runTest {
         val store = InMemoryKeyDeviceStore()
         val repo = signedInKeyPhone(store)
         keyStore.delete()
         store.failWrites = true
-        assertEquals(SetUpAgain.NOT_FORGOTTEN, KeyInvalidation(FakeApprovalApi(), repo, auth()).setUpAgain())
+        val api = FakeApprovalApi()
+        val auth = auth()
+        val dropped = mutableListOf<String>()
+        val invalidation = KeyInvalidation(api, repo, auth) { dropped += it }
+
+        assertEquals(SetUpAgain.NOT_FORGOTTEN, invalidation.setUpAgain())
+        io.mockk.coVerify(exactly = 1) { auth.logout() }
         assertNotNull(repo.local())
+
+        // Signed out now: the way on is still offered, and the server is not asked again.
+        every { auth.hasLiveSession() } returns false
+        assertTrue(invalidation.deletionOwed())
+        assertTrue(invalidation.canSetUpAgain())
+        assertEquals(SetUpAgain.NOT_FORGOTTEN, invalidation.setUpAgain())
+        store.failWrites = false
+        assertEquals(SetUpAgain.DONE, invalidation.setUpAgain())
+
+        assertNull(repo.local())
+        assertEquals(false, invalidation.deletionOwed())
+        assertEquals(listOf("reportInvalidated:kd1"), api.calls)
+        assertEquals(listOf("u1"), dropped)
+        io.mockk.coVerify(exactly = 1) { auth.logout() }
     }
 }

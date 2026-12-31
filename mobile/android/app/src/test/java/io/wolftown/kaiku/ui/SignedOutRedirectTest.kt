@@ -10,9 +10,21 @@ import org.junit.Test
 class SignedOutRedirectTest {
 
     @Test fun `a setup link waits for a running ceremony`() {
-        for (route in CEREMONY_ROUTES + SETUP_FLOW_ROUTE + CONFIRM_ROUTE + OPEN_REQUEST_ROUTE) assertEquals(route, false, setupLinkOpensOver(route))
-        assertEquals(false, setupLinkOpensOver(null))
-        for (route in listOf("login", "home", SETUP_PENDING_ROUTE)) assertEquals(route, true, setupLinkOpensOver(route))
+        for (route in CEREMONY_ROUTES + SETUP_FLOW_ROUTE + OPEN_REQUEST_ROUTE) assertEquals(route, false, setupLinkOpensOver(route, false))
+        assertEquals(false, setupLinkOpensOver(null, false))
+        for (route in listOf("login", "home", SETUP_PENDING_ROUTE)) assertEquals(route, true, setupLinkOpensOver(route, false))
+    }
+
+    @Test fun `on the confirmation screen a setup link waits only while a confirmation runs`() {
+        assertEquals(true, setupLinkOpensOver(CONFIRM_ROUTE, confirming = false))
+        assertEquals(false, setupLinkOpensOver(CONFIRM_ROUTE, confirming = true))
+    }
+
+    @Test fun `a request to set the phone up ends with a sign-in and with any setup`() {
+        for (route in routes) {
+            assertEquals(route, true, setupRequestOver(AuthSession.LoggedIn("u1", 1), route))
+            assertEquals(route, route in SETUP_ROUTES, setupRequestOver(AuthSession.LoggedOut, route))
+        }
     }
 
     private val routes = listOf(

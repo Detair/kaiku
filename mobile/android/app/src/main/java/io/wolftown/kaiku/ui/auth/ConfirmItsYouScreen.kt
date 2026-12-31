@@ -6,6 +6,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -38,6 +39,8 @@ fun ConfirmItsYouScreen(
     onSignedOut: () -> Unit,
     renewal: Boolean = false,
     onLater: (() -> Unit)? = null,
+    /** Told whether a confirmation (or a removal) runs; false again when the screen goes. */
+    onWorking: (Boolean) -> Unit = {},
     viewModel: ConfirmItsYouViewModel = hiltViewModel(),
 ) {
     // Like every key screen: no screenshots, no recents thumbnail, no overlay taps.
@@ -45,6 +48,11 @@ fun ConfirmItsYouScreen(
     val ui by viewModel.ui.collectAsState()
     val activity = currentFragmentActivity()
     var askRemove by remember { mutableStateOf(false) }
+
+    DisposableEffect(ui.working) {
+        onWorking(ui.working)
+        onDispose { onWorking(false) }
+    }
 
     LaunchedEffect(ui.done) {
         when (ui.done) {

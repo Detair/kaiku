@@ -1,15 +1,18 @@
 package io.wolftown.kaiku.data.keydevice
 
 import io.wolftown.kaiku.data.api.ApprovalApi
+import io.wolftown.kaiku.data.auth.RemovedPhonePush
+import io.wolftown.kaiku.data.auth.dropAfterKeyGone
 import io.wolftown.kaiku.data.repository.AuthRepository
 import io.wolftown.kaiku.domain.model.KeyDeviceStatus
 import java.util.logging.Logger
 import javax.inject.Inject
+import javax.inject.Singleton
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** How "Set this phone up again" ended. Only [DONE] and [NOT_FORGOTTEN] changed anything. */
+/** How "Set this phone up again" ended. Only [DONE] and [NOT_FORGOTTEN] changed anything; after both the app is signed out. */
 enum class SetUpAgain {
     /** Removed from the account, key and record deleted, signed out. */
     DONE,
@@ -17,7 +20,7 @@ enum class SetUpAgain {
     KEY_FOUND,
     /** The server did not confirm the removal: everything stays. */
     NOT_REMOVED,
-    /** Removed from the account, but the phone could not delete its record. */
+    /** Removed from the account, but the phone could not delete its record; the next try does only that ([KeyInvalidation.deletionOwed]). */
     NOT_FORGOTTEN,
     /** No active key of a signed-in account on this phone, or the Keystore gives no answer at all. */
     NOT_POSSIBLE,
@@ -35,11 +38,20 @@ enum class SetUpAgain {
  *
  * [setUpAgain] takes the same way for a key that stays missing, only on the person's own word.
  */
+@Singleton
 class KeyInvalidation @Inject constructor(
     private val approvalApi: ApprovalApi,
     private val keyDevices: KeyDeviceRepository,
     private val authRepository: AuthRepository,
+    private val removedPush: RemovedPhonePush = RemovedPhonePush { },
 ) {
+    /**
+     * The record of a phone the server has removed for [setUpAgain] while the phone could not
+     * delete it. In memory: after a restart "Confirm it's you" asks the server and deletes it.
+     */
+    @Volatile
+    private var removedAtServer: StoredKeyDevice? = null
+
     private companion object {
         val logger: Logger = Logger.getLogger("KeyInvalidation")
         const val REPORT_TIMEOUT_MS = 5_000L
@@ -69,7 +81,12 @@ class KeyInvalidation @Inject constructor(
      * Whether [setUpAgain] can work now: the report that removes this phone from the account needs
      * no signature, but a running session. Signed out, only the key itself could remove it.
      */
-    fun canSetUpAgain(): Boolean = removable() != null
+    fun canSetUpAgain(): Boolean = deletionOwed() || removable() != null
+
+    /** The server has removed this phone, and only its own record is still to be deleted; no session is needed for that. */
+    fun deletionOwed(): Boolean = removed() != null
+
+    private fun removed(): StoredKeyDevice? = removedAtServer?.let { gone -> keyDevices.record.value?.takeIf { it sameAs gone } }
 
     private fun removable(): StoredKeyDevice? = keyDevices.record.value
         ?.takeIf {
@@ -85,6 +102,12 @@ class KeyInvalidation @Inject constructor(
      * not confirm the removal, leaves everything as it is. Runs to the end once started.
      */
     suspend fun setUpAgain(): SetUpAgain = withContext(NonCancellable) {
+        removed()?.let { gone ->
+            if (!keyDevices.forget(gone, Forget.KEY_INVALIDATED).done) return@withContext SetUpAgain.NOT_FORGOTTEN
+            // The sign-out back then kept the push registration, as for any key that is still stored.
+            removedPush.dropAfterKeyGone(gone.device.userId)
+            return@withContext SetUpAgain.DONE
+        }
         val about = removable() ?: return@withContext SetUpAgain.NOT_POSSIBLE
         val id = about.device.keyDeviceId ?: return@withContext SetUpAgain.NOT_POSSIBLE
         when (keyDevices.keyPresent(about)) {
@@ -99,9 +122,10 @@ class KeyInvalidation @Inject constructor(
             null
         }
         if (removed?.id != id || removed.state != KeyDeviceStatus.REVOKED) return@withContext SetUpAgain.NOT_REMOVED
-        if (!keyDevices.forget(about, Forget.KEY_INVALIDATED).done) return@withContext SetUpAgain.NOT_FORGOTTEN
-        // The server ended this session with the removal; the app follows.
+        val forgotten = keyDevices.forget(about, Forget.KEY_INVALIDATED).done
+        if (!forgotten) removedAtServer = about
+        // The server ended this session with the removal; the app follows, whatever the phone could delete.
         authRepository.logout()
-        SetUpAgain.DONE
+        if (forgotten) SetUpAgain.DONE else SetUpAgain.NOT_FORGOTTEN
     }
 }

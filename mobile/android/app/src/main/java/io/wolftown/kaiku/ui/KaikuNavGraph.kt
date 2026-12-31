@@ -115,8 +115,9 @@ fun KaikuNavGraph(
 
     // A setup code from a link, the scanner or this app's own registration (L2-A15).
     val pendingSetup by PendingSetupLinks.pending.collectAsState()
-    LaunchedEffect(pendingSetup, currentRoute) {
-        if (pendingSetup != null && setupLinkOpensOver(currentRoute)) {
+    var confirming by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingSetup, currentRoute, confirming) {
+        if (pendingSetup != null && setupLinkOpensOver(currentRoute, confirming)) {
             // One setup screen: the waiting screen, if it is open, gives way to it.
             navController.navigate(SETUP_FLOW_ROUTE) {
                 popUpTo(SETUP_PENDING_ROUTE) { inclusive = true }
@@ -129,7 +130,9 @@ fun KaikuNavGraph(
     // the scanner for setup codes opens.
     val setUpAgain by PhoneSetupRequest.pending.collectAsState()
     LaunchedEffect(setUpAgain, isLoggedIn, entry, currentRoute) {
-        if (setUpAgain && opensSetupScanner(isLoggedIn, entry, currentRoute)) {
+        if (setUpAgain && setupRequestOver(authState.session.value, currentRoute)) {
+            PhoneSetupRequest.done()
+        } else if (setUpAgain && opensSetupScanner(isLoggedIn, entry, currentRoute)) {
             PhoneSetupRequest.done()
             navController.navigate(SCAN_SETUP_ROUTE) { launchSingleTop = true }
         }
@@ -342,6 +345,7 @@ fun KaikuNavGraph(
                         onSignedOut = {
                             navController.navigate("login") { popUpTo(0) { inclusive = true } }
                         },
+                        onWorking = { confirming = it },
                     )
                 }
 
@@ -571,14 +575,22 @@ internal fun opensSetupScanner(isLoggedIn: Boolean, entry: AppEntry, route: Stri
     !isLoggedIn && entry == AppEntry.SIGN_IN && route == "login"
 
 /**
- * Whether a waiting setup link may open its screen over [route]: not before the first route is
- * known, not over itself, never over a running ceremony, and not over "Confirm it's you" or an
- * open account request, where the person is in the middle of an answer (it follows once that ends).
+ * Whether the request to open that scanner is settled another way: somebody is signed in (the
+ * session itself, which is ahead of `isLoggedIn`), or a setup is open already.
  */
-internal fun setupLinkOpensOver(route: String?): Boolean =
-    route != null && route !in SETUP_LINK_WAITS
+internal fun setupRequestOver(session: AuthSession, route: String?): Boolean =
+    session is AuthSession.LoggedIn || route in SETUP_ROUTES
 
-private val SETUP_LINK_WAITS = CEREMONY_ROUTES + SETUP_FLOW_ROUTE + CONFIRM_ROUTE + OPEN_REQUEST_ROUTE
+/**
+ * Whether a waiting setup link may open its screen over [route]: not before the first route is
+ * known, not over itself, never over a running ceremony, and not over an open account
+ * request, where the person is in the middle of an answer (it follows once that ends). A signed-out
+ * key phone rests on "Confirm it's you": there it waits only while a confirmation runs ([confirming]).
+ */
+internal fun setupLinkOpensOver(route: String?, confirming: Boolean): Boolean =
+    route != null && route !in SETUP_LINK_WAITS && !(route == CONFIRM_ROUTE && confirming)
+
+private val SETUP_LINK_WAITS = CEREMONY_ROUTES + SETUP_FLOW_ROUTE + OPEN_REQUEST_ROUTE
 
 /** The small admin area on the admin's own key phone (F5c, coordinator call 1). */
 const val ADMIN_ROUTE = "admin"
