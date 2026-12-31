@@ -5,6 +5,8 @@ import * as tauri from "@/lib/tauri";
 import { HttpError } from "@/lib/tauri/common";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
 import { formatRelativeTimeShort } from "@/lib/utils";
+import { watchPopup } from "@/lib/oidcPopup";
+import { safeProviderUrl } from "@/lib/requestOidc";
 import type { IdentityInfo, OidcProvider } from "@/lib/types";
 import ElevateDialog from "@/components/admin/ElevateDialog";
 import { StepUpCancelled, withStepUp } from "@/lib/stepUp";
@@ -207,29 +209,15 @@ const LinkedAccountsSection: Component = () => {
 
       // Browser: point the popup at the provider and wait for the callback's postMessage.
       const expectedOrigin = new URL(tauri.getServerUrl()).origin;
-      popup.location.href = result.authUrl;
-      const timers: {
-        poll?: ReturnType<typeof setInterval>;
-        ceiling?: ReturnType<typeof setTimeout>;
-      } = {};
-      const stop = () => {
-        window.removeEventListener("message", messageHandler);
-        clearInterval(timers.poll);
-        clearTimeout(timers.ceiling);
-        if (stopActive === stop) stopActive = null;
-      };
-      const messageHandler = (event: MessageEvent) => {
-        if (event.origin !== expectedOrigin) return;
-        if (event.source !== popup) return;
-        if (event.data?.type !== "oidc-link-callback") return;
-        stop();
+      // The blank popup is same-origin: only a real provider page goes into it.
+      const target = safeProviderUrl(result.authUrl, expectedOrigin);
+      if (!target) {
         popup.close();
-        if (event.data.success) {
-          void finishLink(event.data.link_code);
-          return;
-        }
-        linkFailed(String(event.data.error_code ?? ""));
-      };
+        setError(t("auth.sso.linkFailed"));
+        setLinking(null);
+        return;
+      }
+      popup.location.href = target;
       const linkFailed = (code: string) => {
         if (codeIs(code, "ELEVATION_REQUIRED")) {
           needElevation();
@@ -255,17 +243,35 @@ const LinkedAccountsSection: Component = () => {
         await loadData();
         setLinking(null);
       };
-      stopActive = stop;
-      window.addEventListener("message", messageHandler);
-      // Stop waiting if the popup is closed without completing.
-      timers.poll = setInterval(() => {
-        if (popup.closed) {
+      const stop = () => {
+        stopWatching();
+        clearTimeout(ceiling);
+        if (stopActive === stop) stopActive = null;
+      };
+      const stopWatching = watchPopup({
+        popup,
+        expectedOrigin,
+        onMessage: (message) => {
+          const data = message as { type?: unknown; success?: unknown; link_code?: unknown; error_code?: unknown } | null;
+          if (data?.type !== "oidc-link-callback") return;
           stop();
+          popup.close();
+          if (data.success) {
+            void finishLink(data.link_code);
+          } else {
+            linkFailed(String(data.error_code ?? ""));
+          }
+        },
+        // The popup was closed without completing.
+        onClosedWithoutResult: () => {
+          stop();
+          setError(t("settings.linkedAccounts.error.cancelled"));
           setLinking(null);
-        }
-      }, 500);
-      // ...or if it never reports back.
-      timers.ceiling = setTimeout(() => {
+        },
+      });
+      stopActive = stop;
+      // ...or it never reports back.
+      const ceiling = setTimeout(() => {
         stop();
         popup.close();
         setError(t("settings.linkedAccounts.error.timeout"));
@@ -339,6 +345,9 @@ const LinkedAccountsSection: Component = () => {
                           : `linked ${formatRelativeTimeShort(identity.created_at)}`}
                       </span>
                     </div>
+                    <Show when={identity.active === false}>
+                      <p class="text-xs text-text-primary mt-1">{t("settings.linkedAccounts.inactive")}</p>
+                    </Show>
                   </div>
                   <Show when={!isProbation()}>
                     <button

@@ -100,6 +100,8 @@ export interface IdentityInfo {
   id: string;
   provider_slug: string;
   provider_name: string;
+  /** False: it no longer signs in and can only be unlinked. Missing on older servers. */
+  active?: boolean;
   email: string | null;
   created_at: string;
   last_used_at: string | null;
