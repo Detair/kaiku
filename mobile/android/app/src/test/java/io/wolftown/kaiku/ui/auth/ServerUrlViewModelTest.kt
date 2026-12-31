@@ -90,7 +90,7 @@ class ServerUrlViewModelTest {
         advanceUntilIdle()
 
         verifyOrder {
-            authRepository.cancelPasswordChange()
+            authRepository.cancelSignIn()
             tokenStorage.clear()
             tokenStorage.saveServerUrl("https://kaiku.example.com")
         }
@@ -128,7 +128,7 @@ class ServerUrlViewModelTest {
         assertFalse(viewModel.uiState.value.connectSuccess)
         verify(exactly = 0) { tokenStorage.saveServerUrl(any()) }
         verify(exactly = 0) { tokenStorage.clear() }
-        verify(exactly = 0) { authRepository.cancelPasswordChange() }
+        verify(exactly = 0) { authRepository.cancelSignIn() }
     }
 
     @Test
@@ -223,7 +223,7 @@ class ServerUrlViewModelTest {
         assertFalse(viewModel.uiState.value.connectSuccess)
         verify(exactly = 0) { tokenStorage.saveServerUrl(any()) }
         verify(exactly = 0) { tokenStorage.clear() }
-        verify(exactly = 0) { authRepository.cancelPasswordChange() }
+        verify(exactly = 0) { authRepository.cancelSignIn() }
     }
 
     @Test

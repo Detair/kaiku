@@ -130,14 +130,13 @@ class LoginViewModel @Inject constructor(
     }
 
     /**
-     * Leaves this server: drops any in-flight login and pending password change
-     * (they belong to this server), clears everything typed and learned about it,
+     * Leaves this server: drops any in-flight login (it belongs to this server), clears everything typed and learned about it,
      * and asks the screen to open the server screen.
      */
     fun onChangeServerClicked() {
         probeJob?.cancel()
         loginJob?.cancel()
-        authRepository.cancelPasswordChange()
+        authRepository.cancelSignIn()
         _uiState.value = LoginUiState(changeServerRequested = true)
     }
 
@@ -154,7 +153,7 @@ class LoginViewModel @Inject constructor(
         _uiState.update { it.copy(password = password) }
     }
 
-    /** The typed password leaves the form once its sign-in is done (C4 keeps its own copy). */
+    /** The typed password leaves the form once its sign-in is done. */
     fun clearPassword() {
         _uiState.update { it.copy(password = "") }
     }

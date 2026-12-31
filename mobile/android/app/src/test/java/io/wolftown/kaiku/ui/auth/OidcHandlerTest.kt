@@ -47,7 +47,7 @@ class OidcHandlerTest {
     fun setUp() {
         Dispatchers.setMain(StandardTestDispatcher())
         every { tokenStorage.getServerUrl() } returns server
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.success(User("u-1", "anna", "Anna"))
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.success(User("u-1", "anna", "Anna"))
     }
 
     @After
@@ -81,8 +81,8 @@ class OidcHandlerTest {
         advanceUntilIdle()
 
         assertEquals(listOf("oidcStart:google"), api.calls)
-        coVerify(exactly = 0) { repo.completeAttempt(any(), any(), any()) }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        coVerify(exactly = 0) { repo.completeAttempt(any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         assertNull(v.state.value.formError)
         assertNull(v.state.value.screen)
     }

@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.auth
 
+import io.wolftown.kaiku.testutil.saveTokens
 import io.wolftown.kaiku.testutil.saveClaimed
 import io.wolftown.kaiku.testutil.markActive
 import io.mockk.every

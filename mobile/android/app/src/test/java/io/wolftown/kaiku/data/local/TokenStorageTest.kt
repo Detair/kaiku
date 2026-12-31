@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.data.local
 
+import io.wolftown.kaiku.testutil.saveTokens
 import io.wolftown.kaiku.testutil.InMemorySharedPreferences
 import io.wolftown.kaiku.testutil.ThrowingReadPreferences
 import org.junit.After
@@ -59,14 +60,6 @@ class TokenStorageTest {
         )
         storage.clear()
         assertTrue(callPartRan)
-    }
-
-    @Test
-    fun `storing a new session over a stored one runs the session end hook first`() {
-        val seen = mutableListOf<String?>()
-        io.wolftown.kaiku.data.session.SessionEndHook.install({ seen += storage.getRefreshToken() })
-        storage.saveTokens("access-2", "refresh-2", 900, "user-1")
-        assertEquals(listOf<String?>("refresh-1"), seen)
     }
 
     @Test

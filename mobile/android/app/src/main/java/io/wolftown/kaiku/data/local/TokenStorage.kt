@@ -9,7 +9,7 @@ import javax.inject.Inject
 /**
  * Persists the session tokens.
  *
- * All token writers ([saveTokens], [saveTokensIfRefreshTokenIs], [clear],
+ * All token writers ([saveSession], [saveTokensIfRefreshTokenIs], [clear],
  * [clearIfRefreshTokenIs], [saveServerUrl]) are synchronized on this instance,
  * so the conditional variants used by the token refresh are atomic with respect
  * to login and logout.
@@ -228,22 +228,6 @@ class TokenStorage internal constructor(
 
     /** Changes on login, logout and server change; unchanged by a refresh rotation. */
     fun getSessionGeneration(): Long = sessionGeneration
-
-    /** Stores a new session (login). Starts a new session generation. */
-    @Synchronized
-    fun saveTokens(
-        accessToken: String,
-        refreshToken: String?,
-        expiresIn: Int,
-        userId: String
-    ) {
-        // A stored session is replaced: what belongs to it ends first, like at a removal.
-        if (prefs.contains(KEY_ACCESS_TOKEN) || prefs.contains(KEY_REFRESH_TOKEN)) SessionEndHook.beforeSessionEnds()
-        // Bump before writing, so a reader that sees the new tokens also sees the new generation.
-        sessionGeneration++
-        writeTokens(accessToken, refreshToken, expiresIn, userId)
-        sessionChanged()
-    }
 
     /**
      * Stores a new session together with the server it belongs to ([serverUrl]; null: the saved

@@ -53,7 +53,6 @@ import io.wolftown.kaiku.ui.auth.setup.SetupScanScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import io.wolftown.kaiku.navigation.PendingNavigationRules
-import io.wolftown.kaiku.ui.auth.ChangePasswordScreen
 import io.wolftown.kaiku.ui.auth.LoginScreen
 import io.wolftown.kaiku.ui.auth.RegisterScreen
 import io.wolftown.kaiku.ui.auth.ServerUrlScreen
@@ -237,9 +236,6 @@ fun KaikuNavGraph(
                                 popUpTo("login") { inclusive = true }
                             }
                         },
-                        onPasswordChangeRequired = {
-                            navController.navigate("change_password")
-                        },
                         onChangeServer = {
                             // Replace login so no screen below keeps the old server's state.
                             navController.navigate("server_url") {
@@ -247,17 +243,6 @@ fun KaikuNavGraph(
                             }
                         },
                         onSetUpPhone = { navController.navigate(SCAN_SETUP_ROUTE) },
-                    )
-                }
-
-                composable("change_password") {
-                    ChangePasswordScreen(
-                        onPasswordChanged = {
-                            navController.navigate("home") {
-                                popUpTo(0) { inclusive = true }
-                            }
-                        },
-                        onCancel = { navController.popBackStack() }
                     )
                 }
 
@@ -511,7 +496,7 @@ internal fun entryRoute(entry: AppEntry): String? = when (entry) {
 internal val SETUP_ROUTES = setOf(SCAN_SETUP_ROUTE, SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE)
 
 /** The routes of a sign-in without this phone's key, and of choosing its server. */
-internal val SIGN_IN_ROUTES = setOf("login", "register", "change_password", "server_url")
+internal val SIGN_IN_ROUTES = setOf("login", "register", "server_url")
 
 /** Every route a signed-out phone may be on. */
 internal val SIGNED_OUT_ROUTES = SIGN_IN_ROUTES + SETUP_ROUTES + CONFIRM_ROUTE

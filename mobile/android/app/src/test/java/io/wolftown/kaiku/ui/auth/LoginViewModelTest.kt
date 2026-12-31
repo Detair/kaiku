@@ -201,7 +201,7 @@ class LoginViewModelTest {
         assertEquals("", state.serverHost)
         assertNull(state.errorRes)
         // The pending password change and any sign-in in flight belong to the old server.
-        verify { authRepository.cancelPasswordChange() }
+        verify { authRepository.cancelSignIn() }
 
         vm.onChangeServerNavigated()
         assertFalse(vm.uiState.value.changeServerRequested)

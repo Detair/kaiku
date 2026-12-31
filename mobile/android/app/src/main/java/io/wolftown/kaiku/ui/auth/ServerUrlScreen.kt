@@ -102,9 +102,9 @@ class ServerUrlViewModel @Inject constructor(
                         _uiState.update { it.copy(isChecking = false, error = refusalText(why)) }
                         return@launch
                     }
-                    // Nothing from the old server may carry over: drop its pending
-                    // password change and any stored session, then save.
-                    authRepository.cancelPasswordChange()
+                    // Nothing from the old server may carry over: drop a sign-in still in
+                    // flight and any stored session, then save.
+                    authRepository.cancelSignIn()
                     tokenStorage.clear()
                     tokenStorage.saveServerUrl(address)
                     _uiState.update { it.copy(isChecking = false, connectSuccess = true) }

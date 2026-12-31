@@ -54,18 +54,6 @@ interface AuthApi {
      * goes to that origin instead of the configured server.
      */
     suspend fun authenticatedGetMe(accessToken: String, serverUrl: String? = null): User
-    /**
-     * C4: `POST /auth/me/password` on [serverUrl] (absolute) with an explicit
-     * bearer token that the auth interceptor never replaces (the session is not
-     * persisted while a forced change is pending). Throws [ApiException] on a
-     * non-2xx response; its [ApiException.code] carries the server error code.
-     */
-    suspend fun changePassword(
-        serverUrl: String,
-        accessToken: String,
-        currentPassword: String,
-        newPassword: String
-    )
     suspend fun getOidcProviders(): List<OidcProvider>
 }
 
@@ -86,15 +74,6 @@ private data class RefreshTokenRequest(
     val refreshToken: String
 ) {
     override fun toString(): String = "RefreshTokenRequest"
-}
-
-@Serializable
-private data class ChangePasswordRequest(
-    val currentPassword: String,
-    val newPassword: String,
-    val revokeOthers: Boolean
-) {
-    override fun toString(): String = "ChangePasswordRequest(revokeOthers=$revokeOthers)"
 }
 
 class AuthApiImpl @Inject constructor(
@@ -182,30 +161,6 @@ class AuthApiImpl @Inject constructor(
         }
 
         return response.body()
-    }
-
-    override suspend fun changePassword(
-        serverUrl: String,
-        accessToken: String,
-        currentPassword: String,
-        newPassword: String
-    ) {
-        val response = httpClient.post(serverUrl.trimEnd('/') + "/auth/me/password") {
-            attributes.put(KaikuHttpClient.SkipAuthInterceptor, true)
-            headers {
-                set(HttpHeaders.Authorization, "Bearer $accessToken")
-            }
-            setBody(ChangePasswordRequest(currentPassword, newPassword, revokeOthers = false))
-        }
-
-        if (!response.status.isSuccess()) {
-            val errorBody = runCatching { response.body<ApiErrorResponse>() }.getOrNull()
-            throw ApiException(
-                response.status,
-                errorBody?.message ?: "Password change failed",
-                code = errorBody?.error
-            )
-        }
     }
 
     override suspend fun getOidcProviders(): List<OidcProvider> {

@@ -9,7 +9,7 @@ data class AuthResponse(
     val expiresIn: Int,
     val tokenType: String,
     val setupRequired: Boolean = false,
-    /** C4: an admin-created account must choose its own password before using the API. */
+    /** Accepted and ignored: the server no longer asks for a password change after a sign-in. */
     val passwordChangeRequired: Boolean = false,
     /** C27: the session this response created or refreshed. */
     val sessionId: String? = null,

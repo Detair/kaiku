@@ -38,14 +38,14 @@ class AuthRepositoryAccountSwitchTest {
         var collected = 0
 
         // A password, phone or SSO attempt is never even collected while a session runs.
-        assertTrue(repository.completeAttempt("https://a.example.com", "pw") { collected++; session("b-access") }
+        assertTrue(repository.completeAttempt("https://a.example.com") { collected++; session("b-access") }
             .exceptionOrNull() is AlreadySignedInException)
         assertTrue(repository.installNativeSignIn(session("b-access"), "https://a.example.com").exceptionOrNull() is AlreadySignedInException)
         assertTrue(repository.register("b", "pw", null, null, "https://a.example.com").exceptionOrNull() is AlreadySignedInException)
 
         assertEquals(0, collected)
         coVerify(exactly = 0) { authApi.authenticatedGetMe(any(), any()) }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { tokenStorage.clear() }
         assertEquals(running, authState.session.value)
     }
@@ -59,10 +59,10 @@ class AuthRepositoryAccountSwitchTest {
             io.wolftown.kaiku.domain.model.User(id = "user-oidc", username = "o", displayName = "O")
         }
 
-        val result = repository.completeAttempt("https://a.example.com", null) { session("oidc-access") }
+        val result = repository.completeAttempt("https://a.example.com") { session("oidc-access") }
 
         assertTrue(result.exceptionOrNull() is IllegalStateException)
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         verify(exactly = 0) { tokenStorage.clear() }
         assertEquals("user-qr", (authState.session.value as AuthSession.LoggedIn).userId)
     }

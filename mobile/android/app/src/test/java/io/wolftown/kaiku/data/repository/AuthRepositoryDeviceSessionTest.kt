@@ -77,7 +77,6 @@ class AuthRepositoryDeviceSessionTest {
         assertEquals(AuthSession.LoggedOut, authState.session.value)
         assertNull(serverUrl)
         assertNull(savedAccess)
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
         verify(exactly = 0) { tokenStorage.saveServerUrl(any()) }
         coVerify { authApi.logoutSession(origin, "device-access", "device-refresh") }
     }
@@ -175,7 +174,7 @@ class AuthRepositoryDeviceSessionTest {
 
     @Test fun `a device sign-in supersedes a sign-in still in flight and is never wiped by it`() = runTest {
         coEvery { authApi.authenticatedGetMe("device-access", origin) } returns alice
-        val result = repository.completeAttempt(origin, null) {
+        val result = repository.completeAttempt(origin) {
             // While the attempt is collected, the key signs in (e.g. from a notification).
             val start = repository.beginDeviceSignIn(origin)!!
             assertTrue(repository.installDeviceSession(auth, "u1", start).isSuccess)
@@ -196,13 +195,13 @@ class AuthRepositoryDeviceSessionTest {
     }
 
     @Test fun `a collected session that is not installed is ended on its server`() = runTest {
-        val result = repository.completeAttempt(origin, null) {
+        val result = repository.completeAttempt(origin) {
             serverUrl = "https://other.example.org" // the person changed the server meanwhile
             AuthResponse(accessToken = "attempt-access", refreshToken = "attempt-refresh", expiresIn = 900, tokenType = "Bearer")
         }
         assertTrue(result.isFailure)
         coVerify { authApi.logoutSession(origin, "attempt-access", "attempt-refresh") }
-        verify(exactly = 0) { tokenStorage.saveTokens("attempt-access", any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), "attempt-access", any(), any(), any()) }
     }
 
     @Test fun `ending the replaced session survives a cancelled caller`() = runTest {
@@ -232,11 +231,11 @@ class AuthRepositoryDeviceSessionTest {
     @Test fun `a collected session whose profile load fails is ended`() = runTest {
         coEvery { authApi.authenticatedGetMe("attempt-access", origin) } throws IOException("offline")
 
-        val result = repository.completeAttempt(origin, null) { attemptAuth }
+        val result = repository.completeAttempt(origin) { attemptAuth }
 
         assertTrue(result.exceptionOrNull() is IOException)
         coVerify(exactly = 1) { authApi.logoutSession(origin, "attempt-access", "attempt-refresh") }
-        verify(exactly = 0) { tokenStorage.saveTokens("attempt-access", any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), "attempt-access", any(), any(), any()) }
     }
 
     @Test fun `a collected session cancelled while its profile loads is ended`() = runTest {
@@ -246,17 +245,17 @@ class AuthRepositoryDeviceSessionTest {
             kotlinx.coroutines.awaitCancellation()
         }
 
-        val job = launch { repository.completeAttempt(origin, null) { attemptAuth } }
+        val job = launch { repository.completeAttempt(origin) { attemptAuth } }
         loading.await()
         job.cancel()
         job.join()
 
         coVerify(exactly = 1) { authApi.logoutSession(origin, "attempt-access", "attempt-refresh") }
-        verify(exactly = 0) { tokenStorage.saveTokens("attempt-access", any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), "attempt-access", any(), any(), any()) }
     }
 
     @Test fun `a collect that fails mints nothing and ends nothing`() = runTest {
-        val result = repository.completeAttempt(origin, null) { throw IOException("offline") }
+        val result = repository.completeAttempt(origin) { throw IOException("offline") }
 
         assertTrue(result.isFailure)
         coVerify(exactly = 0) { authApi.logoutSession(any(), any(), any()) }
@@ -308,7 +307,7 @@ class AuthRepositoryDeviceSessionTest {
         val created = f.repo.create(record) {
             // The check runs; a sign-in completes on another thread right now.
             install = Thread {
-                kotlinx.coroutines.runBlocking { repository.completeAttempt(origin, null) { attemptAuth } }
+                kotlinx.coroutines.runBlocking { repository.completeAttempt(origin) { attemptAuth } }
                 finished.countDown()
             }.also { it.start() }
             installedDuringCreate = finished.await(1, java.util.concurrent.TimeUnit.SECONDS)

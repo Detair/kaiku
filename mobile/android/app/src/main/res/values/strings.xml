@@ -117,18 +117,7 @@
     <string name="auth_server_unreachable">Couldn\'t reach that server. Check the address and your connection.</string>
 
     <!-- Forced password change (first sign-in) -->
-    <string name="auth_forced_change_title">Choose your own password</string>
-    <string name="auth_forced_change_intro">You signed in with a temporary password. Choose your own password to continue.</string>
-    <string name="auth_forced_change_new_password">New password</string>
-    <string name="auth_forced_change_confirm_password">Confirm new password</string>
-    <string name="auth_password_requirements">At least 8 characters</string>
-    <string name="auth_forced_change_submit">Save password</string>
     <string name="auth_back_to_sign_in">Back to sign in</string>
-    <string name="auth_forced_change_length">The password must be 8 to 128 characters.</string>
-    <string name="auth_forced_change_mismatch">The passwords do not match.</string>
-    <string name="auth_forced_change_same_as_temporary">Choose a password that differs from the temporary one.</string>
-    <string name="auth_password_change_expired">Your sign-in has expired. Go back and sign in again.</string>
-    <string name="auth_forced_change_failed">Could not save the password. Please try again.</string>
 
     <!-- Chat -->
     <string name="chat_load_earlier">Load earlier messages</string>

@@ -41,6 +41,7 @@ class AuthRepositoryLoginRaceTest {
     private val authApi: AuthApi = mockk()
     private val tokenStorage: TokenStorage = mockk(relaxed = true) {
         every { getServerUrl() } answers { serverUrl }
+        every { saveSession(any(), any(), any(), any(), any()) } returns true
     }
 
     // UnconfinedTestDispatcher drives AuthState's stateIn synchronously (see app/src/test/AGENTS.md).
@@ -59,13 +60,13 @@ class AuthRepositoryLoginRaceTest {
         coEvery { authApi.authenticatedGetMe(any(), any()) } returns
             User(id = "user-a", username = "anna", displayName = "Anna")
 
-        val result = repository.completeAttempt("https://a.example.com", "pw") {
+        val result = repository.completeAttempt("https://a.example.com") {
             serverUrl = "https://b.example.com" // the user switched servers meanwhile
             response("access-a")
         }
 
         assertTrue(result.isFailure)
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         assertEquals(AuthSession.LoggedOut, authState.session.value)
     }
 
@@ -74,15 +75,15 @@ class AuthRepositoryLoginRaceTest {
         coEvery { authApi.authenticatedGetMe("access-new", any()) } returns
             User(id = "user-new", username = "new", displayName = "New")
 
-        val result = repository.completeAttempt("https://a.example.com", "pw") {
+        val result = repository.completeAttempt("https://a.example.com") {
             // A newer sign-in completes while the old collect is still in flight...
-            assertTrue(repository.completeAttempt("https://a.example.com", "pw") { response("access-new") }.isSuccess)
+            assertTrue(repository.completeAttempt("https://a.example.com") { response("access-new") }.isSuccess)
             // ...then the old one fails.
             throw IOException("timeout")
         }
 
         assertTrue(result.isFailure)
-        verify(exactly = 1) { tokenStorage.saveTokens("access-new", "refresh-access-new", 900, "user-new") }
+        verify(exactly = 1) { tokenStorage.saveSession(any(), "access-new", "refresh-access-new", 900, "user-new") }
         verify(exactly = 0) { tokenStorage.clear() }
         assertEquals("user-new", (authState.session.value as AuthSession.LoggedIn).userId)
     }
@@ -119,7 +120,7 @@ class AuthRepositoryLoginRaceTest {
         // On a real dispatcher: the bounded best-effort logout's timeout must run on the real clock,
         // as the mock engine answers on real threads (on the test's virtual clock it can lapse at once).
         val result = withContext(Dispatchers.Default) {
-            realRepository.completeAttempt("https://a.example.com", null) { attempts.collect("a-1", "verifier") }
+            realRepository.completeAttempt("https://a.example.com") { attempts.collect("a-1", "verifier") }
         }
 
         assertTrue(result.isFailure)
@@ -130,7 +131,7 @@ class AuthRepositoryLoginRaceTest {
         assertTrue(logouts.isNotEmpty() && logouts.all { it.second == "/auth/logout" })
         assertEquals("Bearer access-a", logouts.first().third)
         verify(exactly = 0) { tokenStorage.clear() }
-        verify(exactly = 0) { tokenStorage.saveTokens(any(), any(), any(), any()) }
+        verify(exactly = 0) { tokenStorage.saveSession(any(), any(), any(), any(), any()) }
         assertEquals(AuthSession.LoggedOut, authState.session.value)
     }
 }

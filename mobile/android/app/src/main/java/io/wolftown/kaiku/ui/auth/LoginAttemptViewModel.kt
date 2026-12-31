@@ -74,8 +74,6 @@ data class LoginAttemptState(
     /** `TOO_MANY_ATTEMPTS` with `Retry-After`: "Try again in N minutes" instead of [formError]. */
     val retryMinutes: Int? = null,
     val signedIn: Boolean = false,
-    /** C4: the collected session must choose its own password first. */
-    val passwordChangeRequired: Boolean = false,
 )
 
 /**
@@ -127,15 +125,14 @@ class LoginAttemptViewModel @Inject constructor(
     }
 
     /** What a password or SSO start sends before its [LoginStep] arrives. */
-    private class PendingStart(val secret: AttemptSecret, val via: AttemptVia, val serverUrl: String, val password: String?)
+    private class PendingStart(val secret: AttemptSecret, val via: AttemptVia, val serverUrl: String)
 
-    /** The attempt on screen. [password] only for a password attempt (C4). */
+    /** The attempt on screen. */
     private class Attempt(
         val id: String,
         val secret: AttemptSecret,
         val via: AttemptVia,
         val serverUrl: String,
-        val password: String?,
     ) {
         var expiresAt: Instant = Instant.MAX
         var totpAvailable = false
@@ -179,7 +176,7 @@ class LoginAttemptViewModel @Inject constructor(
         val secret = AttemptSecret.create()
         begin {
             val attempt = api.createQr(secret.challenge)
-            val a = Attempt(attempt.attemptId, secret, AttemptVia.OTHER_PHONE, server, null)
+            val a = Attempt(attempt.attemptId, secret, AttemptVia.OTHER_PHONE, server)
             current = a
             showQr(a, attempt)
         }
@@ -190,7 +187,7 @@ class LoginAttemptViewModel @Inject constructor(
         val server = tokenStorage.getServerUrl() ?: return formFailure(IllegalStateException("no server"))
         val secret = AttemptSecret.create()
         begin {
-            pendingStart = PendingStart(secret, AttemptVia.PASSWORD, server, password)
+            pendingStart = PendingStart(secret, AttemptVia.PASSWORD, server)
             applyStep(api.login(username, password, secret.challenge))
         }
     }
@@ -247,7 +244,7 @@ class LoginAttemptViewModel @Inject constructor(
             return
         }
         begin(map = AuthErrorMapper::oidc) {
-            pendingStart = PendingStart(secret, AttemptVia.OIDC, server, null)
+            pendingStart = PendingStart(secret, AttemptVia.OIDC, server)
             applyStep(api.exchangeOidc(callback.code, secret.verifier))
         }
     }
@@ -260,7 +257,7 @@ class LoginAttemptViewModel @Inject constructor(
     fun applyStep(step: LoginStep) {
         val start = pendingStart ?: return
         pendingStart = null
-        val a = Attempt(step.attempt.attemptId, start.secret, start.via, start.serverUrl, start.password)
+        val a = Attempt(step.attempt.attemptId, start.secret, start.via, start.serverUrl)
         current = a
         when (step.status) {
             LoginStepStatus.CONFIRMATION_REQUIRED -> showQr(a, step.attempt)
@@ -291,7 +288,7 @@ class LoginAttemptViewModel @Inject constructor(
         _state.update { it.copy(busy = true) }
         stepJob?.cancel()
         stepJob = viewModelScope.launch {
-            val result = authRepository.completeAttempt(a.serverUrl, a.password) { api.totp(a.id, a.secret.verifier, digits) }
+            val result = authRepository.completeAttempt(a.serverUrl) { api.totp(a.id, a.secret.verifier, digits) }
             finish(a, result, totp = true)
         }
     }
@@ -307,11 +304,6 @@ class LoginAttemptViewModel @Inject constructor(
         dropAttempt()
         oidcSecret = null
         _state.update { it.copy(screen = null, busy = false) }
-    }
-
-    /** Called once the screen has navigated to `change_password`. */
-    fun onPasswordChangeNavigated() {
-        _state.update { it.copy(passwordChangeRequired = false) }
     }
 
     fun clearError() {
@@ -435,7 +427,7 @@ class LoginAttemptViewModel @Inject constructor(
         var tries = 0
         var result: Result<User>
         while (true) {
-            result = authRepository.completeAttempt(a.serverUrl, a.password) { api.collect(a.id, a.secret.verifier) }
+            result = authRepository.completeAttempt(a.serverUrl) { api.collect(a.id, a.secret.verifier) }
             val e = result.exceptionOrNull()
             if (e !is IOException || ++tries >= COLLECT_TRIES || current !== a) break
             delay(retryDelayMs(tries - 1))
@@ -450,10 +442,6 @@ class LoginAttemptViewModel @Inject constructor(
             e == null -> {
                 current = null
                 _state.update { it.copy(screen = null, busy = false, signedIn = true) }
-            }
-            e is PasswordChangeRequiredException -> {
-                current = null
-                _state.update { it.copy(screen = null, busy = false, passwordChangeRequired = true) }
             }
             // This phone is a key for another server: the attempt ends and says why.
             !totp && e is io.wolftown.kaiku.data.repository.KeyOnOtherServerException -> {

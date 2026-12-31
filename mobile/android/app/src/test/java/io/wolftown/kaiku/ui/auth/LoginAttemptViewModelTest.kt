@@ -46,16 +46,16 @@ class LoginAttemptViewModelTest {
     private val tokenStorage: TokenStorage = mockk(relaxed = true)
     private val repo: AuthRepository = mockk(relaxed = true)
     private val user = User("u-1", "anna", "Anna")
-    /** Every session [AuthRepository.completeAttempt] was asked to install, with the typed password it got. */
-    private val installs = mutableListOf<Pair<AuthResponse, String?>>()
+    /** Every session [AuthRepository.completeAttempt] was asked to install. */
+    private val installs = mutableListOf<AuthResponse>()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(StandardTestDispatcher())
         every { tokenStorage.getServerUrl() } returns server
-        coEvery { repo.completeAttempt(any(), any(), any()) } coAnswers {
-            val collect = thirdArg<suspend () -> AuthResponse>()
-            installs += collect() to secondArg<String?>()
+        coEvery { repo.completeAttempt(any(), any()) } coAnswers {
+            val collect = secondArg<suspend () -> AuthResponse>()
+            installs += collect()
             Result.success(user)
         }
     }
@@ -112,8 +112,7 @@ class LoginAttemptViewModelTest {
         assertEquals(listOf("login:anna", "poll:a-pw", "totp:a-pw:123456"), api.calls)
         assertEquals(1, api.verifiers.toSet().size)
         assertTrue(v.state.value.signedIn)
-        // The typed password stays with the attempt (C4: a forced change needs it).
-        assertEquals("pw", installs.single().second)
+        assertEquals(1, installs.size)
     }
 
     @Test fun `phone not at hand is only offered with totp`() = runTest {
@@ -128,7 +127,7 @@ class LoginAttemptViewModelTest {
 
     @Test fun `a wrong totp code stays on the code step`() = runTest {
         api.loginStep = LoginStep(LoginStepStatus.TOTP_REQUIRED, attempt("a-pw", "password"))
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(apiError(401, "INVALID_MFA"))
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(apiError(401, "INVALID_MFA"))
         val v = vm()
         v.signInWithPassword("anna", "pw")
         advanceUntilIdle()
@@ -136,7 +135,7 @@ class LoginAttemptViewModelTest {
         advanceUntilIdle()
         assertEquals(LoginAttemptUi.Totp(error = R.string.auth_login_mfa_invalid), v.state.value.screen)
 
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(apiError(403, "TOTP_UNAVAILABLE"))
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(apiError(403, "TOTP_UNAVAILABLE"))
         v.submitTotp("111111")
         advanceUntilIdle()
         assertEquals(LoginAttemptUi.Totp(error = R.string.auth_totp_unavailable), v.state.value.screen)
@@ -162,7 +161,6 @@ class LoginAttemptViewModelTest {
 
         assertEquals(1, api.calls.count { it == "collect:a-qr" })
         assertEquals(1, installs.size)
-        assertNull(installs.single().second)
         assertTrue(v.state.value.signedIn)
         assertEquals(s256(api.verifiers.first()), api.challenges.single())
     }
@@ -216,7 +214,7 @@ class LoginAttemptViewModelTest {
         val after = api.calls.size
         advanceTimeBy(60_000)
         assertEquals(after, api.calls.size)
-        coVerify(exactly = 0) { repo.completeAttempt(any(), any(), any()) }
+        coVerify(exactly = 0) { repo.completeAttempt(any(), any()) }
     }
 
     @Test fun `neutral answer text for INVALID_CREDENTIALS`() = runTest {
@@ -319,7 +317,7 @@ class LoginAttemptViewModelTest {
     /** A sign-in refused because this phone is a key for another server says so, on the code step and at the end. */
     @Test fun `a sign-in refused for a key on another server says why`() = runTest {
         api.loginStep = LoginStep(LoginStepStatus.TOTP_REQUIRED, attempt("a-pw", "password"))
-        coEvery { repo.completeAttempt(any(), any(), any()) } returns Result.failure(io.wolftown.kaiku.data.repository.KeyOnOtherServerException())
+        coEvery { repo.completeAttempt(any(), any()) } returns Result.failure(io.wolftown.kaiku.data.repository.KeyOnOtherServerException())
         val v = vm()
         v.signInWithPassword("anna", "pw")
         advanceUntilIdle()

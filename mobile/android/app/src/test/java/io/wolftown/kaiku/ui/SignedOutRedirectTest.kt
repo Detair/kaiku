@@ -10,7 +10,7 @@ import org.junit.Test
 class SignedOutRedirectTest {
 
     private val routes = listOf(
-        "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
+        "server_url", "login", "register", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
         SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE, "home", "settings", SECURITY_SETTINGS_ROUTE,
     )
 
@@ -38,7 +38,7 @@ class SignedOutRedirectTest {
     @Test fun `a signed-out phone leaves every screen that needs a session`() {
         for (route in routes) {
             val allowed = route in setOf(
-                "server_url", "login", "register", "change_password", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
+                "server_url", "login", "register", SCAN_SETUP_ROUTE, CONFIRM_ROUTE,
                 SETUP_FLOW_ROUTE, SETUP_PENDING_ROUTE,
             )
             assertEquals(route, !allowed, needsSignIn(AuthSession.LoggedOut, route))
