@@ -7,8 +7,10 @@ passkey), and the member signs in with it.
 
 ## 1. Keep registration closed
 
-Leave the registration policy at `closed` or `invite_only` (server settings /
-setup), so strangers and bots cannot create accounts on their own.
+Leave the registration policy at `closed` (server settings / setup), so
+strangers and bots cannot create accounts on their own. Servers that still have
+the older value `invite_only` stored behave the same: nobody can register, and
+the app shows the policy as "Closed".
 Admin-created accounts work with every policy; `POST /auth/register` stays
 rejected unless the policy is `open`. The one exception is the first account of
 a server, which needs the one-time server setup code (see

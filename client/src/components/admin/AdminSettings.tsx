@@ -57,6 +57,9 @@ interface SettingsState {
   success: string | null;
 }
 
+/** Only `open` lets anyone register; an older `invite_only` refuses like `closed`. */
+const effectivePolicy = (policy: string) => (policy === "open" ? "open" : "closed");
+
 const AdminSettings: Component = () => {
   const [state, setState] = createStore<SettingsState>({
     authMethods: { local: true, oidc: false },
@@ -100,7 +103,7 @@ const AdminSettings: Component = () => {
       if (thisLoad !== currentLoad) return;
       setState({
         authMethods: settings.auth_methods,
-        registrationPolicy: settings.registration_policy,
+        registrationPolicy: effectivePolicy(settings.registration_policy),
         providers,
         load: "loaded",
       });
@@ -141,7 +144,7 @@ const AdminSettings: Component = () => {
       });
       setState({
         authMethods: result.auth_methods,
-        registrationPolicy: result.registration_policy,
+        registrationPolicy: effectivePolicy(result.registration_policy),
         success: t("admin.settings.saved"),
       });
       setTimeout(() => setState({ success: null }), 3000);
@@ -417,11 +420,6 @@ const AdminSettings: Component = () => {
               <For
                 each={[
                   { value: "open", label: "Open", desc: "Anyone can register" },
-                  {
-                    value: "invite_only",
-                    label: "Invite Only",
-                    desc: "Requires invitation",
-                  },
                   {
                     value: "closed",
                     label: "Closed",

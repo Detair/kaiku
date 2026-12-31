@@ -203,11 +203,12 @@ describe("Login", () => {
     await waitFor(() => expect(document.querySelector('a[href^="/register"]')).not.toBeNull());
   });
 
-  it("register link shown for invite-only server when arriving with an invite", async () => {
+  it("register link hidden for invite-only server, also when arriving with an invite", async () => {
     settingsMock.mockResolvedValue(serverSettings("invite_only"));
     window.history.pushState({}, "", "/?returnUrl=" + encodeURIComponent("/invite/AbCd1234"));
     await renderLogin();
-    await waitFor(() => expect(document.querySelector('a[href^="/register"]')).not.toBeNull());
+    await waitFor(() => expect(settingsMock).toHaveResolved());
+    expect(document.querySelector('a[href^="/register"]')).toBeNull();
     window.history.pushState({}, "", "/");
   });
 
@@ -225,7 +226,7 @@ describe("Login", () => {
   });
 
   it("register link carries the invite returnUrl", async () => {
-    settingsMock.mockResolvedValue(serverSettings("invite_only"));
+    settingsMock.mockResolvedValue(serverSettings("open"));
     window.history.pushState({}, "", "/?returnUrl=" + encodeURIComponent("/invite/AbCd1234"));
     await renderLogin();
     await waitFor(() => {
@@ -235,12 +236,13 @@ describe("Login", () => {
     window.history.pushState({}, "", "/");
   });
 
-  it("malformed percent in returnUrl does not throw and hides the invite link", async () => {
-    settingsMock.mockResolvedValue(serverSettings("invite_only"));
+  it("malformed percent in returnUrl does not throw and is not passed on", async () => {
+    settingsMock.mockResolvedValue(serverSettings("open"));
     window.history.pushState({}, "", "/?returnUrl=%25ZZ%E0%A4%A");
     await renderLogin();
-    await waitFor(() => expect(settingsMock).toHaveResolved());
-    expect(document.querySelector('a[href^="/register"]')).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector('a[href^="/register"]')?.getAttribute("href")).toBe("/register"),
+    );
     window.history.pushState({}, "", "/");
   });
 });

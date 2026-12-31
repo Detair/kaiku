@@ -141,7 +141,7 @@ const Register: Component = () => {
   const showLocalRegister = () => {
     const s = settings();
     return (
-      !s || needsSetupCode() || (s.auth_methods.local && s.registration_policy !== "closed")
+      !s || needsSetupCode() || (s.auth_methods.local && s.registration_policy === "open")
     );
   };
 
