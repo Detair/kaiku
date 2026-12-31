@@ -430,22 +430,6 @@ impl RateLimiter {
         }
     }
 
-    /// Clears the failed auth counter and block for an IP.
-    ///
-    /// Useful when a user successfully authenticates to reset their failure count.
-    #[tracing::instrument(skip(self))]
-    pub async fn clear_failed_auth(&self, ip: &str) -> Result<(), RateLimitError> {
-        let failed_key = self.build_key("failed_auth", ip);
-        let block_key = self.build_key("blocked", ip);
-
-        // Delete both keys (ignoring errors for individual deletes)
-        let _ = self.redis.del::<(), _>(&failed_key).await;
-        let _ = self.redis.del::<(), _>(&block_key).await;
-
-        debug!(ip = %ip, "Cleared failed auth state");
-        Ok(())
-    }
-
     /// Returns the configuration for this rate limiter.
     pub fn config(&self) -> &RateLimitConfig {
         &self.config

@@ -213,7 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - After signing in with a passkey in the browser, the long-lived session key only ever goes into the protected cookie, whatever the request says about its client. Only the Android app, recognised by its signature, gets it in the answer.
 - Cancelling a set-up link now needs a full sign-in, like creating one.
-- The limit on wrong passwords per address now starts over only after a finished password sign-in, no longer after a right password that was never confirmed.
+- A successful sign-in no longer resets the count of wrong passwords of its address. The count and a block end by themselves when their time is up; the separate count of each account still starts over with that account's successful sign-in.
 - For a sign-in provider that Kaiku sets up from its issuer address (OpenID Connect discovery), the identity now always comes from the signed ID token, and the provider's user info must name the same person. Such a provider needs the `openid` scope (the default). Providers with manual addresses, such as GitHub, are unchanged.
 - Switching off sign-in through providers also stops the provider sign-ins and links that are already on their way.
 - Unlinking a sign-in provider now ends at once the sign-ins that were made through it, and any that is still waiting for its confirmation. The security log says how many ended.

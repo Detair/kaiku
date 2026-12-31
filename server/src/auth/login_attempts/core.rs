@@ -620,8 +620,6 @@ async fn expire_row(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<()> {
 /// A collected attempt: the new session and the events to deliver.
 #[derive(Debug)]
 pub struct Collected {
-    /// The attempt's kind (its first factor).
-    pub kind: AttemptKind,
     pub issued: IssuedSession,
     pub password_change_required: bool,
     pub event_ids: Vec<Uuid>,
@@ -774,7 +772,6 @@ pub(crate) async fn mint(
             .fetch_one(&mut *conn)
             .await?;
     Ok(Collected {
-        kind: row.kind(),
         issued,
         password_change_required,
         event_ids,

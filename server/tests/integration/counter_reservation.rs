@@ -1470,14 +1470,15 @@ async fn recovery_oidc_second_store_down_uses_up_nothing(pool: PgPool) {
 // The address's count of wrong passwords
 // ---------------------------------------------------------------------------
 
-/// The wrong passwords counted for an address are cleared when a password
-/// sign-in is finished, not by a right password alone.
+/// A successful sign-in does not reset the address's count: after nine wrong
+/// passwords for other names and an own finished sign-in, the next wrong one
+/// blocks the address.
 #[sqlx::test]
-async fn an_address_is_cleared_by_a_finished_sign_in(pool: PgPool) {
-    use vc_server::ratelimit::FailedAuthConfig;
+async fn a_sign_in_keeps_the_address_count(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let (user, name) = password_user(&pool, PASSWORD).await;
     let totp = enable_totp(&pool, &app.config, user, &name).await;
+    // Only the route's own request limit is raised; ten failures block.
     let router = router_with_limits(
         &app,
         RateLimits {
@@ -1485,64 +1486,45 @@ async fn an_address_is_cleared_by_a_finished_sign_in(pool: PgPool) {
                 requests: 100_000,
                 window_secs: 60,
             },
-            failed_auth: FailedAuthConfig {
-                max_failures: 3,
-                block_duration_secs: 60,
-                window_secs: 60,
-            },
             ..RateLimits::default()
         },
     )
     .await;
-    // Another name per try, so no account's own delay interferes.
-    let wrong = |ip: String| {
-        let router = router.clone();
-        async move {
-            let nobody = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
-            send(&router, login_request(&nobody, "wrong-password-1", &ip))
-                .await
-                .0
-        }
-    };
-    let native_login = |ip: String| {
-        let (verifier, challenge) = super::login_attempts::verifier_pair();
-        let req = peer_request(Method::POST, "/auth/login")
-            .header("Content-Type", "application/json")
-            .header("X-Kaiku-Client", "desktop")
-            .header("X-Forwarded-For", ip)
-            .body(Body::from(
-                json!({"username": name, "password": PASSWORD, "client_challenge": challenge})
-                    .to_string(),
-            ))
-            .unwrap();
-        let router = router.clone();
-        async move {
-            let (s, step, _) = send(&router, req).await;
-            assert_eq!(s, 202, "{step}");
-            (attempt_id(&step["attempt"]), verifier)
-        }
-    };
-
-    // A right password in between leaves the count: the third wrong one blocks.
     let ip = client_ip(1);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    native_login(ip.clone()).await;
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip.clone()).await, 429, "blocked");
+    // Another name per try, so no account's own delay interferes.
+    let wrong = || {
+        let nobody = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let request = login_request(&nobody, "wrong-password-1", &ip);
+        let router = router.clone();
+        async move { send(&router, request).await.0 }
+    };
+    for n in 1..=9 {
+        assert_eq!(wrong().await, 401, "try {n}");
+    }
 
-    // A finished sign-in clears it.
-    let ip = client_ip(2);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    let (id, verifier) = native_login(ip.clone()).await;
-    let mut req = totp_request(&id, &verifier, &totp.generate_current().to_string());
-    req.headers_mut()
+    let (verifier, challenge) = super::login_attempts::verifier_pair();
+    let request = peer_request(Method::POST, "/auth/login")
+        .header("Content-Type", "application/json")
+        .header("X-Kaiku-Client", "desktop")
+        .header("X-Forwarded-For", &ip)
+        .body(Body::from(
+            json!({"username": name, "password": PASSWORD, "client_challenge": challenge})
+                .to_string(),
+        ))
+        .unwrap();
+    let (s, step, _) = send(&router, request).await;
+    assert_eq!(s, 202, "{step}");
+    let mut request = totp_request(
+        &attempt_id(&step["attempt"]),
+        &verifier,
+        &totp.generate_current().to_string(),
+    );
+    request
+        .headers_mut()
         .insert("X-Forwarded-For", ip.parse().unwrap());
-    let (s, b, _) = send(&router, req).await;
+    let (s, b, _) = send(&router, request).await;
     assert_eq!(s, 200, "{b}");
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip.clone()).await, 401);
-    assert_eq!(wrong(ip).await, 429, "counted from zero");
+
+    assert_eq!(wrong().await, 401, "the tenth is still checked");
+    assert_eq!(wrong().await, 429, "and blocks the address");
 }
