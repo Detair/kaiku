@@ -6,10 +6,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.wolftown.kaiku.data.call.CallController
 import io.wolftown.kaiku.data.call.CallState
 import io.wolftown.kaiku.ui.call.CallIntents
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 import android.content.Intent
 import android.os.Bundle
@@ -30,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import androidx.navigation.compose.rememberNavController
@@ -53,6 +52,7 @@ import io.wolftown.kaiku.ui.shared.LocalServerBaseUrl
 import io.wolftown.kaiku.data.auth.KeyStorageGate
 import io.wolftown.kaiku.data.auth.OwedWriter
 import io.wolftown.kaiku.ui.auth.KeyStorageUnreadable
+import io.wolftown.kaiku.ui.auth.StorageGateRetry
 import io.wolftown.kaiku.ui.auth.setup.SetupOwner
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -118,17 +118,21 @@ class MainActivity : FragmentActivity() {
             setContent {
                 // Why it is closed can change at "Try again" (read again, or a write still fails).
                 var problem by remember { mutableStateOf(keyStorage.problem()) }
+                val scope = rememberCoroutineScope()
+                val retry = remember {
+                    StorageGateRetry(
+                        retry = keyStorage::retry,
+                        onOpen = ::recreate,
+                        onClosed = { problem = keyStorage.problem() },
+                    )
+                }
                 LaunchedEffect(Unit) {
                     for (ms in KeyStorageGate.RETRY_AFTER_MS) {
                         delay(ms)
-                        if (withContext(Dispatchers.IO) { keyStorage.retry() }) {
-                            recreate()
-                            break
-                        }
-                        problem = keyStorage.problem()
+                        retry.attempt()
                     }
                 }
-                KeyStorageUnreadable(problem, onRetry = { if (keyStorage.retry()) recreate() else problem = keyStorage.problem() })
+                KeyStorageUnreadable(problem, working = retry.running, onRetry = { scope.launch { retry.attempt() } })
             }
             return
         }
