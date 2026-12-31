@@ -51,12 +51,11 @@ pub struct RegisterRequest {
     pub setup_code: Option<String>,
 }
 
+// Only the server: nothing a person typed goes to a log.
 impl std::fmt::Debug for RegisterRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RegisterRequest")
             .field("server_url", &self.server_url)
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
             .finish_non_exhaustive()
     }
 }

@@ -18,13 +18,12 @@ pub struct LoginRequest {
     pub password: String,
 }
 
+// Neither the typed name (people type passwords into that box) nor the password.
 impl std::fmt::Debug for LoginRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoginRequest")
             .field("server_url", &self.server_url)
-            .field("username", &self.username)
-            .field("password", &"[REDACTED]")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -35,7 +34,7 @@ pub async fn login(
     state: State<'_, AppState>,
     request: LoginRequest,
 ) -> Result<serde_json::Value, String> {
-    info!("Attempting login for user: {}", request.username);
+    info!("Attempting to sign in");
     state
         .session
         .login(&request.server_url, &request.username, &request.password)
@@ -50,7 +49,7 @@ pub async fn register(
     state: State<'_, AppState>,
     request: RegisterRequest,
 ) -> Result<serde_json::Value, String> {
-    info!("Attempting registration for user: {}", request.username);
+    info!("Attempting to register");
     state
         .session
         .register(request)
@@ -208,4 +207,34 @@ pub async fn oidc_link_identity(
     .await?;
     info!("OIDC identity linked: {}", provider_slug);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a person types when signing in or registering is in no log line
+    /// of these commands and in no debug output of their requests.
+    #[test]
+    fn typed_names_and_passwords_are_not_logged() {
+        let login: LoginRequest = serde_json::from_value(serde_json::json!({
+            "server_url": "https://chat.example", "username": "typed-name", "password": "typed-pw"
+        }))
+        .unwrap();
+        let register: RegisterRequest = serde_json::from_value(serde_json::json!({
+            "server_url": "https://chat.example", "username": "typed-name", "password": "typed-pw",
+            "email": "typed-mail", "display_name": "typed-display", "setup_code": "typed-code"
+        }))
+        .unwrap();
+        for shown in [format!("{login:?}"), format!("{register:?}")] {
+            assert!(shown.contains("https://chat.example"), "{shown}");
+            assert!(!shown.contains("typed"), "{shown}");
+        }
+        let source = include_str!("auth.rs");
+        let commands = source.split("mod tests").next().unwrap();
+        for call in commands.split("info!(").skip(1) {
+            let arguments = call.split(");").next().unwrap();
+            assert!(!arguments.contains("request"), "{arguments}");
+        }
+    }
 }

@@ -17,7 +17,7 @@ use url::Url;
 
 use super::oidc_delivery::{endpoint, provider_url, FAILED};
 use super::oidc_loopback::{self, LinkCallback};
-use crate::session::{normalize_server_url, SessionManager};
+use crate::session::{normalize_server_url, SessionError, SessionManager};
 use crate::AuthState;
 
 /// The session that started the link is gone (also the server's code for an
@@ -134,12 +134,36 @@ async fn run(
         LinkCallback::Error(code) => return Err(code),
     };
 
-    // Only the session that started the link finishes it, at its server.
-    let now = LinkSession::current(session, auth)
+    // Only the session that started the link finishes it, at its server. Its
+    // access token can have expired while the browser was open: the server
+    // checks the bearer before it takes the code, so a 401 leaves the code
+    // unspent and one try with a refreshed token follows.
+    let mut now = still(session, auth, start).await?;
+    let mut answer = finish_link(&http, &now, &code).await?;
+    if answer.status() == reqwest::StatusCode::UNAUTHORIZED {
+        session.refresh().await.map_err(|e| match e {
+            SessionError::Expired => LINK_INVALID.to_string(),
+            e => e.to_string(),
+        })?;
+        now = still(session, auth, start).await?;
+        answer = finish_link(&http, &now, &code).await?;
+    }
+    if answer.status().is_success() {
+        return Ok(());
+    }
+    Err(refusal_code(answer, "Linking").await)
+}
+
+/// The current session, only while it is the one that started the link.
+async fn still(
+    session: &SessionManager,
+    auth: &RwLock<AuthState>,
+    start: &LinkSession,
+) -> Result<LinkSession, String> {
+    LinkSession::current(session, auth)
         .await
         .filter(|now| now.is_same(start))
-        .ok_or(LINK_INVALID)?;
-    finish_link(&http, &now, &code).await
+        .ok_or_else(|| LINK_INVALID.to_string())
 }
 
 /// Ask the session's server for the provider URL; it may answer `{"url"}` or
@@ -183,25 +207,19 @@ async fn start_link(
         .ok_or_else(|| FAILED.to_string())
 }
 
-/// Redeem the one-time link code; only then is the identity linked. A refusal
-/// fails with the server's bare code.
+/// Redeem the one-time link code; only then is the identity linked.
 async fn finish_link(
     http: &reqwest::Client,
     session: &LinkSession,
     code: &str,
-) -> Result<(), String> {
+) -> Result<reqwest::Response, String> {
     let url = endpoint(&session.server_url, &["auth", "me", "identities", "link"])?;
-    let response = http
-        .post(url)
+    http.post(url)
         .bearer_auth(&session.access_token)
         .json(&serde_json::json!({ "code": code }))
         .send()
         .await
-        .map_err(|e| format!("Failed to finish linking: {}", e.without_url()))?;
-    if response.status().is_success() {
-        return Ok(());
-    }
-    Err(refusal_code(response, "Linking").await)
+        .map_err(|e| format!("Failed to finish linking: {}", e.without_url()))
 }
 
 /// The server's bare error code of a refused request, or a plain sentence
@@ -360,6 +378,56 @@ mod tests {
         .await;
         assert_eq!(result, Ok(()));
         assert_eq!(*opened.lock().unwrap(), vec![IDP.to_string()]);
+    }
+
+    /// The access token expired while the browser was open: the last step is
+    /// repeated once with a refreshed token of the same session.
+    #[tokio::test]
+    async fn an_expired_token_is_refreshed_for_the_last_step() {
+        for renewed_is_accepted in [true, false] {
+            let server = server_of(ALICE).await;
+            let return_to = mount_start(&server, IDP).await;
+            Mock::given(method("POST"))
+                .and(path("/auth/refresh"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "access_token": "at-2", "refresh_token": "rt-2",
+                    "expires_in": 900, "token_type": "Bearer", "setup_required": false
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            if renewed_is_accepted {
+                Mock::given(method("POST"))
+                    .and(path(FINISH))
+                    .and(header("authorization", "Bearer at-2"))
+                    .respond_with(ResponseTemplate::new(204))
+                    .mount(&server)
+                    .await;
+            }
+            mount_finish(
+                &server,
+                ResponseTemplate::new(401).set_body_json(json!({ "error": "TOKEN_EXPIRED" })),
+            )
+            .await;
+            let m = manager();
+            sign_in(&m, &server, "at-1").await;
+            let result = link(&m, m.legacy_auth(), "kc", |_| {
+                come_back(&return_to, "link_code=one-time");
+                Ok(())
+            })
+            .await;
+            let want = if renewed_is_accepted {
+                Ok(())
+            } else {
+                Err("TOKEN_EXPIRED".to_string())
+            };
+            assert_eq!(result, want);
+            assert_eq!(
+                link_requests(&server).await,
+                [(AUTHORIZE, "at-1"), (FINISH, "at-1"), (FINISH, "at-2")]
+                    .map(|(p, t)| (p.to_string(), format!("Bearer {t}")))
+            );
+        }
     }
 
     #[tokio::test]
