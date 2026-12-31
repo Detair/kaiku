@@ -18,16 +18,21 @@ beforeEach(() => {
   api.mfaSetup.mockReset().mockResolvedValue({ secret: "S", qr_code_url: "otpauth://totp/x" });
   api.mfaVerify.mockReset();
   stepUp.mockClear();
+  onClose.mockClear();
+  onVerified.mockClear();
 });
 afterEach(cleanup);
 
+const onClose = vi.fn();
+const onVerified = vi.fn();
+
 async function toVerify() {
-  render(() => <MfaSetupModal onClose={vi.fn()} onComplete={vi.fn()} />);
+  render(() => <MfaSetupModal onClose={onClose} onVerified={onVerified} />);
   const next = (await screen.findByRole("button", { name: "Next" })) as HTMLButtonElement;
   await waitFor(() => expect(next.disabled).toBe(false));
   fireEvent.click(next);
-  fireEvent.input(screen.getByPlaceholderText("000000"), { target: { value: "123456" } });
-  fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+  fireEvent.input(screen.getByLabelText("Code"), { target: { value: "123456" } });
+  fireEvent.click(screen.getByRole("button", { name: "Check and turn on" }));
 }
 
 describe("MfaSetupModal step-up", () => {
@@ -41,9 +46,29 @@ describe("MfaSetupModal step-up", () => {
     expect(await screen.findByRole("button", { name: "Close" })).toBeTruthy();
   });
 
+  it("the last step names the place of the recovery codes and shows none", async () => {
+    api.mfaVerify.mockResolvedValue({ success: true, message: "ok" });
+    await toVerify();
+    expect(await screen.findByText("Your authenticator app is set up")).toBeTruthy();
+    expect(document.body.textContent).toContain('under "Recovery codes" in the security settings');
+    expect(document.body.textContent).not.toMatch(/backup codes/i);
+  });
+
+  it("reports the set-up as soon as the code is right, however the last step is left", async () => {
+    api.mfaVerify.mockResolvedValue({ success: true, message: "ok" });
+    await toVerify();
+    await screen.findByText("Your authenticator app is set up");
+    expect(onVerified).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+    expect(onVerified).toHaveBeenCalledTimes(1);
+  });
+
   it("a refused code shows our text, not the server's", async () => {
     api.mfaVerify.mockRejectedValue(new HttpError(400, "server says: bad", "INVALID_MFA_CODE"));
     await toVerify();
+    expect(onVerified).not.toHaveBeenCalled();
     await waitFor(() => expect(api.mfaVerify).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
     expect(document.body.textContent).not.toContain("server says");

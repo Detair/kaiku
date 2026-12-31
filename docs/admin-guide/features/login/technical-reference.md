@@ -249,7 +249,10 @@ The client class comes from `X-Kaiku-Client: desktop|android`; anything else is 
   (401 `INVALID_TOKEN`) → absolute cap / inactivity → generation logic.
 
 Clients serialise refreshes: a Web Lock (`kaiku-refresh`) across browser tabs, one Rust task on the
-desktop, a single flight on Android.
+desktop, a single flight on Android. In a browser the same lock is held while a sign-in finishes
+(from the request that sets the session cookie until the client has taken the new token) and while a
+sign-out is caught up on through the cookie, so none of them works with a cookie that is just being
+replaced.
 
 **Ending sessions** (`revocation::end_sessions_tx`, `end_all_sessions_tx`), inside the transaction
 of the change, after its locks and re-checks: set `ended_at` and `end_reason` (rows are kept 30
@@ -1760,13 +1763,14 @@ Coordinator and maintainer decisions recorded in the implementation notes:
 - **100 failures are decisive** (Codex r4 #1), section 13.
 - **`ACCOUNT_BANNED` after a correct password** with a second step is kept: a banned person is told
   so; wrong guesses still count. A wrong password still gets the neutral answer.
-- **Two sign-ins racing in one browser (accepted for v1.0, LP review round 2).** If an older
+- **Two sign-ins racing in one browser without Web Locks (accepted for v1.0, LP review round 2).**
+  With Web Locks they finish one after the other. Without them: if an older
   passkey sign-in's `/auth/passkeys/login/finish` answer arrives after a newer sign-in in the same
   browser has completed, its `Set-Cookie` overwrites the newer sign-in's refresh cookie. The client
   then ends the stale session (`endStaleSession`), so the newer session can no longer refresh and
   must sign in again when its access token expires, after at most 15 minutes. The stale session
   never stays live and no other account is adopted. Fable, Codex and Argon accepted this
-  availability limit for v1.0. Preventing it would need sign-ins serialised across all methods.
+  availability limit for v1.0.
 - **Refresh across tabs.** All tabs share one HttpOnly refresh cookie, and the client serialises
   refreshes with a Web Lock. In a browser without Web Locks, or when a lost refresh
   response is asked for again only after more than 120 s (a laptop put to sleep in that moment),

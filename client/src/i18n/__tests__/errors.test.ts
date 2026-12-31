@@ -10,7 +10,7 @@ describe("errorText", () => {
       err,
       "auth.login.failed",
       { INVALID_CREDENTIALS: "auth.login.neutralFailure" },
-      { 401: "auth.forcedChange.wrongTemporary" },
+      { 401: "auth.login.failed" },
     );
     expect(text).toBe("Wrong username or password, or password sign-in is not available for this account. Use a passkey or 'Sign in with phone', or ask an admin.");
   });

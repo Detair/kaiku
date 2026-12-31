@@ -73,6 +73,15 @@ pub async fn get_current_user(state: State<'_, AppState>) -> Result<SessionResto
     Ok(state.session.restore().await)
 }
 
+/// The person signs in instead of waiting for the restore: whatever it has
+/// brought or still brings is not used.
+#[command]
+pub async fn abandon_restore(state: State<'_, AppState>) -> Result<(), String> {
+    info!("Session restore given up for a sign-in");
+    state.session.abandon_restore().await;
+    Ok(())
+}
+
 /// Base URL and access token for webview-side requests (REST, uploads).
 #[command]
 pub async fn get_auth_info(state: State<'_, AppState>) -> Result<Option<AuthInfo>, String> {

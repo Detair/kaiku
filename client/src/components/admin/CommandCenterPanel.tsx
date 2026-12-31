@@ -46,6 +46,7 @@ import {
   setObsTimeRange,
 } from "@/stores/admin";
 import type { ObsTimeRange } from "@/lib/types";
+import { externalAddress } from "@/lib/sanitizer";
 import { t } from "@/i18n";
 import TableRowSkeleton from "./TableRowSkeleton";
 import {
@@ -59,14 +60,16 @@ import {
 // Helpers
 // ============================================================================
 
-function isSafeUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
+/** The page of one trace in Tempo, `null` without a usable Tempo address. */
+function tracePage(tempoUrl: string | null | undefined, traceId: string): string | null {
+  const base = webPage(tempoUrl);
+  return base && webPage(`${base.replace(/\/+$/, "")}/trace/${encodeURIComponent(traceId)}`);
+}
+
+/** The checked address of a web page, `null` for anything else (also mail). */
+function webPage(url: string | null | undefined): string | null {
+  const address = externalAddress(url);
+  return address !== null && /^https?:/.test(address) ? address : null;
 }
 
 // ============================================================================
@@ -1067,21 +1070,23 @@ const CommandCenterPanel: Component = () => {
                         <DurationBadge ms={trace.duration_ms} />
                       </div>
                       <Show
-                        when={isSafeUrl(adminState.obsLinks?.tempo_url)}
+                        when={tracePage(adminState.obsLinks?.tempo_url, trace.trace_id)}
                         fallback={
                           <span class="text-text-secondary font-mono truncate">
                             {trace.trace_id}
                           </span>
                         }
                       >
-                        <a
-                          href={`${adminState.obsLinks!.tempo_url}/trace/${encodeURIComponent(trace.trace_id)}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="text-accent-primary font-mono truncate hover:underline"
-                        >
-                          {trace.trace_id}
-                        </a>
+                        {(address) => (
+                          <a
+                            href={address()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            class="text-accent-primary font-mono truncate hover:underline"
+                          >
+                            {trace.trace_id}
+                          </a>
+                        )}
                       </Show>
                     </div>
                   )}
@@ -1120,49 +1125,57 @@ const CommandCenterPanel: Component = () => {
               External Tools
             </h3>
             <div class="flex flex-wrap gap-3">
-              <Show when={isSafeUrl(adminState.obsLinks!.grafana_url)}>
-                <a
-                  href={adminState.obsLinks!.grafana_url!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
-                >
-                  <ExternalLink class="w-4 h-4 text-orange-400" />
-                  Grafana
-                </a>
+              <Show when={webPage(adminState.obsLinks!.grafana_url)}>
+                {(address) => (
+                  <a
+                    href={address()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
+                  >
+                    <ExternalLink class="w-4 h-4 text-orange-400" />
+                    Grafana
+                  </a>
+                )}
               </Show>
-              <Show when={isSafeUrl(adminState.obsLinks!.tempo_url)}>
-                <a
-                  href={adminState.obsLinks!.tempo_url!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
-                >
-                  <ExternalLink class="w-4 h-4 text-text-primary" />
-                  Tempo
-                </a>
+              <Show when={webPage(adminState.obsLinks!.tempo_url)}>
+                {(address) => (
+                  <a
+                    href={address()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
+                  >
+                    <ExternalLink class="w-4 h-4 text-text-primary" />
+                    Tempo
+                  </a>
+                )}
               </Show>
-              <Show when={isSafeUrl(adminState.obsLinks!.loki_url)}>
-                <a
-                  href={adminState.obsLinks!.loki_url!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
-                >
-                  <ExternalLink class="w-4 h-4 text-text-primary" />
-                  Loki
-                </a>
+              <Show when={webPage(adminState.obsLinks!.loki_url)}>
+                {(address) => (
+                  <a
+                    href={address()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
+                  >
+                    <ExternalLink class="w-4 h-4 text-text-primary" />
+                    Loki
+                  </a>
+                )}
               </Show>
-              <Show when={isSafeUrl(adminState.obsLinks!.prometheus_url)}>
-                <a
-                  href={adminState.obsLinks!.prometheus_url!}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
-                >
-                  <ExternalLink class="w-4 h-4 text-text-primary" />
-                  Prometheus
-                </a>
+              <Show when={webPage(adminState.obsLinks!.prometheus_url)}>
+                {(address) => (
+                  <a
+                    href={address()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/5 text-sm text-text-primary hover:bg-white/10 transition-colors"
+                  >
+                    <ExternalLink class="w-4 h-4 text-text-primary" />
+                    Prometheus
+                  </a>
+                )}
               </Show>
             </div>
           </section>

@@ -6,8 +6,6 @@
  * at the authorize URL once the server has answered.
  */
 
-import { setSessionRestoreBlocked } from "@/lib/tauri/common";
-
 let popupAttempt = 0;
 
 /** Open the blank SSO window. Returns null when the browser blocked it. */
@@ -73,8 +71,8 @@ export function watchPopup(opts: {
 /**
  * `watchPopup` for the sign-in's callback page. `onResult` fires for a valid
  * next step, `onError` with the server's code when the page reports that the
- * sign-in failed; `onClosedWithoutResult` for example when an IdP severed
- * `window.opener`. At most one of the callbacks runs.
+ * sign-in failed; `onClosedWithoutResult` when the person closed it, or a
+ * provider cut `window.opener`: nothing is signed in then, only a new try helps. At most one of the callbacks runs.
  */
 export function watchSsoPopup(opts: {
   popup: Window;
@@ -99,16 +97,4 @@ export function watchSsoPopup(opts: {
       }
     },
   });
-}
-
-/**
- * Reload after an SSO popup closed without a result (an IdP with COOP severs
- * `window.opener`, so the callback could not report back). The sign-in may
- * still have set the refresh cookie; the page-load session restore picks it
- * up. Clicking this is an explicit sign-in step, so it lifts the logout's
- * block on automatic restore first.
- */
-export function reloadAfterSsoPopup(): void {
-  setSessionRestoreBlocked(false);
-  window.location.reload();
 }

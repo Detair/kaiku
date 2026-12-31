@@ -34,7 +34,7 @@ use zeroize::Zeroizing;
 use super::loopback_post::{self, HandBack, FLOW_LISTEN_MAX};
 use super::oidc_loopback::{new_secret, s256_challenge, READ_DEADLINE};
 use super::reauth::{run_cancellable, Attempt, CANCELLED as ATTEMPT_CANCELLED};
-use crate::session::SessionManager;
+use crate::session::{normalize_server_url, SessionManager};
 
 /// Anything that is not a server code (malformed answer, unsafe URL, no listener).
 pub const FAILED: &str = "OIDC_FAILED";
@@ -113,9 +113,11 @@ pub fn provider_url(raw: &str) -> Option<String> {
         .then(|| url.as_str().to_string())
 }
 
-/// `{server}/seg/ments` with each segment encoded.
+/// `{server}/seg/ments` with each segment encoded (only a server that may be
+/// signed in to, see [`normalize_server_url`]).
 pub fn endpoint(server_url: &str, segments: &[&str]) -> Result<Url, String> {
-    let mut url = Url::parse(server_url).map_err(|_| FAILED.to_string())?;
+    let base = normalize_server_url(server_url).map_err(|_| FAILED.to_string())?;
+    let mut url = Url::parse(&base).map_err(|_| FAILED.to_string())?;
     url.path_segments_mut()
         .map_err(|()| FAILED.to_string())?
         .pop_if_empty()

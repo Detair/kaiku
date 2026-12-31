@@ -9,6 +9,7 @@ import {
   type SignInChoice,
 } from "@/stores/auth";
 import { cancelAttempt, fetchServerSettings, getDefaultServerUrl, oidcAuthorize } from "@/lib/tauri";
+import { pendingRegistration } from "@/lib/tauri/registration";
 import { decodeLoginStep, type LoginStep, type OidcProvider } from "@/lib/types";
 import { KeyRound, Smartphone } from "lucide-solid";
 import { Github, Chrome } from "@/components/icons/BrandIcons";
@@ -16,7 +17,7 @@ import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
 import { HttpError, isTauri } from "@/lib/tauri/common";
-import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
+import { openBlankSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { chooseServer, initialServer, setSignInServer } from "@/lib/signInServer";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
@@ -95,13 +96,9 @@ const Login: Component = () => {
   // SSO popup watcher: ends with the view so a late result cannot act on a dead page.
   let stopWatching: (() => void) | undefined;
   let ssoPopup: Window | null = null;
-  // The popup closed without reporting back: offer a reload (see reloadAfterSsoPopup).
-  const [popupClosed, setPopupClosed] = createSignal(false);
+  // The provider whose popup closed without reporting back: offer another try.
+  const [popupClosed, setPopupClosed] = createSignal<OidcProvider | null>(null);
   let disposed = false;
-  const dismissPopupClosed = () => {
-    setPopupClosed(false);
-    setOidcLoading(null);
-  };
   onCleanup(() => {
     disposed = true;
     stopWatching?.();
@@ -143,13 +140,24 @@ const Login: Component = () => {
 
   /** Desktop: ask for the server address instead of showing the form. */
   const askServer = () => isTauri() && overrideSettled() && (changingServer() || !serverUrl());
-  const serverHost = () => {
+  const hostOf = (url: string) => {
     try {
-      return new URL(serverUrl()).host;
+      return new URL(url).host;
     } catch {
-      return serverUrl();
+      return url;
     }
   };
+  const serverHost = () => hostOf(serverUrl());
+  // Desktop: the app was closed between registering and choosing a way to
+  // sign in. (In a browser the page's own address leads back there.)
+  const [unfinishedRegistration, setUnfinishedRegistration] = createSignal<string | null>(null);
+  onMount(async () => {
+    try {
+      setUnfinishedRegistration(await pendingRegistration());
+    } catch (err) {
+      console.warn("[Login] Could not look for an unfinished registration:", err instanceof Error ? err.message : err);
+    }
+  });
   const useServer = (url: string) => {
     setLocalError("");
     clearError();
@@ -176,7 +184,7 @@ const Login: Component = () => {
 
   // A sign-in step produced the session: continue where the user came from.
   createEffect(() => {
-    if (authState.user && !authState.passwordChangeRequired) {
+    if (authState.user) {
       navigate(safeReturnUrl(searchParams.returnUrl) ?? "/", { replace: true });
     }
   });
@@ -297,6 +305,7 @@ const Login: Component = () => {
   });
 
   const handlePasskey = async () => {
+    setPassword(""); // Another way was chosen: what was typed has no use.
     setLocalError("");
     clearError();
     stopConditional();
@@ -397,6 +406,7 @@ const Login: Component = () => {
   };
 
   const handlePhoneSignIn = async () => {
+    setPassword("");
     setLocalError("");
     clearError();
     stopConditional();
@@ -419,7 +429,9 @@ const Login: Component = () => {
   let oidcCtl: AbortController | undefined;
 
   const handleOidcLogin = async (provider: OidcProvider) => {
+    setPassword("");
     setLocalError("");
+    setPopupClosed(null);
     clearError();
     stopConditional();
     // One choice at a time (Codex review M1): this SSO sign-in makes every
@@ -512,10 +524,11 @@ const Login: Component = () => {
           void startConditional();
         },
         onClosedWithoutResult: () => {
-          // Closed by the user, or the callback lost its opener (IdP with
-          // COOP) after the sign-in already set the refresh cookie.
+          // Closed by the user, or the callback page lost its opener (a
+          // provider with COOP): nobody is signed in, this attempt is over.
           if (stale()) return;
-          setPopupClosed(true);
+          setOidcLoading(null);
+          setPopupClosed(provider);
           void startConditional();
         },
       });
@@ -542,18 +555,16 @@ const Login: Component = () => {
     return s?.oidc_enabled && s.oidc_providers.length > 0;
   };
 
-  // Offer registration only when the server says it is open (or needs its first account).
-  // Invite-only servers need an invite, so offer it only when we came from one.
+  // Offer registration only when the server says it is open (or needs its first
+  // account). The server takes no registration under any other policy.
   const inviteReturnUrl = () => {
     const url = safeReturnUrl(searchParams.returnUrl);
     return url && /^\/invite\/[A-Za-z0-9]+/.test(url) ? url : null;
   };
-  const cameWithInvite = () => inviteReturnUrl() !== null;
   const showRegisterLink = () => {
-    const policy = settings()?.registration_policy;
     // A server without accounts: its first account is made with the setup code.
     if (settings()?.setup_code_required === true) return true;
-    return policy === "open" || (policy === "invite_only" && cameWithInvite());
+    return settings()?.registration_policy === "open";
   };
 
   const error = () => localError() || authState.error || loginFlowError();
@@ -632,6 +643,14 @@ const Login: Component = () => {
             </LazyErrorBoundary>
           </Match>
           <Match when={overrideSettled() && loginFlow().step === "form"}>
+          <Show when={unfinishedRegistration()}>
+            {(server) => (
+              <div class="mb-4 flex items-center justify-between gap-3 p-3 rounded-lg border border-white/10 bg-white/5 text-sm text-text-primary" role="status">
+                <span>{t("auth.bind.waiting", { host: hostOf(server()) })}</span>
+                <A href="/register/bind" class="shrink-0 underline py-2">{t("auth.bind.continue")}</A>
+              </div>
+            )}
+          </Show>
           <Show when={desktop && serverUrl()}>
             <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary">
               <span class="min-w-0 truncate" title={serverUrl()}>
@@ -705,17 +724,19 @@ const Login: Component = () => {
               </For>
             </div>
             <Show when={popupClosed()}>
+              {(provider) => (
               <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary" role="status">
                 <span>{t("auth.login.popupClosed")}</span>
                 <span class="flex shrink-0 gap-3">
-                  <button type="button" class="underline" onClick={reloadAfterSsoPopup}>
-                    {t("auth.login.reload")}
+                  <button type="button" class="underline" onClick={() => void handleOidcLogin(provider())}>
+                    {t("common.tryAgain")}
                   </button>
-                  <button type="button" class="underline" onClick={dismissPopupClosed}>
+                  <button type="button" class="underline" onClick={() => setPopupClosed(null)}>
                     {t("common.cancel")}
                   </button>
                 </span>
               </div>
+              )}
             </Show>
           </Show>
 

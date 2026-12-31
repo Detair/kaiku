@@ -9,7 +9,7 @@
  */
 
 import { marked } from "marked";
-import { createIsolatedPurifier } from "@/lib/sanitizer";
+import { createIsolatedPurifier, LINK_URI_REGEXP } from "@/lib/sanitizer";
 
 const purifier = createIsolatedPurifier();
 
@@ -20,6 +20,7 @@ const EMBED_PURIFY_CONFIG = {
     "blockquote", "span", "del", "h1", "h2", "h3",
   ],
   ALLOWED_ATTR: ["href", "target", "rel"],
+  ALLOWED_URI_REGEXP: LINK_URI_REGEXP,
 };
 
 /** Render embed markdown text to sanitized HTML. */

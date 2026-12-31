@@ -49,6 +49,7 @@ export async function uploadDMAvatar(
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {

@@ -35,7 +35,7 @@ clipboard.
 | `oidc_link.rs` | Linking a sign-in provider: start, loopback wait, completion by the same session | `oidc_link_identity` |
 | `oidc_delivery.rs` | Desktop OIDC sign-in and request factor through LP's loopback POST (C29 step 8) | — (used by `oidc_authorize`, `request_oidc_factor`) |
 | `login_flow.rs` | Login attempts (C27, SM1): phone QR, password/OIDC confirmation, TOTP step | `login_attempt_create`, `login_attempt_poll`, `login_attempt_collect`, `login_attempt_totp`, `login_attempt_cancel` |
-| `pre_session.rs` | Account requests and registration tickets (C27) | `account_request_start`, `request_oidc_factor`, `pre_session_request` |
+| `pre_session.rs` | Account requests and registration tickets (C27) | `account_request_start`, `request_oidc_factor`, `pre_session_request`, `pending_registration` |
 | `crypto.rs` | E2EE encryption operations (Olm + Megolm) | `init_e2ee`, `encrypt_message`, `decrypt_message`, `create_megolm_session`, `encrypt_group_message`, `decrypt_group_message` |
 | `voice.rs` | Voice channel join/leave, mute/deafen | `join_voice`, `leave_voice`, `set_mute`, `handle_voice_offer` |
 | `settings.rs` | User preferences (audio, theme, etc.) | `get_settings`, `update_settings` |
@@ -50,7 +50,33 @@ clipboard.
   and LP's passkey sign-in (full, `adopt_tokens_for`), all through
   `SessionManager::adopt_tokens_checked`,
   which ends a session that was live before (best effort `POST /auth/logout`
-  with the old bearer and refresh token).
+  with the old bearer and refresh token). Its keyring entry goes while the token
+  lock is held; its server is asked in the background, for 10 s at most.
+- **A sign-in wins over a restore:** `abandon_restore` (the person chose to sign
+  in) and every sign-in that has its tokens keep a restore still running from
+  installing its session. If its server answers late, that session is ended
+  there and its entry removed. A restored session that has no profile yet goes
+  at once with `abandon_restore`: from memory, from the keyring and, in the
+  background, at its server; a renewal under way does not bring it back.
+  Known limit: a sign-in waits up to 10 s for an answer that the old server
+  still owes.
+- **A stored login that was never restored** (its server did not answer at the
+  start) ends when another sign-in is stored: its entry goes at once, and its
+  own server is asked to end the session in the background. If the keyring
+  could not be read or cleared then, this is made up for before the next login
+  is stored, and at a sign-out.
+- **Server addresses:** `normalize_server_url` takes `https`, or `http` for
+  `localhost`, `127.0.0.1` and `[::1]`, refuses a query, a fragment, user info
+  and control characters, and returns one spelling (lower case, no default port,
+  no trailing slash); the webview has the same rule in `lib/serverAddress.ts`.
+  A path and a trailing dot of the host stay; `tauri.localhost` is refused.
+  Keyring entries are named after the address, so one that is already spelled
+  that way must stay as it is. One stored under another spelling (a trailing
+  slash) is found under it, used in the one spelling and moved at the next
+  write. A stored login for a refused address needs a new sign-in.
+- **Keyring failures are said:** a renewed login that cannot be stored removes
+  the old entry and emits `auth:not_remembered` once; a restore that cannot read
+  the keyring answers `error_reason: "keyring_unavailable"`.
 - **Attempt verifiers stay in Rust** (`session/attempts.rs`): `login` and
   `login_attempt_create` draw a verifier (`oidc_loopback::new_secret`) and send
   only `client_challenge = S256(verifier)`; poll, collect, totp and cancel send
@@ -62,7 +88,11 @@ clipboard.
 - **Pre-session secrets** (`session/pre_session.rs`): `account_request_start`
   strips `request_secret` and keeps it in the keyring (`account_request:<base>`
   + `account_request_server`), deleted after `finish`, a withdraw or a terminal
-  `GET …/current`. `register` keeps `registration_ticket` in memory (30 min).
+  `GET …/current`. `register` keeps `registration_ticket` in memory and, with
+  its expiry (30 min), in the keyring (`registration_ticket`), so a restart
+  continues the registration; `pending_registration` names its server. It is
+  deleted when something is bound, the server no longer knows it, its time is
+  over or somebody signs in.
   `pre_session_request(kind, method, path, body)` sends only allowlisted
   method + path pairs (no query) with `X-Kaiku-Request-Secret` /
   `X-Kaiku-Ticket`; anything else is `PATH_NOT_ALLOWED` without a request.

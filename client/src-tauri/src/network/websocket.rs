@@ -197,8 +197,7 @@ pub fn next_backoff(attempt: u32, jitter: f64) -> Duration {
 }
 
 /// The server refused the handshake for an auth reason: 401 (token) or 403
-/// (C11: e.g. a pending password change with header auth). Handled like a
-/// 1008 close.
+/// (C11: this account may not connect). Handled like a 1008 close.
 pub fn is_auth_rejection(err: &tungstenite::Error) -> bool {
     matches!(err, tungstenite::Error::Http(response) if matches!(response.status().as_u16(), 401 | 403))
 }
@@ -466,9 +465,9 @@ impl Connection {
 
     /// After an auth rejection (handshake 401/403 or a 1008 close). The first
     /// one refreshes the token and retries at once. If the server still
-    /// rejects a fresh token, a new token will not help (e.g. a password
-    /// change is required) and retrying on a schedule would only hammer the
-    /// server: park until someone asks for a reconnect.
+    /// rejects a fresh token, a new token will not help and retrying on a
+    /// schedule would only hammer the server: park until someone asks for a
+    /// reconnect.
     async fn after_rejection(&self, auth: &mut AuthRetry) -> Next {
         match auth {
             AuthRetry::Fresh => {}
@@ -509,10 +508,14 @@ impl Connection {
             Ok(info) => info,
             Err(outcome) => return outcome,
         };
-        let url = self
+        let Some(url) = self
             .ws_url
             .clone()
-            .unwrap_or_else(|| build_ws_url(&info.server_url));
+            .or_else(|| build_ws_url(&info.server_url))
+        else {
+            error!("The session's server address has no WebSocket address");
+            return Attempt::Failed;
+        };
         info!("Connecting to WebSocket: {}", url);
         let request = match build_ws_request(&url, &info.access_token) {
             Ok(request) => request,
@@ -674,11 +677,21 @@ fn expires_soon(info: &AuthInfo) -> bool {
 }
 
 /// Build the WebSocket URL (without token — token goes in protocol header).
-fn build_ws_url(server_url: &str) -> String {
-    let base = server_url
-        .replace("http://", "ws://")
-        .replace("https://", "wss://");
-    format!("{}/ws", base.trim_end_matches('/'))
+/// `None` for an address that is not http(s).
+fn build_ws_url(server_url: &str) -> Option<String> {
+    let mut url = url::Url::parse(server_url).ok()?;
+    let scheme = match url.scheme() {
+        "https" => "wss",
+        "http" => "ws",
+        _ => return None,
+    };
+    url.set_scheme(scheme).ok()?;
+    url.set_query(None);
+    url.set_fragment(None);
+    let path = url.path().trim_end_matches('/').to_string();
+    url.set_path(&path);
+    url.path_segments_mut().ok()?.pop_if_empty().push("ws");
+    Some(url.into())
 }
 
 /// Build a WebSocket handshake request with the JWT in the Sec-WebSocket-Protocol header.
@@ -845,6 +858,34 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), fut)
             .await
             .expect("timed out")
+    }
+
+    #[test]
+    fn the_socket_address_follows_the_server_address() {
+        for (server, socket) in [
+            ("https://chat.example", "wss://chat.example/ws"),
+            ("https://chat.example/", "wss://chat.example/ws"),
+            ("https://chat.example//", "wss://chat.example/ws"),
+            (
+                "https://chat.example/kaiku//",
+                "wss://chat.example/kaiku/ws",
+            ),
+            (
+                "https://chat.example:8443/kaiku",
+                "wss://chat.example:8443/kaiku/ws",
+            ),
+            // Only the scheme changes, not what looks like one further on.
+            (
+                "https://chat.example/http://x",
+                "wss://chat.example/http://x/ws",
+            ),
+            ("HTTP://LOCALHOST:8080", "ws://localhost:8080/ws"),
+            ("http://[::1]:8080", "ws://[::1]:8080/ws"),
+        ] {
+            assert_eq!(build_ws_url(server).as_deref(), Some(socket), "{server}");
+        }
+        assert_eq!(build_ws_url("ftp://chat.example"), None);
+        assert_eq!(build_ws_url("chat.example"), None);
     }
 
     #[test]

@@ -17,6 +17,7 @@ import { t } from "@/i18n";
 import flokiCool from "@/assets/emotes/floki_emote_4.webp";
 import { pins, loadPins, createPin, deletePin, updatePin } from "@/stores/pins";
 import type { Pin as PinItem, PinType } from "@/lib/types";
+import { externalAddress } from "@/lib/sanitizer";
 import CollapsibleModule from "./CollapsibleModule";
 
 const PinsModule: Component = () => {
@@ -180,15 +181,22 @@ const PinsModule: Component = () => {
                           </p>
                         }
                       >
-                        <a
-                          href={pin.content}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          class="text-sm text-accent-primary hover:underline flex items-center gap-1"
+                        <Show
+                          when={externalAddress(pin.content)}
+                          fallback={<p class="text-sm text-text-secondary truncate">{pin.content}</p>}
                         >
-                          <span class="truncate">{pin.content}</span>
-                          <ExternalLink class="w-3 h-3 flex-shrink-0" />
-                        </a>
+                          {(address) => (
+                            <a
+                              href={address()}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              class="text-sm text-accent-primary hover:underline flex items-center gap-1"
+                            >
+                              <span class="truncate">{pin.content}</span>
+                              <ExternalLink class="w-3 h-3 flex-shrink-0" />
+                            </a>
+                          )}
+                        </Show>
                       </Show>
                     </div>
                     <button

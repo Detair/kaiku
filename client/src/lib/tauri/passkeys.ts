@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   browserState,
+  finishBrowserSignIn,
   getAuthContext,
   httpRequest,
   HttpError,
@@ -18,7 +19,7 @@ import {
   loadNativeAuthInfo,
   scheduleTokenRefresh,
   setBrowserToken,
-  setSessionRestoreBlocked,
+  SIGN_IN_TIMEOUT_MS,
   type AuthResult,
 } from "./common";
 import { discardAdoptedSession } from "./loginAttempts";
@@ -154,7 +155,6 @@ interface FinishedSignIn {
   access_token: string;
   expires_in: number;
   setup_required: boolean;
-  password_change_required?: boolean;
 }
 
 /**
@@ -174,6 +174,7 @@ async function passkeyPost<T>(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     credentials: "include",
+    redirect: "error",
     signal,
   });
   const text = await response.text();
@@ -191,6 +192,8 @@ async function fetchMe(serverUrl: string, accessToken: string): Promise<User> {
   const response = await fetch(`${serverUrl.replace(/\/+$/, "")}/auth/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
   });
   const text = await response.text();
   const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -209,6 +212,8 @@ async function endStaleSession(serverUrl: string, accessToken: string): Promise<
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
       credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
     });
   } catch {
     // The session lapses on its own.
@@ -260,47 +265,54 @@ export async function passkeySignIn(
   const rpId = start.options.publicKey.rpId as string | undefined;
   const cred = await getCredential(start.options, o.signal, o.mediation);
   if (!live()) throw new PasskeyError("ABORTED");
-  let response: FinishedSignIn;
-  try {
-    // Not cancelled by the attempt's signal: once sent, finish may mint a
-    // session, so it must land to be ended if the attempt went stale.
-    response = await passkeyPost<FinishedSignIn>(serverUrl, "/auth/passkeys/login/finish", {
-      ceremony_id: start.ceremony_id,
-      credential: credentialToJSON(cred),
-      username: hint(),
-    });
-  } catch (err) {
+  return finishBrowserSignIn(async () => {
+    // Given up while another tab held the lock.
     if (!live()) throw new PasskeyError("ABORTED");
-    throw serverError(err, cred, rpId);
-  }
-  if (!live()) {
-    await endStaleSession(serverUrl, response.access_token);
-    throw new PasskeyError("ABORTED");
-  }
-  // The profile with the new token, before any global auth state changes;
-  // a session that cannot be completed (or went stale meanwhile) is ended.
-  let user: User;
-  try {
-    user = await fetchMe(serverUrl, response.access_token);
-  } catch (err) {
-    await endStaleSession(serverUrl, response.access_token);
-    if (!live()) throw new PasskeyError("ABORTED");
-    throw err;
-  }
-  if (!live()) {
-    await endStaleSession(serverUrl, response.access_token);
-    throw new PasskeyError("ABORTED");
-  }
-  // L2a: the token is bound to the server that issued it.
-  setBrowserToken(serverUrl, response.access_token, response.expires_in);
-  localStorage.setItem("serverUrl", browserState.serverUrl);
-  setSessionRestoreBlocked(false);
-  scheduleTokenRefresh();
-  return {
-    user,
-    setup_required: response.setup_required,
-    password_change_required: response.password_change_required ?? false,
-  };
+    let response: FinishedSignIn;
+    try {
+      // Not cancelled by the attempt's signal: once sent, finish may mint a
+      // session, so it must land to be ended if the attempt went stale.
+      response = await passkeyPost<FinishedSignIn>(
+        serverUrl,
+        "/auth/passkeys/login/finish",
+        {
+          ceremony_id: start.ceremony_id,
+          credential: credentialToJSON(cred),
+          username: hint(),
+        },
+        AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
+      );
+    } catch (err) {
+      if (!live()) throw new PasskeyError("ABORTED");
+      throw serverError(err, cred, rpId);
+    }
+    if (!live()) {
+      await endStaleSession(serverUrl, response.access_token);
+      throw new PasskeyError("ABORTED");
+    }
+    // The profile with the new token, before any global auth state changes;
+    // a session that cannot be completed (or went stale meanwhile) is ended.
+    let user: User;
+    try {
+      user = await fetchMe(serverUrl, response.access_token);
+    } catch (err) {
+      await endStaleSession(serverUrl, response.access_token);
+      if (!live()) throw new PasskeyError("ABORTED");
+      throw err;
+    }
+    if (!live()) {
+      await endStaleSession(serverUrl, response.access_token);
+      throw new PasskeyError("ABORTED");
+    }
+    // L2a: the token is bound to the server that issued it.
+    setBrowserToken(serverUrl, response.access_token, response.expires_in);
+    localStorage.setItem("serverUrl", browserState.serverUrl);
+    scheduleTokenRefresh();
+    return {
+      user,
+      setup_required: response.setup_required,
+    };
+  });
 }
 
 /**

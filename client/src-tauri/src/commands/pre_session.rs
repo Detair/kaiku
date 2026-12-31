@@ -76,3 +76,10 @@ pub async fn pre_session_request(
         .await
         .map_err(|e| e.to_string())
 }
+
+/// The server where a registration still waits for its sign-in method (also
+/// one started before a restart), or `None`. The ticket itself stays here.
+#[command]
+pub async fn pending_registration(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    Ok(state.session.pending_registration())
+}

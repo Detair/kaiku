@@ -12,6 +12,7 @@ mod instance;
 mod keystore;
 #[cfg(target_os = "linux")]
 mod locale;
+mod navigation;
 mod network;
 mod presence;
 mod session;
@@ -77,6 +78,7 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(navigation::plugin())
         .setup(move |app| {
             // Initialize logging
             tracing_subscriber::fmt()
@@ -155,6 +157,7 @@ pub fn run() {
             commands::auth::login,
             commands::auth::logout,
             commands::auth::get_current_user,
+            commands::auth::abandon_restore,
             commands::auth::get_auth_info,
             commands::auth::refresh_session,
             commands::auth::session_request,
@@ -171,6 +174,7 @@ pub fn run() {
             commands::pre_session::account_request_start,
             commands::pre_session::request_oidc_factor,
             commands::pre_session::pre_session_request,
+            commands::pre_session::pending_registration,
             commands::passkey::passkey_sign_in,
             commands::passkey::passkey_step_up,
             commands::passkey::passkey_cancel,

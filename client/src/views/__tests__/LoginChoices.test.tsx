@@ -97,6 +97,24 @@ async function renderAt(path: string) {
 }
 
 describe("one sign-in choice at a time", () => {
+  it.each(["Sign in with your phone", "Sign in with passkey", "Continue with Keycloak"])(
+    "%s forgets a typed password",
+    async (name) => {
+      api.oidcAuthorize.mockReturnValue(new Promise(() => {}));
+      api.createQrAttempt.mockRejectedValue(new Error("offline"));
+      await renderAt("/login");
+      const user = await screen.findByLabelText("Username");
+      fireEvent.submit(user.closest("form")!); // unfolds the password
+      const password = screen.getByLabelText("Password") as HTMLInputElement;
+      fireEvent.input(password, { target: { value: "typed" } });
+      expect(password.value).toBe("typed");
+
+      fireEvent.click(await screen.findByRole("button", { name }));
+
+      await waitFor(() => expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe(""));
+    },
+  );
+
   it("a late SSO result after choosing the phone is dropped and its attempt cancelled", async () => {
     const sso = deferred<unknown>();
     api.oidcAuthorize.mockReturnValue(sso.promise);

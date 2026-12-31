@@ -61,11 +61,71 @@ describe("native auth", () => {
     vi.unstubAllGlobals();
   });
 
+  it("giving up the restore is told to Rust, in a browser there is nobody to tell", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await auth.abandonRestore();
+    expect(invokeMock).toHaveBeenCalledWith("abandon_restore");
+    invokeMock.mockClear();
+    tauriMode.native = false;
+    await auth.abandonRestore();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
+  it("nothing of a restore that was given up is taken, a sign-in after it is", async () => {
+    let refreshed!: (event: { payload: unknown }) => void;
+    listenMock.mockImplementation(async (name: string, handler: typeof refreshed) => {
+      if (name === "auth:token_refreshed") refreshed = handler;
+      return () => {};
+    });
+    await common.initNativeAuthEvents();
+    let current: unknown = info("restored");
+    let dropped!: () => void;
+    let release!: () => void;
+    let hold: Promise<void> | null = null;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "abandon_restore") {
+        await new Promise<void>((resolve) => (dropped = resolve));
+        current = null;
+      }
+      if (cmd === "get_auth_info") {
+        const answer = current;
+        await hold;
+        return answer;
+      }
+      return null;
+    });
+    await common.loadNativeAuthInfo();
+    expect(common.getAccessToken()).toBe("restored");
+
+    // Asked before the person gave up, answered after.
+    hold = new Promise((resolve) => (release = resolve));
+    const early = common.loadNativeAuthInfo();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(2));
+    const givenUp = auth.abandonRestore();
+    expect(common.getAccessToken()).toBeNull();
+    release();
+    expect(await early).toBeNull();
+    refreshed({ payload: info("renewed") });
+    expect(common.getAccessToken()).toBeNull();
+
+    // Asked while Rust still drops it.
+    const later = common.loadNativeAuthInfo();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("abandon_restore"));
+    dropped();
+    await givenUp;
+    expect(await later).toBeNull();
+
+    current = info("signed-in");
+    await common.loadNativeAuthInfo();
+    expect(common.getAccessToken()).toBe("signed-in");
+    refreshed({ payload: info("signed-in-2") });
+    expect(common.getAccessToken()).toBe("signed-in-2");
+  });
+
   it("collect in native mode returns AuthResult and caches auth info", async () => {
     const result = {
       user: { id: "u1", username: "alice" },
       setup_required: false,
-      password_change_required: false,
       persisted: true,
     };
     invokeMock.mockImplementation(async (cmd: string) => {
@@ -223,13 +283,18 @@ describe("native auth", () => {
     try {
       await common.initNativeAuthEvents();
       await common.initNativeAuthEvents();
-      expect(listenMock).toHaveBeenCalledTimes(2);
+      expect(listenMock).toHaveBeenCalledTimes(3);
 
       handlers["auth:token_refreshed"]({ payload: info("tok3") });
       expect((await common.getAuthContext()).accessToken).toBe("tok3");
 
       handlers["auth:session_expired"]({ payload: null });
       expect(expired).toHaveBeenCalledTimes(1);
+
+      const notStored = vi.fn();
+      window.addEventListener("kaiku:login-not-remembered", notStored, { once: true });
+      handlers["auth:not_remembered"]({ payload: null });
+      expect(notStored).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener("kaiku:session-expired", expired);
     }
@@ -270,8 +335,9 @@ describe("native auth", () => {
 
   it("a failed listen does not leave native auth events unwired", async () => {
     const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    const unlistenFirst = vi.fn();
     listenMock
-      .mockImplementationOnce(async () => () => {})
+      .mockImplementationOnce(async () => unlistenFirst)
       .mockRejectedValueOnce(new Error("ipc not ready"))
       .mockImplementation(async (name: string, cb: (e: { payload: unknown }) => void) => {
         handlers[name] = cb;
@@ -281,7 +347,8 @@ describe("native auth", () => {
     await expect(common.initNativeAuthEvents()).rejects.toThrow("ipc not ready");
     await common.initNativeAuthEvents();
 
-    expect(listenMock).toHaveBeenCalledTimes(4);
+    expect(listenMock).toHaveBeenCalledTimes(5);
+    expect(unlistenFirst).toHaveBeenCalledTimes(1);
     expect(handlers["auth:session_expired"]).toBeDefined();
     expect(handlers["auth:token_refreshed"]).toBeDefined();
   });

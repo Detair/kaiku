@@ -14,12 +14,23 @@ use tauri::{command, Manager};
 /// Tester override for the server address (`KAIKU_SERVER_URL`).
 ///
 /// Lets CI-built packages point at a dev stack. Unset (or blank) for normal users.
+/// The same address rule as everywhere: `https`, or `http` to this computer.
 #[command]
 pub fn get_default_server_url() -> Option<String> {
-    std::env::var("KAIKU_SERVER_URL")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
+    default_server_url(&std::env::var("KAIKU_SERVER_URL").ok()?)
+}
+
+fn default_server_url(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        return None;
+    }
+    match crate::session::normalize_server_url(value) {
+        Ok(url) => Some(url),
+        Err(_) => {
+            tracing::warn!("KAIKU_SERVER_URL is ignored: it needs https (http only for localhost)");
+            None
+        }
+    }
 }
 
 // ============================================================================
@@ -331,5 +342,17 @@ mod default_server_url_tests {
         assert_eq!(get_default_server_url(), None);
         std::env::remove_var("KAIKU_SERVER_URL");
         assert_eq!(get_default_server_url(), None);
+    }
+
+    #[test]
+    fn the_default_server_follows_the_address_rule() {
+        for (value, url) in [
+            (" https://chat.example/ ", Some("https://chat.example")),
+            ("http://localhost:8080", Some("http://localhost:8080")),
+            ("http://192.168.1.20:8080", None),
+            ("  ", None),
+        ] {
+            assert_eq!(default_server_url(value).as_deref(), url, "{value}");
+        }
     }
 }

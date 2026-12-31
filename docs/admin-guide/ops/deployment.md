@@ -356,6 +356,10 @@ docker compose logs server
 
 ### TLS certificate issues
 
+The site sends `Strict-Transport-Security` for one year, so browsers that have
+visited it accept only `https` with a valid certificate for this domain (not
+its subdomains) from then on.
+
 ```bash
 # Check Caddy logs
 docker compose logs caddy

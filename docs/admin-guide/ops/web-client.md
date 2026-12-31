@@ -177,13 +177,15 @@ The only setting is read when the container starts:
     - WebSocket to the same host;
     - no frames, no plugins;
     - not embeddable (`frame-ancestors 'none'`).
+  - `Strict-Transport-Security: max-age=31536000` (this host only, no
+    subdomains, no preload list). The web container and the bundled Caddy
+    send it, so your TLS proxy does not have to.
   - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
     `Referrer-Policy: strict-origin-when-cross-origin`.
   - `Permissions-Policy`: microphone, camera and screen capture for this
     origin only.
   - `Cross-Origin-Opener-Policy: same-origin-allow-popups` (the sign-in popup
     needs its opener).
-  - HSTS is up to your TLS proxy (the server also sends it on its paths).
 
 ## Browser support and limits
 

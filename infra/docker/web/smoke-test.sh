@@ -68,6 +68,7 @@ echo "$csp" | grep -q "connect-src 'self' wss://127.0.0.1:${port} https://files.
     || echo "$csp" | grep -q "connect-src 'self' wss://127.0.0.1 https://files.example.com;" \
     || fail "CSP connect-src"
 echo "$csp" | grep -q "frame-ancestors 'none'" || fail "CSP frame-ancestors"
+[ "$(header / Strict-Transport-Security)" = "max-age=31536000" ] || fail "Strict-Transport-Security"
 [ "$(header / X-Content-Type-Options)" = "nosniff" ] || fail "X-Content-Type-Options"
 [ "$(header / X-Frame-Options)" = "DENY" ] || fail "X-Frame-Options"
 header / Server | grep -qv '[0-9]' || fail "Server header leaks the nginx version"

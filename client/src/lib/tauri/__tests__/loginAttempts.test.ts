@@ -271,7 +271,7 @@ describe("browser discard of an adopted session (Codex r3 M2)", () => {
 
   it("a result it did not adopt ends nothing", async () => {
     setBrowserToken("https://chat.example.com", "at-current", 900);
-    await discardAdoptedSession({ user: { id: "u1" }, setup_required: false, password_change_required: false } as never);
+    await discardAdoptedSession({ user: { id: "u1" }, setup_required: false } as never);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(browserState.accessToken).toBe("at-current");
   });
@@ -331,7 +331,7 @@ describe("login attempt wrappers (desktop)", () => {
       if (cmd === "login_attempt_create") return attempt;
       if (cmd === "login_attempt_poll") return { ...attempt, state: "approved", qr: null };
       if (cmd === "login_attempt_collect") {
-        return { user: { id: "u1" }, setup_required: false, password_change_required: false };
+        return { user: { id: "u1" }, setup_required: false };
       }
       if (cmd === "get_auth_info") return null;
       throw new Error(`unexpected ${cmd}`);
@@ -371,7 +371,7 @@ describe("desktop session steps (Argon 5 #3, Codex M2)", () => {
     tauriMode.on = false;
   });
 
-  const signedIn = { user: { id: "u1" }, setup_required: false, password_change_required: false, session_generation: 7 };
+  const signedIn = { user: { id: "u1" }, setup_required: false, session_generation: 7 };
 
   it("an unwanted collect starts nothing", async () => {
     await expect(collectAttempt(attempt.attempt_id, () => false)).rejects.toMatchObject({ code: "LOGIN_ATTEMPT_ENDED" });

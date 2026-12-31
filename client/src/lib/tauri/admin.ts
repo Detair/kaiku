@@ -378,6 +378,7 @@ export async function adminExportUsersCsv(search?: string): Promise<Blob> {
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      redirect: "error",
     },
   );
 
@@ -407,6 +408,7 @@ export async function adminExportGuildsCsv(search?: string): Promise<Blob> {
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      redirect: "error",
     },
   );
 

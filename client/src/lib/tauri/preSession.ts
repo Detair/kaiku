@@ -15,7 +15,7 @@ import {
   isTauri,
   scheduleTokenRefresh,
   setBrowserToken,
-  setSessionRestoreBlocked,
+  SIGN_IN_TIMEOUT_MS,
   type AuthResponse,
   type AuthResult,
 } from "./common";
@@ -38,7 +38,6 @@ export function useBrowserServer(serverUrl: string): void {
   } catch {
     // Storage blocked: the in-memory URL still works for this tab.
   }
-  setSessionRestoreBlocked(false);
 }
 
 /** Whether the caller still wants a session that is being made. */
@@ -55,6 +54,8 @@ async function fetchMeWith(base: string, accessToken: string): Promise<User> {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
   });
   if (!response.ok) {
     let code: string | undefined;
@@ -76,6 +77,8 @@ async function endSessionWith(base: string, accessToken: string): Promise<void> 
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
       credentials: "omit",
+      redirect: "error",
+      signal: AbortSignal.timeout(SIGN_IN_TIMEOUT_MS),
     });
   } catch (err) {
     console.warn("[Auth] Ending an abandoned session failed:", err instanceof Error ? err.message : err);
@@ -115,7 +118,6 @@ export async function adoptBrowserAuth(
   const result: AuthResult = {
     user,
     setup_required: response.setup_required,
-    password_change_required: response.password_change_required ?? false,
   };
   // Remembered so a caller that no longer wants it can end exactly this
   // session (`discardBrowserSession`); the result itself carries no token.

@@ -140,7 +140,7 @@ import {
   type ConnectionState,
   type ConnectionSupervisor,
 } from "./connection";
-import { isTauri, PASSWORD_CHANGE_REQUIRED_EVENT } from "@/lib/tauri/common";
+import { isTauri } from "@/lib/tauri/common";
 import { t } from "@/i18n";
 
 export type { ConnectionState } from "./connection";
@@ -922,10 +922,6 @@ export async function handleServerEvent(event: ServerEvent): Promise<void> {
           handleSessionRevoked();
           break;
         }
-        if (codeIs(event.code, tauri.PASSWORD_CHANGE_REQUIRED)) {
-          handleBrowserPasswordChangeRequired();
-          break;
-        }
       }
       setWsState({ error: event.message });
       break;
@@ -1199,28 +1195,11 @@ const nativeDriver: ConnectionDriver = {
  * so retrying cannot help. Stop the supervisor and the Rust retry loop (the
  * native driver's close → `ws_disconnect`) instead of showing "Reconnecting…"
  * forever.
- *
- * The server also refuses the upgrade (HTTP 403) while the account still has
- * to replace an admin-issued temporary password (contract C4/C11). That is
- * not an ended session: `GET /auth/me` stays allowed, so ask it, and if the
- * change is pending send the user to the change-password screen. Any other
- * outcome goes down the "session expired → sign in again" path.
  */
-async function handleNativeAuthRejected(): Promise<void> {
+function handleNativeAuthRejected(): void {
   console.warn("[WS] Server rejected a fresh token — stopping reconnects");
   supervisor?.stop();
   nativeDriver.close();
-
-  let passwordChangePending = false;
-  try {
-    passwordChangePending = await tauri.isPasswordChangePending();
-  } catch (err) {
-    console.warn("[WS] Account check after auth rejection failed:", err);
-  }
-  if (passwordChangePending) {
-    window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
-    return;
-  }
   // Clears the cached bearer and shares the dedupe flag with the other
   // expiry paths, so exactly one `kaiku:session-expired` fires.
   tauri.expireNativeSession();
@@ -1239,34 +1218,13 @@ function handleSessionRevoked(): void {
 }
 
 /**
- * Browser: the server refuses the socket until the temporary password is
- * replaced (error frame, then close 1008). Retrying cannot help.
- */
-function handleBrowserPasswordChangeRequired(): void {
-  console.warn("[WS] Password change required — stopping reconnects");
-  supervisor?.stop();
-  browserDriver.close();
-  window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
-}
-
-/**
  * Browser: the server refused the token again right after a refresh (the
- * supervisor has stopped). Password change pending → change screen, anything
- * else → the session-expired prompt (no silent retry, which would loop).
+ * supervisor has stopped): the session-expired prompt (no silent retry,
+ * which would loop).
  */
-async function handleBrowserAuthRejected(): Promise<void> {
+function handleBrowserAuthRejected(): void {
   console.warn("[WS] Server rejected a fresh token — stopping reconnects");
   browserDriver.close();
-  let passwordChangePending = false;
-  try {
-    passwordChangePending = await tauri.isPasswordChangePending();
-  } catch (err) {
-    console.warn("[WS] Account check after auth rejection failed:", err);
-  }
-  if (passwordChangePending) {
-    window.dispatchEvent(new CustomEvent(PASSWORD_CHANGE_REQUIRED_EVENT));
-    return;
-  }
   tauri.endBrowserSession("expired");
 }
 
