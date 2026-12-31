@@ -41,11 +41,24 @@ object AuthErrorMapper {
             when (e.normalizedCode) {
                 "USER_EXISTS" -> return R.string.auth_register_username_taken
                 "EMAIL_TAKEN" -> return R.string.auth_register_email_taken
-                "REGISTRATION_DISABLED", "AUTH_METHOD_DISABLED" -> return R.string.auth_register_closed
+                "REGISTRATION_DISABLED" -> return R.string.auth_register_closed
+                "AUTH_METHOD_DISABLED" -> return R.string.auth_register_method_off
+                "SETUP_CODE_REQUIRED" -> return R.string.auth_register_setup_code_needed
+                "PASSWORD_REJECTED" -> return passwordRejected(e.fields.reason)
+                "VALIDATION_ERROR" -> return R.string.auth_register_check_fields
                 "REGISTRATION_TICKET_INVALID" -> return R.string.auth_register_ticket_expired
             }
         }
         return common(e) ?: R.string.auth_register_failed
+    }
+
+    /** Why the server refused a new password (`PASSWORD_REJECTED {reason}`). */
+    @StringRes
+    private fun passwordRejected(reason: String?): Int = when (reason) {
+        "length" -> R.string.security_password_rejected_length
+        "breached" -> R.string.security_password_rejected_breached
+        "context" -> R.string.security_password_rejected_context
+        else -> R.string.security_password_rejected_generic
     }
 
     /** The SSO start and its code exchange; the exchange's 401 is F3's neutral answer too. */

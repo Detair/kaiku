@@ -32,7 +32,7 @@ data class LoginUiState(
     val loginSuccess: Boolean = false,
     /** Host of the server this sign-in goes to, for display; empty when unknown. */
     val serverHost: String = "",
-    /** True only when the server's registration policy is `open`; Register is hidden otherwise. */
+    /** The server takes registrations: its policy is `open`, or it has no account yet. Register is hidden otherwise. */
     val registrationOpen: Boolean = false,
     /** The registration check could not reach the server; the screen offers "Try again". */
     val registrationCheckFailed: Boolean = false,
@@ -93,7 +93,8 @@ class LoginViewModel @Inject constructor(
             val result = serverProbe.probe(server)
             _uiState.update {
                 it.copy(
-                    registrationOpen = result is ProbeResult.Ok && result.registrationOpen,
+                    // The first account of a server is made with its setup code, whatever the policy.
+                    registrationOpen = result is ProbeResult.Ok && (result.registrationOpen || result.setupCodeRequired),
                     registrationCheckFailed = result !is ProbeResult.Ok
                 )
             }

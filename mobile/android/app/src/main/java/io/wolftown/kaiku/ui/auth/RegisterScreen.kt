@@ -19,7 +19,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import io.wolftown.kaiku.R
+import io.wolftown.kaiku.data.api.ApiException
 import io.wolftown.kaiku.data.api.EnrollmentApi
+import io.wolftown.kaiku.data.api.ProbeResult
+import io.wolftown.kaiku.data.api.ServerProbe
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
 import io.wolftown.kaiku.domain.KaikuPayloads
@@ -37,12 +40,20 @@ data class RegisterUiState(
     val email: String = "",
     val password: String = "",
     val displayName: String = "",
+    /** The server's own setup code, asked for only while [setupCodeNeeded]. */
+    val setupCode: String = "",
+    /** The server has no account yet: the first one needs its setup code. */
+    val setupCodeNeeded: Boolean = false,
     val isLoading: Boolean = false,
     /** `@StringRes` of the current error, or null. Server message text is never shown. */
     @StringRes val errorRes: Int? = null,
     /** F8: the account exists; this phone's own setup (bound by the ticket) comes next. */
     val setupEntry: SetupEntry? = null,
-)
+) {
+    // Never print the password or the setup code (logs, crash reports).
+    override fun toString(): String =
+        "RegisterUiState(username=$username, setupCodeNeeded=$setupCodeNeeded, isLoading=$isLoading, errorRes=$errorRes)"
+}
 
 @HiltViewModel
 class RegisterViewModel @Inject constructor(
@@ -50,10 +61,26 @@ class RegisterViewModel @Inject constructor(
     private val enrollmentApi: EnrollmentApi,
     private val tokenStorage: TokenStorage,
     private val registrations: Registrations,
+    private val serverProbe: ServerProbe,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RegisterUiState())
     val uiState: StateFlow<RegisterUiState> = _uiState.asStateFlow()
+
+    init {
+        // A server without any account asks for its setup code. If this check fails, the refusal
+        // of the registration still brings up the field.
+        tokenStorage.getServerUrl()?.let { server ->
+            viewModelScope.launch {
+                val found = serverProbe.probe(server)
+                if (found is ProbeResult.Ok && found.setupCodeRequired) _uiState.update { it.copy(setupCodeNeeded = true) }
+            }
+        }
+    }
+
+    fun onSetupCodeChanged(code: String) {
+        _uiState.update { it.copy(setupCode = code) }
+    }
 
     fun onUsernameChanged(username: String) {
         _uiState.update { it.copy(username = username) }
@@ -102,14 +129,24 @@ class RegisterViewModel @Inject constructor(
         val displayName = state.displayName.ifBlank { null }
         // A ticket of another server (the address changed since) is not used, and not sent.
         val kept = created?.takeIf { it.username == state.username && it.origin == origin }?.ticket
+        val setupCode = state.setupCode.trim().ifEmpty { null }?.takeIf { state.setupCodeNeeded }
         val ticket = kept ?: authRepository.register(
             state.username,
             state.password,
             email,
             displayName,
             origin,
+            setupCode,
         ).getOrElse { exception ->
-            _uiState.update { it.copy(isLoading = false, errorRes = AuthErrorMapper.register(exception)) }
+            val codeRefused = exception is ApiException && exception.normalizedCode == "SETUP_CODE_REQUIRED"
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    setupCodeNeeded = it.setupCodeNeeded || codeRefused,
+                    // The server gives one answer for "no code" and "wrong code"; the phone knows which it sent.
+                    errorRes = if (codeRefused && setupCode != null) R.string.auth_register_setup_code_wrong else AuthErrorMapper.register(exception),
+                )
+            }
             return
         }.ticket
         created = Created(state.username, origin, ticket)
@@ -122,7 +159,7 @@ class RegisterViewModel @Inject constructor(
             throw e
         } catch (e: Exception) {
             // An expired ticket (30 min) is gone with its unconfirmed account: register again.
-            if (e is io.wolftown.kaiku.data.api.ApiException && e.normalizedCode == "REGISTRATION_TICKET_INVALID") created = null
+            if (e is ApiException && e.normalizedCode == "REGISTRATION_TICKET_INVALID") created = null
             _uiState.update { it.copy(isLoading = false, errorRes = AuthErrorMapper.register(e)) }
         }
     }
@@ -176,6 +213,24 @@ fun RegisterScreen(
 
         Spacer(modifier = Modifier.height(32.dp))
 
+        if (uiState.setupCodeNeeded) {
+            OutlinedTextField(
+                value = uiState.setupCode,
+                onValueChange = viewModel::onSetupCodeChanged,
+                label = { Text(stringResource(R.string.auth_register_setup_code)) },
+                supportingText = { Text(stringResource(R.string.auth_register_setup_code_hint)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    imeAction = ImeAction.Next
+                ),
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !uiState.isLoading
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+
         OutlinedTextField(
             value = uiState.username,
             onValueChange = viewModel::onUsernameChanged,
@@ -225,6 +280,7 @@ fun RegisterScreen(
             value = uiState.password,
             onValueChange = viewModel::onPasswordChanged,
             label = { Text(stringResource(R.string.auth_register_password)) },
+            supportingText = { Text(stringResource(R.string.auth_register_password_hint)) },
             singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(

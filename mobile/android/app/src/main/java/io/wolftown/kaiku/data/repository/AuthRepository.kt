@@ -424,10 +424,12 @@ class AuthRepository @Inject constructor(
         displayName: String?,
         /** The server the registration is made on; its ticket belongs to it alone. */
         origin: String,
+        /** The server's own setup code, for its first account. */
+        setupCode: String? = null,
     ): Result<RegistrationTicket> {
         signedInRefusal()?.let { return Result.failure(it.exceptionOrNull()!!) }
         return try {
-            Result.success(authApi.register(username, password, email, displayName, origin))
+            Result.success(authApi.register(username, password, email, displayName, origin, setupCode))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

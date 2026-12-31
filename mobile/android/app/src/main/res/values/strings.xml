@@ -76,6 +76,17 @@
     <string name="auth_register_username_taken">That username is already taken.</string>
     <string name="auth_register_email_taken">That email address is already in use.</string>
     <string name="auth_register_closed">Ask the person who runs this server to create an account for you.</string>
+    <string name="auth_register_method_off">This server does not take registrations with a password. Ask the person who runs it.</string>
+    <string name="auth_register_check_fields">Check the username (3 to 32 characters: lowercase letters, numbers and underscores), the display name and the email address.</string>
+    <string name="auth_register_password_hint">8 to 128 characters</string>
+    <string name="auth_register_setup_code">Server setup code</string>
+    <string name="auth_register_setup_code_hint">Find it in the server log or run kaiku-admin setup-code on the server.</string>
+    <string name="auth_register_setup_code_needed">The first account of this server needs the server setup code. Enter it and try again.</string>
+    <string name="auth_register_setup_code_wrong">This code is wrong or has expired.</string>
+    <string name="security_password_rejected_length">Use 8 to 128 characters for the password.</string>
+    <string name="security_password_rejected_breached">This password is too common or was leaked. Choose another one.</string>
+    <string name="security_password_rejected_context">Don\'t use your name or the server\'s name in the password.</string>
+    <string name="security_password_rejected_generic">This password can\'t be used. Choose another one.</string>
     <string name="auth_register_failed">Registration failed. Please try again.</string>
     <string name="auth_register_ticket_expired">The registration ran out of time. Please register again.</string>
 

@@ -29,6 +29,8 @@ interface AuthApi {
         displayName: String? = null,
         /** The server the registration is made on (absolute). */
         origin: String,
+        /** The server's own setup code, which its first account needs. */
+        setupCode: String? = null,
     ): RegistrationTicket
     suspend fun refresh(refreshToken: String): AuthResponse
     /**
@@ -72,9 +74,10 @@ private data class RegisterRequest(
     val username: String,
     val password: String,
     val email: String? = null,
-    val displayName: String? = null
+    val displayName: String? = null,
+    val setupCode: String? = null,
 ) {
-    // Never print the password (logs, crash reports).
+    // Never print the password or the setup code (logs, crash reports).
     override fun toString(): String = "RegisterRequest(username=$username)"
 }
 
@@ -107,13 +110,14 @@ class AuthApiImpl @Inject constructor(
         email: String?,
         displayName: String?,
         origin: String,
+        setupCode: String?,
     ): RegistrationTicket {
         // Pre-session: no stored bearer, no refresh on a 401; the error keeps its fields
         // (`Retry-After`, `PASSWORD_REJECTED {reason}`).
         val response = httpClient.post(at(origin, "/auth/register")) {
             publicRoute()
             sentOnce()
-            setBody(RegisterRequest(username, password, email, displayName))
+            setBody(RegisterRequest(username, password, email, displayName, setupCode))
         }
         response.ensureSuccess("Registration failed")
         return response.body()

@@ -8,6 +8,8 @@ import io.wolftown.kaiku.data.api.ApiException
 import io.mockk.coVerify
 import io.mockk.every
 import io.wolftown.kaiku.data.api.EnrollmentApi
+import io.wolftown.kaiku.data.api.ProbeResult
+import io.wolftown.kaiku.data.api.ServerProbe
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
 import io.wolftown.kaiku.domain.model.EnrollmentIssued
@@ -33,14 +35,16 @@ class RegisterViewModelTest {
     private lateinit var authRepository: AuthRepository
     private lateinit var enrollmentApi: EnrollmentApi
     private lateinit var viewModel: RegisterViewModel
+    private val serverProbe: ServerProbe = mockk()
 
     @Before
     fun setUp() {
         Dispatchers.setMain(StandardTestDispatcher())
         authRepository = mockk(relaxed = true)
         enrollmentApi = mockk()
+        coEvery { serverProbe.probe(any()) } returns ProbeResult.Ok(registrationOpen = true)
         val tokenStorage: TokenStorage = mockk { every { getServerUrl() } returns "https://chat.example.com" }
-        viewModel = RegisterViewModel(authRepository, enrollmentApi, tokenStorage, Registrations())
+        viewModel = RegisterViewModel(authRepository, enrollmentApi, tokenStorage, Registrations(), serverProbe)
     }
 
     @After
@@ -112,7 +116,7 @@ class RegisterViewModelTest {
 
         viewModel.onRegisterClicked() // "Create account" again
         advanceUntilIdle()
-        io.mockk.coVerify(exactly = 1) { authRepository.register(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 1) { authRepository.register(any(), any(), any(), any(), any(), any()) }
         assertEquals("ticket-1", viewModel.uiState.value.setupEntry?.ticket)
         viewModel.onSetupStarted()
         assertNull(viewModel.uiState.value.setupEntry)
@@ -120,13 +124,13 @@ class RegisterViewModelTest {
 
     @Test
     fun `a double tap registers once`() = runTest {
-        coEvery { authRepository.register(any(), any(), any(), any(), any()) } returns Result.failure(java.io.IOException("x"))
+        coEvery { authRepository.register(any(), any(), any(), any(), any(), any()) } returns Result.failure(java.io.IOException("x"))
         viewModel.onUsernameChanged("anna")
         viewModel.onPasswordChanged("pw")
         viewModel.onRegisterClicked()
         viewModel.onRegisterClicked()
         advanceUntilIdle()
-        io.mockk.coVerify(exactly = 1) { authRepository.register(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 1) { authRepository.register(any(), any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -142,7 +146,7 @@ class RegisterViewModelTest {
         assertEquals(io.wolftown.kaiku.R.string.auth_register_ticket_expired, viewModel.uiState.value.errorRes)
         viewModel.onRegisterClicked()
         advanceUntilIdle()
-        io.mockk.coVerify(exactly = 2) { authRepository.register(any(), any(), any(), any(), any()) }
+        io.mockk.coVerify(exactly = 2) { authRepository.register(any(), any(), any(), any(), any(), any()) }
     }
 
     /**
@@ -153,7 +157,7 @@ class RegisterViewModelTest {
     fun `a kept ticket is not used for another server`() = runTest {
         var configured = "https://chat.example.com"
         val tokens: TokenStorage = mockk { every { getServerUrl() } answers { configured } }
-        val vm = RegisterViewModel(authRepository, enrollmentApi, tokens, Registrations())
+        val vm = RegisterViewModel(authRepository, enrollmentApi, tokens, Registrations(), serverProbe)
         coEvery { authRepository.register("anna", "pw", null, null, any()) } returnsMany listOf(
             Result.success(RegistrationTicket("u1", "anna", "2026-11-03T12:30:00Z", "ticket-a")),
             Result.success(RegistrationTicket("u2", "anna", "2026-11-03T12:30:00Z", "ticket-b")),
@@ -169,5 +173,46 @@ class RegisterViewModelTest {
         coVerify(exactly = 1) { authRepository.register("anna", "pw", null, null, "https://other.example.org") }
         coVerify(exactly = 0) { enrollmentApi.issueWithTicket("ticket-a", "https://other.example.org") }
         coVerify { enrollmentApi.issueWithTicket("ticket-b", "https://other.example.org") }
+    }
+
+    private fun newViewModel() = RegisterViewModel(
+        authRepository, enrollmentApi, mockk { every { getServerUrl() } returns "https://chat.example.com" }, Registrations(), serverProbe,
+    )
+
+    private val codeRefused = ApiException(HttpStatusCode.Forbidden, "server text", "SETUP_CODE_REQUIRED")
+
+    @Test
+    fun `a server without accounts shows the setup code field and gets the code`() = runTest {
+        coEvery { serverProbe.probe(any()) } returns ProbeResult.Ok(registrationOpen = false, setupCodeRequired = true)
+        coEvery { authRepository.register(any(), any(), any(), any(), any(), any()) } returns Result.failure(codeRefused)
+        val vm = newViewModel()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.setupCodeNeeded)
+
+        vm.onUsernameChanged("anna")
+        vm.onPasswordChanged("pw")
+        vm.onSetupCodeChanged(" abcd-efgh ")
+        vm.onRegisterClicked()
+        advanceUntilIdle()
+
+        coVerify { authRepository.register("anna", "pw", null, null, "https://chat.example.com", "abcd-efgh") }
+        assertEquals(R.string.auth_register_setup_code_wrong, vm.uiState.value.errorRes)
+        assertTrue("abcd-efgh" !in vm.uiState.value.toString())
+    }
+
+    @Test
+    fun `a refusal for a missing setup code brings up the field`() = runTest {
+        coEvery { authRepository.register(any(), any(), any(), any(), any(), any()) } returns Result.failure(codeRefused)
+        val vm = newViewModel()
+        advanceUntilIdle()
+        assertTrue(!vm.uiState.value.setupCodeNeeded)
+
+        vm.onUsernameChanged("anna")
+        vm.onPasswordChanged("pw")
+        vm.onRegisterClicked()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.setupCodeNeeded)
+        assertEquals(R.string.auth_register_setup_code_needed, vm.uiState.value.errorRes)
     }
 }
