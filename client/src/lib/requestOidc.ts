@@ -9,7 +9,7 @@
 
 import { requestOidcAuthorize } from "@/lib/tauri/accountRequests";
 import { HttpError, isTauri } from "@/lib/tauri/common";
-import { openBlankSsoPopup } from "@/lib/oidcPopup";
+import { openBlankSsoPopup, watchPopup } from "@/lib/oidcPopup";
 
 /**
  * Only an `https:` provider page (or `http:` on a loopback host) goes into
@@ -46,38 +46,26 @@ export async function requestOidcCode(serverUrl: string, providerId: string, sig
     if (!target) throw new Error("OIDC_FAILED");
     if (signal?.aborted) throw new Error("ABORTED");
     return await new Promise<string>((resolve, reject) => {
-      const timer = setInterval(() => {
-        if (popup!.closed) {
-          cleanup();
-          reject(new Error("POPUP_CLOSED"));
-        }
-      }, 500);
-      const onAbort = () => {
-        cleanup();
-        popup?.close();
-        reject(new Error("ABORTED"));
-      };
-      const onMessage = (event: MessageEvent) => {
-        if (event.origin !== expectedOrigin || event.source !== popup) return;
-        const data = event.data as { type?: unknown; oidc_code?: unknown; status?: unknown; error?: unknown } | null;
-        if (data?.type !== "oidc-request-callback") return;
-        if (typeof data.oidc_code === "string") {
-          cleanup();
-          popup?.close();
-          resolve(data.oidc_code);
-        } else if (data.status === "error") {
-          // The callback page stays open on errors; this flow closes it.
-          cleanup();
-          popup?.close();
-          reject(callbackError(data.error));
-        }
-      };
-      const cleanup = () => {
-        clearInterval(timer);
-        window.removeEventListener("message", onMessage);
+      const finish = (settle: () => void) => {
+        stop();
         signal?.removeEventListener("abort", onAbort);
+        popup?.close();
+        settle();
       };
-      window.addEventListener("message", onMessage);
+      const onAbort = () => finish(() => reject(new Error("ABORTED")));
+      const stop = watchPopup({
+        popup: popup!,
+        expectedOrigin,
+        onMessage: (message) => {
+          const data = message as { type?: unknown; oidc_code?: unknown; status?: unknown; error?: unknown } | null;
+          if (data?.type !== "oidc-request-callback") return;
+          const code = data.oidc_code;
+          if (typeof code === "string") finish(() => resolve(code));
+          // The callback page stays open on errors; this flow closes it.
+          else if (data.status === "error") finish(() => reject(callbackError(data.error)));
+        },
+        onClosedWithoutResult: () => finish(() => reject(new Error("POPUP_CLOSED"))),
+      });
       signal?.addEventListener("abort", onAbort, { once: true });
       popup!.location.href = target;
     });

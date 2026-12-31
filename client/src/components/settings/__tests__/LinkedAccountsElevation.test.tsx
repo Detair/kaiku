@@ -426,7 +426,7 @@ describe("LinkedAccountsSection admin elevation", () => {
       identities: [entry("a", "Current", true), entry("b", "Moved", false), entry("c", "Older server")],
     } as never);
     render(() => <LinkedAccountsSection />);
-    const hints = await screen.findAllByText("No longer valid for signing in. Unlink it and link again.");
+    const hints = await screen.findAllByText("Not valid for signing in at the moment. If it stays that way, unlink it and link again.");
     expect(hints).toHaveLength(1);
     expect(hints[0]?.parentElement?.textContent).toContain("Moved");
     // It can still be unlinked.

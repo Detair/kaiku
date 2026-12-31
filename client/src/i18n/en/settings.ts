@@ -3,7 +3,7 @@ export const settings = {
   "settings.language.partial": "Translations may be incomplete. Missing text is shown in English.",
   "settings.linkedAccounts.linkNow": "Link now",
   "settings.linkedAccounts.confirmed": "Confirmed. You can now link {{provider}}.",
-  "settings.linkedAccounts.inactive": "No longer valid for signing in. Unlink it and link again.",
+  "settings.linkedAccounts.inactive": "Not valid for signing in at the moment. If it stays that way, unlink it and link again.",
   "settings.linkedAccounts.error.cancelled": "Linking was cancelled.",
   "settings.linkedAccounts.error.popupBlocked": "The sign-in window was blocked. Allow pop-ups for this page and try again.",
   "settings.linkedAccounts.error.timeout": "No answer from the provider in time. Please try again.",

@@ -232,9 +232,22 @@ mod tests {
         }
         let source = include_str!("auth.rs");
         let commands = source.split("mod tests").next().unwrap();
-        for call in commands.split("info!(").skip(1) {
-            let arguments = call.split(");").next().unwrap();
-            assert!(!arguments.contains("request"), "{arguments}");
+        assert!(commands.contains("info!("));
+        for log in [
+            "trace!(",
+            "debug!(",
+            "info!(",
+            "warn!(",
+            "error!(",
+            "event!(",
+            "print!(",
+            "println!(",
+        ] {
+            for call in commands.split(log).skip(1) {
+                let arguments = call.split(");").next().unwrap();
+                assert!(!arguments.contains("request"), "{log}{arguments}");
+            }
         }
+        assert!(!commands.contains("instrument"), "spans record arguments");
     }
 }
