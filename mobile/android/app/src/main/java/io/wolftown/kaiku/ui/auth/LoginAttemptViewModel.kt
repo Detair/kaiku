@@ -119,7 +119,6 @@ class LoginAttemptViewModel @Inject constructor(
 
         /** How long an SSO start waits for its callback. */
         const val OIDC_WAIT_MS = 600_000L
-        private const val MAX_LATER_CODES = 8
 
         /** Network retries: after 1 s, 2 s, then every 5 s while the attempt is live. */
         fun retryDelayMs(failures: Int): Long = when (failures) {
@@ -175,14 +174,15 @@ class LoginAttemptViewModel @Inject constructor(
     internal var now: () -> Instant = Instant::now
 
     private var stepJob: Job? = null
+    /** The [stepJob] of an SSO sign-in: its start, or the redeeming of its code. */
+    private var oidcJob: Job? = null
     private var pollJob: Job? = null
 
     init {
         // OIDC callbacks reach the screen that holds the verifier (MainActivity posts them).
         viewModelScope.launch {
-            PendingOidcCallback.pending.collect { uri ->
-                val wait = oidcWait
-                if (uri != null && wait != null) PendingOidcCallback.take(wait)?.let(::onOidcCallback)
+            PendingOidcCallback.pending.collect {
+                while (true) onOidcCallback(PendingOidcCallback.take(oidcWait ?: break) ?: break)
             }
         }
     }
@@ -223,7 +223,7 @@ class LoginAttemptViewModel @Inject constructor(
     fun startOidc(context: Context, providerSlug: String) {
         val server = tokenStorage.getServerUrl() ?: return formFailure(IllegalStateException("no server"))
         val secret = AttemptSecret.create()
-        begin(map = AuthErrorMapper::oidc) {
+        beginOidc(keepWait = false) {
             val url = api.oidcAuthorizeUrl(providerSlug, secret.challenge)
             oidcHandler.openProvider(context, url)
             waitForCallback(OidcWait(secret, server, now().plusMillis(OIDC_WAIT_MS)))
@@ -241,7 +241,7 @@ class LoginAttemptViewModel @Inject constructor(
      */
     fun onOidcCallback(uri: Uri) {
         val wait = oidcWait ?: return
-        if (!now().isBefore(wait.until) || tokenStorage.getServerUrl() != wait.serverUrl) return stopOidcWait()
+        if (!stillWaits(wait)) return cancelOidc()
         when (val callback = oidcHandler.handleCallback(uri)) {
             is OidcCallback.Error -> {
                 if (_state.value.busy) return
@@ -250,8 +250,7 @@ class LoginAttemptViewModel @Inject constructor(
             is OidcCallback.Code -> when {
                 // One exchange at a time; this code is tried if the server refuses the one before it.
                 _state.value.busy -> {
-                    if (laterCodes.size == MAX_LATER_CODES) laterCodes.removeFirst()
-                    laterCodes.addLast(callback.code)
+                    if (laterCodes.size < PendingOidcCallback.MAX_CODES) laterCodes.addLast(callback.code)
                 }
                 else -> exchange(wait, callback.code)
             }
@@ -260,25 +259,38 @@ class LoginAttemptViewModel @Inject constructor(
         }
     }
 
-    private fun exchange(wait: OidcWait, first: String) = begin(map = AuthErrorMapper::oidc, keepOidcWait = true) {
-        try {
-            var code = first
-            while (true) {
-                val step = try {
-                    api.exchangeOidc(code, wait.secret.verifier)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    code = laterCodes.removeFirstOrNull() ?: throw e
-                    continue
-                }
-                stopOidcWait()
-                pendingStart = PendingStart(wait.secret, AttemptVia.OIDC, wait.serverUrl)
-                return@begin applyStep(step)
+    /** [wait] is still the sign-in that waits, in its time and on its server. */
+    private fun stillWaits(wait: OidcWait): Boolean =
+        oidcWait === wait && now().isBefore(wait.until) && tokenStorage.getServerUrl() == wait.serverUrl
+
+    private fun exchange(wait: OidcWait, first: String) = beginOidc(keepWait = true) {
+        var code = first
+        while (true) {
+            val step = try {
+                api.exchangeOidc(code, wait.secret.verifier)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!stillWaits(wait)) stopOidcWait()
+                code = laterCodes.removeFirstOrNull() ?: throw e
+                continue
             }
-        } finally {
-            laterCodes.clear()
+            val inTime = stillWaits(wait)
+            stopOidcWait()
+            if (inTime) {
+                pendingStart = PendingStart(wait.secret, AttemptVia.OIDC, wait.serverUrl)
+                applyStep(step)
+            } else {
+                // Too late (the phone slept meanwhile): the attempt this made is not used.
+                cancelAtServer(step.attempt.attemptId, wait.secret)
+                _state.update { it.copy(busy = false) }
+            }
+            return@beginOidc
         }
+    }
+
+    private fun beginOidc(keepWait: Boolean, block: suspend () -> Unit) {
+        if (begin(map = AuthErrorMapper::oidc, keepOidcWait = keepWait, block = block)) oidcJob = stepJob
     }
 
     /** The server's reason (C27 OIDC hand-back), worded like a refused start; one fixed sentence for anything else. */
@@ -294,19 +306,30 @@ class LoginAttemptViewModel @Inject constructor(
         PendingOidcCallback.expect(wait)
         oidcTimeout = viewModelScope.launch {
             delay(OIDC_WAIT_MS)
-            if (oidcWait === wait) stopOidcWait()
+            if (oidcWait === wait) cancelOidc()
         }
     }
 
     private fun stopOidcWait() {
         val wait = oidcWait ?: return
         oidcWait = null
+        laterCodes.clear()
         oidcTimeout?.cancel()
         PendingOidcCallback.stopExpecting(wait)
     }
 
-    /** The sign-in screen was left (not merely rebuilt): a provider sign-in does not wait any longer. */
-    fun screenLeft() = stopOidcWait()
+    /** The provider sign-in is over: its wait, and also its start or the redeeming of a code while that still runs. */
+    private fun cancelOidc() {
+        stopOidcWait()
+        val job = oidcJob ?: return
+        oidcJob = null
+        if (!job.isActive) return
+        job.cancel()
+        _state.update { it.copy(busy = false) }
+    }
+
+    /** The sign-in screen was left (not merely rebuilt): a provider sign-in ends, whatever it is doing. */
+    fun screenLeft() = cancelOidc()
 
     /**
      * The server's answer to a password or SSO start, for the verifier that
@@ -380,7 +403,7 @@ class LoginAttemptViewModel @Inject constructor(
     fun setPasskeyRunning(running: Boolean) {
         passkeyRunning = running
         // Another way of signing in was chosen.
-        if (running) stopOidcWait()
+        if (running) cancelOidc()
     }
 
     /** False when it was not started. Any start but the redeeming of its code ends the wait of an SSO start. */
@@ -550,10 +573,14 @@ class LoginAttemptViewModel @Inject constructor(
         if (!keepOidcWait) stopOidcWait()
         val a = current ?: return
         current = null
+        cancelAtServer(a.id, a.secret)
+    }
+
+    private fun cancelAtServer(attemptId: String, secret: AttemptSecret) {
         appScope.launch {
             withTimeoutOrNull(CANCEL_TIMEOUT_MS) {
                 try {
-                    api.cancel(a.id, a.secret.verifier)
+                    api.cancel(attemptId, secret.verifier)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {

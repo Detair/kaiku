@@ -61,7 +61,10 @@ class LoginAttemptViewModelTest {
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        PendingOidcCallback.reset()
+        Dispatchers.resetMain()
+    }
 
     private fun TestScope.vm() = LoginAttemptViewModel(api, repo, tokenStorage, mockk(relaxed = true), appScope = backgroundScope)
 

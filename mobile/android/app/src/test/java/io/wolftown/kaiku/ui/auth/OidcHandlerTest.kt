@@ -51,7 +51,10 @@ class OidcHandlerTest {
     }
 
     @After
-    fun tearDown() = Dispatchers.resetMain()
+    fun tearDown() {
+        PendingOidcCallback.reset()
+        Dispatchers.resetMain()
+    }
 
     private fun callback(params: Map<String, String>): Uri = mockk {
         every { scheme } returns "kaiku"
@@ -281,7 +284,7 @@ class OidcHandlerTest {
     @Test fun `a link is kept only while a provider sign-in waits`() = runTest {
         val uri = callback(mapOf("error" to "ACCOUNT_BANNED"))
         assertFalse(PendingOidcCallback.post(uri))
-        assertNull(PendingOidcCallback.pending.value)
+        assertTrue(PendingOidcCallback.pending.value.isEmpty())
 
         val v = vm(waitingHandler())
         v.startOidc(context, "google")
@@ -293,7 +296,111 @@ class OidcHandlerTest {
         // Posted, not taken yet, and the screen is left: nothing is left over for the next one.
         assertTrue(PendingOidcCallback.post(uri))
         v.screenLeft()
-        assertNull(PendingOidcCallback.pending.value)
+        assertTrue(PendingOidcCallback.pending.value.isEmpty())
         assertFalse(PendingOidcCallback.post(uri))
+    }
+
+    @Test fun `what came first keeps its place in the queue`() {
+        val start = Any()
+        fun code(i: Int) = callback(mapOf("code" to "c$i"))
+        val error = callback(mapOf("error" to "ACCOUNT_BANNED"))
+        PendingOidcCallback.expect(start)
+        val codes = (1..PendingOidcCallback.MAX_CODES).map(::code)
+        // An error that waits alone is kept, but takes no code's place.
+        assertTrue(PendingOidcCallback.post(error))
+        for (c in codes) assertTrue(PendingOidcCallback.post(c))
+        assertFalse(PendingOidcCallback.post(code(99)))
+        assertFalse(PendingOidcCallback.post(error))
+        assertEquals(listOf(error) + codes, generateSequence { PendingOidcCallback.take(start) }.toList())
+        assertNull(PendingOidcCallback.take(Any()))
+    }
+
+    @Test fun `many later codes do not push out the one that came first`() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val v = LoginAttemptViewModel(exchanging("mine", gate), repo, tokenStorage, waitingHandler(), appScope = backgroundScope)
+        v.startOidc(context, "google")
+        runCurrent()
+        for (code in listOf("other", "mine") + (1..20).map { "later$it" }) v.onOidcCallback(callback(mapOf("code" to code)))
+        v.onOidcCallback(callback(mapOf("error" to "ACCOUNT_BANNED")))
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(v.state.value.screen is LoginAttemptUi.ShowQr)
+        assertEquals(listOf("exchangeOidc:other", "exchangeOidc:mine"), api.calls.filter { it.startsWith("exchangeOidc") })
+    }
+
+    @Test fun `leaving the screen and the time limit stop a running exchange`() = runTest {
+        for (end in listOf<suspend (LoginAttemptViewModel) -> Unit>(
+            { it.screenLeft() },
+            { kotlinx.coroutines.delay(LoginAttemptViewModel.OIDC_WAIT_MS + 1) },
+            { it.setPasskeyRunning(true) },
+        )) {
+            api.calls.clear()
+            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val v = LoginAttemptViewModel(exchanging("mine", gate), repo, tokenStorage, waitingHandler(), appScope = backgroundScope)
+            v.startOidc(context, "google")
+            runCurrent()
+            v.onOidcCallback(callback(mapOf("code" to "other")))
+            v.onOidcCallback(callback(mapOf("code" to "mine")))
+            runCurrent()
+            assertTrue(v.state.value.busy)
+
+            end(v)
+            gate.complete(Unit)
+            runCurrent()
+
+            assertEquals(LoginAttemptState(), v.state.value)
+            assertEquals(listOf("exchangeOidc:other"), api.calls.filter { it.startsWith("exchangeOidc") })
+        }
+    }
+
+    @Test fun `leaving the screen stops a start that still runs`() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val slow = object : io.wolftown.kaiku.data.api.LoginAttemptApi by api {
+            override suspend fun oidcAuthorizeUrl(providerSlug: String, clientChallenge: String): String {
+                gate.await()
+                return api.oidcAuthorizeUrl(providerSlug, clientChallenge)
+            }
+        }
+        val handler = waitingHandler()
+        val v = LoginAttemptViewModel(slow, repo, tokenStorage, handler, appScope = backgroundScope)
+        v.startOidc(context, "google")
+        runCurrent()
+        v.screenLeft()
+        gate.complete(Unit)
+        runCurrent()
+        verify(exactly = 0) { handler.openProvider(any(), any()) }
+        assertEquals(LoginAttemptState(), v.state.value)
+        assertFalse(PendingOidcCallback.post(callback(mapOf("code" to "late"))))
+    }
+
+    /** The phone slept during the exchange: the timer did not run, the clock went on. */
+    @Test fun `an answer after the time limit is not used and no further code is tried`() = runTest {
+        for (first in listOf("mine", "other")) {
+            api.calls.clear()
+            val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val slow = object : io.wolftown.kaiku.data.api.LoginAttemptApi by api {
+                override suspend fun exchangeOidc(code: String, verifier: String): LoginStep {
+                    api.calls += "exchangeOidc:$code"
+                    answer.await()
+                    if (code != "mine") throw io.wolftown.kaiku.testutil.apiError(400, "OIDC_CODE_INVALID")
+                    return confirmation
+                }
+            }
+            val v = LoginAttemptViewModel(slow, repo, tokenStorage, waitingHandler(), appScope = backgroundScope)
+            v.startOidc(context, "google")
+            runCurrent()
+            v.onOidcCallback(callback(mapOf("code" to first)))
+            v.onOidcCallback(callback(mapOf("code" to "mine")))
+            runCurrent()
+            v.now = { java.time.Instant.now().plusMillis(LoginAttemptViewModel.OIDC_WAIT_MS) }
+            answer.complete(Unit)
+            runCurrent()
+
+            assertFalse(v.state.value.busy)
+            assertNull(v.state.value.screen)
+            assertEquals(listOf("exchangeOidc:$first"), api.calls.filter { it.startsWith("exchangeOidc") })
+            // The attempt that answer made does not stay open at the server.
+            assertEquals(first == "mine", "cancel:a-oidc" in api.calls)
+        }
     }
 }
