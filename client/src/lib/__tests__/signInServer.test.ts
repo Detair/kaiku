@@ -36,6 +36,23 @@ describe("signInServer", () => {
     expect(signInServer()).toBe("https://chat.example.com");
   });
 
+  it("the desktop ignores a remembered or configured server without https", async () => {
+    tauriMode.on = true;
+    localStorage.setItem("kaiku:last-server", "http://192.168.1.20:8080");
+    vi.stubEnv("VITE_SERVER_URL", "http://chat.example.com");
+    const { chooseServer, initialServer, lastServer, setSignInServer, signInServer } = await load();
+    expect(lastServer()).toBe("");
+    expect(initialServer()).toBe("");
+    setSignInServer("http://chat.example.com");
+    chooseServer("http://chat.example.com");
+    expect(signInServer()).toBe("");
+    expect(localStorage.getItem("kaiku:last-server")).toBe("http://192.168.1.20:8080");
+
+    localStorage.setItem("kaiku:last-server", "http://localhost:8080");
+    expect(initialServer()).toBe("http://localhost:8080");
+    localStorage.removeItem("kaiku:last-server");
+  });
+
   it("the browser falls back to its http(s) origin", async () => {
     const { signInServer } = await load();
     expect(signInServer()).toBe(window.location.origin);

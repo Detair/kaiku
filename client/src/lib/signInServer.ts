@@ -11,6 +11,7 @@
  */
 
 import { getServerUrl, isTauri, LAST_SERVER_KEY } from "@/lib/tauri/common";
+import { isAllowedServerAddress } from "@/lib/serverAddress";
 import { getDefaultServerUrl } from "@/lib/tauri/settings";
 
 const KEY = "kaiku:sign-in-server";
@@ -22,10 +23,13 @@ function baseOf(url: string): string {
 
 /**
  * An http(s) server, never the desktop app's own origin (`tauri://localhost`,
- * `http://tauri.localhost` on Windows; Flash r3 p1 #3).
+ * `http://tauri.localhost` on Windows; Flash r3 p1 #3). The desktop app also
+ * takes only an address its server rule allows, wherever it came from (the
+ * server used last, the native override, the build default).
  */
 function isHttpUrl(url: string | null | undefined): url is string {
   if (!url || !/^https?:\/\//i.test(url)) return false;
+  if (isTauri() && !isAllowedServerAddress(url)) return false;
   let host: string;
   try {
     host = new URL(url).hostname;
@@ -67,6 +71,7 @@ export function lastServer(): string {
 
 /** Desktop: the person named this server; the next start offers it again. */
 export function chooseServer(url: string): void {
+  if (!isHttpUrl(url)) return;
   setSignInServer(url);
   try {
     localStorage.setItem(LAST_SERVER_KEY, baseOf(url));

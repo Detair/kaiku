@@ -10,6 +10,24 @@ export type ServerAddress = { ok: true; url: string } | { ok: false; problem: Se
 
 const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
+/**
+ * The one rule for server addresses in the desktop app: https, or http to this
+ * computer. Rust has the same (`normalize_server_url`).
+ */
+function mayTalkTo(url: URL): boolean {
+  return url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname));
+}
+
+/** `mayTalkTo` for an address that was stored or configured, not typed. */
+export function isAllowedServerAddress(address: string): boolean {
+  try {
+    const url = new URL(address);
+    return mayTalkTo(url) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeServerAddress(input: string): ServerAddress {
   const text = input.trim();
   if (!text) return { ok: false, problem: "blank" };
@@ -20,8 +38,7 @@ export function normalizeServerAddress(input: string): ServerAddress {
   } catch {
     return { ok: false, problem: "malformed" };
   }
-  const local = LOCAL_HOSTS.includes(url.hostname);
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+  if (!mayTalkTo(url)) {
     return { ok: false, problem: "not_secure" };
   }
   if (!url.hostname || url.username || url.password) return { ok: false, problem: "malformed" };

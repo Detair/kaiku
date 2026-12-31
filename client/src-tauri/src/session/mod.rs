@@ -269,11 +269,26 @@ fn invalid_response(status: u16, e: &dyn std::fmt::Display) -> SessionError {
     SessionError::Server(status, format!("Invalid response from server: {e}"))
 }
 
-/// Trim and validate a server base URL (`http(s)://host[:port][/prefix]`).
+/// Whether requests may go to `url`: `https`, or `http` to this computer (a
+/// server under development). The same rule as the address field
+/// (`client/src/lib/serverAddress.ts`).
+fn is_allowed_server(url: &url::Url) -> bool {
+    if !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    match url.scheme() {
+        "https" => url.has_host(),
+        "http" => matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")),
+        _ => false,
+    }
+}
+
+/// Trim and validate a server base URL (`https://host[:port][/prefix]`; plain
+/// `http` only for this computer).
 pub fn normalize_server_url(raw: &str) -> Result<String, SessionError> {
     let trimmed = raw.trim().trim_end_matches('/');
     match url::Url::parse(trimmed) {
-        Ok(u) if matches!(u.scheme(), "http" | "https") && u.has_host() => Ok(trimmed.to_string()),
+        Ok(u) if is_allowed_server(&u) => Ok(trimmed.to_string()),
         _ => Err(SessionError::InvalidRequest(
             "Invalid server URL".to_string(),
         )),
