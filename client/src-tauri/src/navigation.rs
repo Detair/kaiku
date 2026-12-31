@@ -27,6 +27,9 @@ struct AppAddress<'a> {
     /// `useHttpsScheme` of the main window: Windows serves the app from
     /// `https://tauri.localhost` instead of `http://tauri.localhost`.
     https: bool,
+    /// Only Windows serves the app from `tauri.localhost`; elsewhere that is a
+    /// web address like any other.
+    windows: bool,
 }
 
 impl AppAddress<'_> {
@@ -37,7 +40,7 @@ impl AppAddress<'_> {
             "tauri" => url.host_str() == Some("localhost"),
             "http" | "https" => {
                 let windows_scheme = if self.https { "https" } else { "http" };
-                (cfg!(windows)
+                (self.windows
                     && url.scheme() == windows_scheme
                     && url.host_str() == Some("tauri.localhost")
                     && url.port().is_none())
@@ -82,6 +85,7 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
                     .windows
                     .iter()
                     .any(|w| w.label == "main" && w.use_https_scheme),
+                windows: cfg!(windows),
             };
             match destination(url, address) {
                 Destination::App => true,
@@ -120,7 +124,7 @@ mod tests {
         let dev = dev.map(|d| Url::parse(d).unwrap());
         let app = AppAddress {
             dev_server: dev.as_ref(),
-            https: false,
+            ..AppAddress::default()
         };
         destination(&Url::parse(url).unwrap(), app)
     }
@@ -162,28 +166,32 @@ mod tests {
 
     #[test]
     fn the_app_address_of_windows_is_the_app_only_there() {
-        let expected = if cfg!(windows) {
-            Destination::App
-        } else {
-            Destination::Outside
+        let at = |url: &str, windows: bool, https: bool| {
+            let app = AppAddress {
+                dev_server: None,
+                https,
+                windows,
+            };
+            destination(&Url::parse(url).unwrap(), app)
         };
-        assert_eq!(of("http://tauri.localhost/login", None), expected);
-        // Only with the scheme the app is served with.
-        assert_eq!(
-            of("https://tauri.localhost/login", None),
-            Destination::Outside
-        );
-        let https = AppAddress {
-            dev_server: None,
-            https: true,
-        };
-        let at = |url: &str| destination(&Url::parse(url).unwrap(), https);
-        assert_eq!(at("https://tauri.localhost/login"), expected);
-        assert_eq!(at("http://tauri.localhost/login"), Destination::Outside);
-        assert_eq!(
-            of("http://tauri.localhost:8080/", None),
-            Destination::Outside
-        );
+        for (url, https) in [
+            ("http://tauri.localhost/login", false),
+            ("https://tauri.localhost/login", true),
+        ] {
+            assert_eq!(at(url, true, https), Destination::App, "{url}");
+            // Only with the scheme the app is served with, and only on Windows.
+            assert_eq!(at(url, true, !https), Destination::Outside, "{url}");
+            assert_eq!(at(url, false, https), Destination::Outside, "{url}");
+        }
+        let blob = "blob:http://tauri.localhost/0b5c";
+        assert_eq!(at(blob, true, false), Destination::App);
+        assert_eq!(at(blob, false, false), Destination::Nowhere);
+        for outside in [
+            "http://tauri.localhost:8080/",
+            "http://tauri.localhost.example.org/",
+        ] {
+            assert_eq!(at(outside, true, false), Destination::Outside, "{outside}");
+        }
     }
 
     #[test]
