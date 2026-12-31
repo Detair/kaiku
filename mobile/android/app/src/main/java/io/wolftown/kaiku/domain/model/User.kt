@@ -36,8 +36,6 @@ data class User(
     val status: UserStatus = UserStatus.OFFLINE,
     val mfaEnabled: Boolean = false,
     val createdAt: String = "",
-    /** C4: `GET /auth/me` reports a pending forced password change. */
-    val passwordChangeRequired: Boolean = false,
     /** C26: whether this account's key devices may confirm sign-ins and add phones. */
     val mayApprove: Boolean = false,
     /** C28: true only for the "Kaiku" system account; never derived from id or name. */

@@ -215,8 +215,8 @@ class KaikuWebSocket @Inject constructor(
                 socketOpen = true
             }
             // Authenticate via the first frame (post-connect auth); stay Connecting until Ready.
-            authenticateSent = true
-            webSocket.send(json.encodeToString<ClientEvent>(ClientEvent.Authenticate(accessToken)))
+            // Only a frame the socket took counts: a close before it says nothing about the session.
+            authenticateSent = webSocket.send(json.encodeToString<ClientEvent>(ClientEvent.Authenticate(accessToken)))
             logger.info("socket open, awaiting ready")
         }
 

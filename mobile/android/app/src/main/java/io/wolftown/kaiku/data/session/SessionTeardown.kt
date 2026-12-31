@@ -58,7 +58,7 @@ interface SessionTeardown {
  *   joins it before the server logout and the token clear;
  * - [start] observes [AuthState.endedSessions] (emitted by the transition
  *   itself, never conflated): every session that ends for any reason (logout,
- *   refresh rejected, WebSocket auth reject cap, PASSWORD_CHANGE_REQUIRED) is
+ *   refresh rejected, WebSocket auth reject cap) is
  *   torn down. The HTTP client and the connection manager only clear tokens
  *   and set LoggedOut; this observer is their hook, without a DI cycle.
  *
