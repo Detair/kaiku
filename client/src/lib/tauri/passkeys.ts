@@ -11,6 +11,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import {
   browserState,
+  dropUnknownLogout,
   getAuthContext,
   httpRequest,
   HttpError,
@@ -172,6 +173,7 @@ async function passkeyPost<T>(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
     credentials: "include",
+    redirect: "error",
     signal,
   });
   const text = await response.text();
@@ -189,6 +191,7 @@ async function fetchMe(serverUrl: string, accessToken: string): Promise<User> {
   const response = await fetch(`${serverUrl.replace(/\/+$/, "")}/auth/me`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: "omit",
+    redirect: "error",
   });
   const text = await response.text();
   const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
@@ -207,6 +210,7 @@ async function endStaleSession(serverUrl: string, accessToken: string): Promise<
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
       credentials: "omit",
+      redirect: "error",
     });
   } catch {
     // The session lapses on its own.
@@ -259,6 +263,7 @@ export async function passkeySignIn(
   const cred = await getCredential(start.options, o.signal, o.mediation);
   if (!live()) throw new PasskeyError("ABORTED");
   let response: FinishedSignIn;
+  dropUnknownLogout();
   try {
     // Not cancelled by the attempt's signal: once sent, finish may mint a
     // session, so it must land to be ended if the attempt went stale.

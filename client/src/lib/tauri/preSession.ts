@@ -53,6 +53,7 @@ async function fetchMeWith(base: string, accessToken: string): Promise<User> {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
     credentials: "omit",
+    redirect: "error",
   });
   if (!response.ok) {
     let code: string | undefined;
@@ -74,6 +75,7 @@ async function endSessionWith(base: string, accessToken: string): Promise<void> 
       method: "POST",
       headers: { Authorization: `Bearer ${accessToken}` },
       credentials: "omit",
+      redirect: "error",
     });
   } catch (err) {
     console.warn("[Auth] Ending an abandoned session failed:", err instanceof Error ? err.message : err);

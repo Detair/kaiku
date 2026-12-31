@@ -181,6 +181,7 @@ export async function uploadFile(messageId: string, file: File): Promise<any> {
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {
