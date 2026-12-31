@@ -37,6 +37,27 @@ export function externalAddress(href: string | null | undefined): string | null 
   return EXTERNAL_SCHEMES.includes(url.protocol) ? url.href : null;
 }
 
+/** The routes of information pages (`App.tsx`). */
+const PAGE_BASE = "https://pages.invalid/";
+const PAGE_ROUTE = /^\/(?:guilds\/[^/]+\/)?pages\/[^/]+\/?$/;
+
+/**
+ * The address of an information page of this app, `null` for any other link:
+ * only a path, no scheme and no host, not even the app's own.
+ */
+function pageAddress(href: string): string | null {
+  if (!href.startsWith("/")) return null;
+  let url: URL;
+  try {
+    // Another base than `OWN_BASE`, so a link that names that host is not one.
+    url = new URL(href, PAGE_BASE);
+  } catch {
+    return null;
+  }
+  if (url.origin !== new URL(PAGE_BASE).origin || !PAGE_ROUTE.test(url.pathname)) return null;
+  return url.pathname + url.search + url.hash;
+}
+
 /**
  * Create an **isolated** DOMPurify instance.
  *
@@ -52,12 +73,12 @@ export function externalAddress(href: string | null | undefined): string | null 
  * `rel="noopener noreferrer"`, so it opens outside the app and the page it
  * opens has no handle on this window; `target` and `rel` of the input are
  * never kept. A pure `#…` anchor stays. Any other link loses its address and
- * is shown as text, unless the context asks for `appLinks` (wiki pages, whose
- * authors link from one page to another).
+ * is shown as text; with `pageLinks` (information pages, whose authors link
+ * from one to another) a link to another page is kept.
  * Callers add any context-specific hooks (e.g. a class-value allowlist) to the
  * returned instance.
  */
-export function createIsolatedPurifier(options: { appLinks?: boolean } = {}) {
+export function createIsolatedPurifier(options: { pageLinks?: boolean } = {}) {
   const purifier = DOMPurify(window);
 
   purifier.addHook("afterSanitizeAttributes", (node) => {
@@ -74,8 +95,10 @@ export function createIsolatedPurifier(options: { appLinks?: boolean } = {}) {
       el.setAttribute("rel", "noopener noreferrer");
       return;
     }
-    const withinApp = options.appLinks === true && parseLink(href)?.origin === OWN_ORIGIN;
-    if (!href.startsWith("#") && !withinApp) el.removeAttribute("href");
+    if (href.startsWith("#")) return;
+    const page = options.pageLinks === true ? pageAddress(href) : null;
+    if (page === null) el.removeAttribute("href");
+    else el.setAttribute("href", page);
   });
 
   return purifier;

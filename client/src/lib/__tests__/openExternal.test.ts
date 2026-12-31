@@ -24,11 +24,26 @@ describe("openExternal", () => {
   it("opens a file of this page, but nothing that is not a web address", async () => {
     tauriMode.on = false;
     const open = vi.spyOn(window, "open").mockReturnValue(null);
-    await openExternal("blob:https://chat.example.com/1");
-    expect(open).toHaveBeenCalledTimes(1);
+    const own = `blob:${window.location.origin}/1`;
+    await openExternal(own);
+    expect(open).toHaveBeenLastCalledWith(own, "_blank", "noopener,noreferrer");
+    await expect(openExternal("blob:https://chat.example.com/1")).rejects.toThrow();
+    await expect(openExternal(`blob:${window.location.origin}.example.com/1`)).rejects.toThrow();
+    await expect(openExternal("blob:null/1")).rejects.toThrow();
     await expect(openExternal("javascript:alert(1)")).rejects.toThrow();
     await expect(openExternal("/invite/abc")).rejects.toThrow();
     expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the address that was checked, not the text it was given", async () => {
+    const typed = " HTTPS://Chat.Example.com\\a\tb ";
+    tauriMode.on = false;
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    await openExternal(typed);
+    expect(open).toHaveBeenCalledWith("https://chat.example.com/ab", "_blank", "noopener,noreferrer");
+    tauriMode.on = true;
+    await openExternal(typed);
+    expect(shellOpen).toHaveBeenCalledWith("https://chat.example.com/ab");
   });
 
   it("uses the system browser in the desktop app and reports a failure", async () => {

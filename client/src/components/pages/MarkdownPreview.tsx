@@ -193,7 +193,7 @@ const MARKDOWN_PURIFY_CONFIG = {
 // hooks added here do not leak into other sanitization contexts (e.g. the
 // message renderer) and vice-versa. Pages have addresses of their own
 // (`/pages/…`, `/guilds/…/pages/…`), so one may link to another.
-const purifier = createIsolatedPurifier({ appLinks: true });
+const purifier = createIsolatedPurifier({ pageLinks: true });
 
 // Arbitrary classes on user-authored page content could pull in utility CSS
 // (e.g. `fixed inset-0 z-50`) for clickjacking / UI-redress. Only the

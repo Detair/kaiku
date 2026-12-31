@@ -23,8 +23,8 @@ describe("createIsolatedPurifier", () => {
   });
 
   it("does not add target/rel to links within the app", () => {
-    const p = createIsolatedPurifier({ appLinks: true });
-    const out = p.sanitize('<a href="/channels/1">go</a>', {
+    const p = createIsolatedPurifier({ pageLinks: true });
+    const out = p.sanitize('<a href="/pages/rules">go</a>', {
       ALLOWED_TAGS: ["a"],
       ALLOWED_ATTR: ["href", "target", "rel"],
     });
@@ -32,7 +32,7 @@ describe("createIsolatedPurifier", () => {
     expect(out).not.toContain("rel=");
   });
 
-  const link = (href: string, options?: { appLinks?: boolean }, given: Record<string, string> = {}) => {
+  const link = (href: string, options?: { pageLinks?: boolean }, given: Record<string, string> = {}) => {
     const a = document.createElement("a");
     a.setAttribute("href", href);
     for (const [name, value] of Object.entries(given)) a.setAttribute(name, value);
@@ -65,11 +65,39 @@ describe("createIsolatedPurifier", () => {
     expect(a.getAttribute("href")).toBe(address);
   });
 
-  it.each(["/channels/1", "#heading", "?tab=1", "page", ""])("keeps %s within the app where asked to", (href) => {
-    const a = link(href, { appLinks: true });
+  it.each([
+    ["/pages/rules", "/pages/rules"],
+    ["/pages/rules?x=1#top", "/pages/rules?x=1#top"],
+    ["/guilds/g1/pages/rules", "/guilds/g1/pages/rules"],
+    ["/pages/../pages/rules", "/pages/rules"],
+    ["#heading", "#heading"],
+  ])("keeps the link to a page %j where asked to", (href, kept) => {
+    const a = link(href, { pageLinks: true });
     expect(a.hasAttribute("target")).toBe(false);
-    expect(a.getAttribute("href") ?? "").toBe(href);
+    expect(a.getAttribute("href")).toBe(kept);
     expect(externalAddress(href)).toBeNull();
+  });
+
+  it.each([
+    "/channels/1",
+    "/admin",
+    "/settings/connection",
+    "/setup#t=1",
+    "/pages",
+    "/pages/",
+    "/pages/../admin",
+    "/pages/%2e%2e/admin",
+    "/guilds/g1/library",
+    "/guilds/g1/x/pages/rules",
+    "?tab=1",
+    "pages/rules",
+    "https://own.invalid/pages/rules",
+    "//own.invalid/pages/rules",
+    "/\t/own.invalid/pages/rules",
+    "tauri://localhost/pages/rules",
+    "",
+  ])("shows %j as text also among pages", (href) => {
+    expect(link(href, { pageLinks: true }).hasAttribute("href")).toBe(false);
   });
 
   it.each([
@@ -97,7 +125,7 @@ describe("createIsolatedPurifier", () => {
     expect(anchor.getAttribute("href")).toBe("#anchor");
     expect(anchor.hasAttribute("target")).toBe(false);
     expect(anchor.hasAttribute("rel")).toBe(false);
-    expect(link("/channels/1", { appLinks: true }, given).hasAttribute("target")).toBe(false);
+    expect(link("/pages/rules", { pageLinks: true }, given).hasAttribute("target")).toBe(false);
     const outside = link("https://example.org/", undefined, given);
     expect(outside.getAttribute("target")).toBe("_blank");
     expect(outside.getAttribute("rel")).toBe("noopener noreferrer");
