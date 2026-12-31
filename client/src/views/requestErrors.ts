@@ -20,6 +20,7 @@ export function requestStartError(err: unknown, purpose: "recovery" | "bootstrap
   }
   if (err instanceof Error && err.message === "POPUP_BLOCKED") return t("auth.login.popupBlocked");
   return errorText(err, "auth.recover.failed", {
+    AUTH_METHOD_DISABLED: "auth.login.methodOff",
     ACCOUNT_REQUEST_OPEN: "auth.recover.alreadyOpen",
     NO_INDEPENDENT_CANCELLER: "auth.recover.noCanceller",
     PASSKEY_BROWSER_FAILED: "passkeys.error.browserFailed",

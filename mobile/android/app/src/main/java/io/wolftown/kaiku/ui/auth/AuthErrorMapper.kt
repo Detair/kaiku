@@ -24,6 +24,7 @@ object AuthErrorMapper {
         if (e is ApiException) {
             when {
                 e.normalizedCode == "ACCOUNT_BANNED" -> return R.string.auth_login_banned
+                e.normalizedCode == "AUTH_METHOD_DISABLED" -> return R.string.auth_login_method_off
                 e.normalizedCode == "INVALID_MFA" -> return R.string.auth_login_mfa_invalid
                 e.normalizedCode == "TOTP_UNAVAILABLE" -> return R.string.auth_totp_unavailable
                 e.normalizedCode == "CLIENT_OUTDATED" -> return R.string.auth_login_client_outdated
@@ -40,7 +41,7 @@ object AuthErrorMapper {
             when (e.normalizedCode) {
                 "USER_EXISTS" -> return R.string.auth_register_username_taken
                 "EMAIL_TAKEN" -> return R.string.auth_register_email_taken
-                "REGISTRATION_DISABLED" -> return R.string.auth_register_closed
+                "REGISTRATION_DISABLED", "AUTH_METHOD_DISABLED" -> return R.string.auth_register_closed
                 "REGISTRATION_TICKET_INVALID" -> return R.string.auth_register_ticket_expired
             }
         }
@@ -55,6 +56,8 @@ object AuthErrorMapper {
                 e.normalizedCode == "ACCOUNT_BANNED" -> return R.string.auth_login_banned
                 e.normalizedCode == "CLIENT_OUTDATED" || e.normalizedCode == "OIDC_CLIENT_OUTDATED" ->
                     return R.string.auth_login_client_outdated
+                e.normalizedCode == "OIDC_ACCOUNT_NOT_FOUND" -> return R.string.auth_sso_account_not_found
+                e.normalizedCode == "AUTH_METHOD_DISABLED" -> return R.string.auth_login_method_off
                 e.normalizedCode == "INVALID_CREDENTIALS" || e.status == HttpStatusCode.Unauthorized ->
                     return R.string.auth_login_invalid_credentials
             }

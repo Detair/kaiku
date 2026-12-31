@@ -14,6 +14,7 @@ vi.mock("@tauri-apps/api/core", async (orig) => ({
 import { oidcAuthorize, nativeAuthError } from "../tauri/auth";
 import { requestOidcAuthorize } from "../tauri/accountRequests";
 import { requestOidcCode, safeProviderUrl } from "../requestOidc";
+import { CLOSE_GRACE_MS } from "../oidcPopup";
 import { errorText } from "@/i18n/errors";
 import { LOGIN_ERRORS, REGISTER_ERRORS } from "../authErrors";
 import { HttpError } from "../tauri/common";
@@ -184,5 +185,49 @@ describe("request OIDC popup", () => {
     await expect(p).rejects.toThrow("OIDC_FAILED");
     expect(popup.close).toHaveBeenCalled();
     vi.unstubAllGlobals();
+  });
+
+  it("takes a code that arrives just after the popup closed, and gives up only later", async () => {
+    tauriMode.on = false;
+    vi.useFakeTimers();
+    try {
+      const popup = { closed: false, close: vi.fn(), location: { href: "" } };
+      vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () =>
+          new Response(JSON.stringify({ url: "https://idp.example.com/auth" }), { status: 200, headers: { "Content-Type": "application/json" } }),
+        ),
+      );
+      const open = async () => {
+        popup.closed = false;
+        popup.location.href = "";
+        const settled = vi.fn();
+        requestOidcCode("https://chat.example.com", "kc").then(settled, (e: Error) => settled(e.message));
+        await vi.waitFor(() => expect(popup.location.href).toBe("https://idp.example.com/auth"));
+        popup.closed = true;
+        await vi.advanceTimersByTimeAsync(600);
+        expect(settled).not.toHaveBeenCalled();
+        return settled;
+      };
+
+      const answered = await open();
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://chat.example.com",
+          source: popup as unknown as MessageEventSource,
+          data: { type: "oidc-request-callback", oidc_code: "one-time" },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS * 2);
+      expect(answered.mock.calls).toEqual([["one-time"]]);
+
+      const abandoned = await open();
+      await vi.advanceTimersByTimeAsync(CLOSE_GRACE_MS);
+      expect(abandoned.mock.calls).toEqual([["POPUP_CLOSED"]]);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 });

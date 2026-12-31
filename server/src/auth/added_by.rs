@@ -291,7 +291,8 @@ fn json<T: Serialize>(v: &T) -> Value {
 
 /// How long after its step-up an identity link may complete: the OIDC flow
 /// state lives [`crate::auth::login::OIDC_STATE_TTL_SECS`] from after the
-/// step-up's commit and the provider exchange follows, so twice that.
+/// step-up's commit, and the provider exchange and the one-time link code (at
+/// most [`crate::auth::oidc::OIDC_LINK_TTL_SECS`]) follow, so twice that.
 const LINK_WINDOW_SECS: i64 = 2 * crate::auth::login::OIDC_STATE_TTL_SECS;
 
 /// One node of the tree a removal walks.

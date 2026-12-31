@@ -1,5 +1,5 @@
 /**
- * Browser SSO popup helpers shared by the sign-in and register views.
+ * Browser SSO popup helpers of the sign-in view.
  *
  * The popup must be opened synchronously inside the click handler (before any
  * `await`), otherwise popup blockers reject it. It starts blank and is pointed
@@ -29,18 +29,18 @@ export interface OidcCallbackData {
 export const CLOSE_GRACE_MS = 1000;
 
 /**
- * Wait for the callback page's postMessage. `onResult` fires for a valid
- * message from `expectedOrigin` sent by `popup` itself (other same-origin
- * windows must not be able to inject a login). `onClosedWithoutResult` fires
- * when the popup closed and no message arrived within a short grace period
- * (the callback posts its result and then closes, so the close can be seen
- * first), for example when an IdP severed `window.opener`. At most one of the
- * two callbacks runs. Returns a disposer that stops all listening.
+ * Wait for a callback page's postMessage. `onMessage` gets each message that
+ * comes from `expectedOrigin` and was sent by `popup` itself (other same-origin
+ * windows must not be able to inject a result); it calls `settle` when that was the
+ * result. `onClosedWithoutResult` fires when the popup closed and no result
+ * arrived within a short grace period (the callback posts its result and then
+ * closes, so the close can be seen first). After either, nothing more is
+ * listened to. Returns a disposer that stops all listening.
  */
-export function watchSsoPopup(opts: {
+export function watchPopup(opts: {
   popup: Window;
   expectedOrigin: string;
-  onResult: (data: OidcCallbackData) => void;
+  onMessage: (data: unknown, settle: () => void) => void;
   onClosedWithoutResult: () => void;
 }): () => void {
   let settled = false;
@@ -55,10 +55,7 @@ export function watchSsoPopup(opts: {
     if (settled) return;
     // Validate origin and sender to prevent token injection
     if (event.origin !== opts.expectedOrigin || event.source !== opts.popup) return;
-    if (event.data?.type === "oidc-callback" && typeof event.data.status === "string" && event.data.attempt) {
-      stop();
-      opts.onResult(event.data as OidcCallbackData);
-    }
+    opts.onMessage(event.data, stop);
   };
   const timer = setInterval(() => {
     if (!opts.popup.closed) return;
@@ -71,6 +68,37 @@ export function watchSsoPopup(opts: {
   }, 500);
   window.addEventListener("message", handler);
   return stop;
+}
+
+/**
+ * `watchPopup` for the sign-in's callback page. `onResult` fires for a valid
+ * next step, `onError` with the server's code when the page reports that the
+ * sign-in failed; `onClosedWithoutResult` for example when an IdP severed
+ * `window.opener`. At most one of the callbacks runs.
+ */
+export function watchSsoPopup(opts: {
+  popup: Window;
+  expectedOrigin: string;
+  onResult: (data: OidcCallbackData) => void;
+  onError: (code: string) => void;
+  onClosedWithoutResult: () => void;
+}): () => void {
+  return watchPopup({
+    popup: opts.popup,
+    expectedOrigin: opts.expectedOrigin,
+    onClosedWithoutResult: opts.onClosedWithoutResult,
+    onMessage: (message, settle) => {
+      const data = message as { type?: unknown; status?: unknown; attempt?: unknown; error?: unknown } | null;
+      if (data?.type !== "oidc-callback") return;
+      if (typeof data.status === "string" && data.attempt) {
+        settle();
+        opts.onResult(data as OidcCallbackData);
+      } else if (typeof data.error === "string") {
+        settle();
+        opts.onError(data.error);
+      }
+    },
+  });
 }
 
 /**

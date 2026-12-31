@@ -316,6 +316,30 @@ async fn works_while_the_password_path_is_closed(pool: PgPool) {
     assert_eq!(s, 201, "{b}");
 }
 
+/// Local accounts switched off close signing in with a password, not a
+/// recovery that uses the password as its second factor.
+#[sqlx::test]
+async fn password_factor_works_with_local_accounts_off(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, name, _, codes) = account(&app).await;
+    let mut methods = vc_server::db::get_auth_methods_allowed(&pool)
+        .await
+        .unwrap();
+    methods.local = false;
+    vc_server::db::set_auth_methods_allowed(&pool, &methods, None)
+        .await
+        .unwrap();
+    let (s, b) = start(
+        &app,
+        &name,
+        &codes[0],
+        json!({"type": "password", "password": PASSWORD}),
+        "none",
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+}
+
 #[sqlx::test]
 async fn full_recovery_to_a_new_phone(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
@@ -395,7 +419,7 @@ mod oidc_factor {
     use super::super::helpers::{create_test_user, make_admin};
     use super::super::oidc_mock::{
         callback_response, client, create_user, form_fields, fresh, issue, link, query_of, setup,
-        Ctx, NextToken,
+        Ctx, NextToken, PASSWORD,
     };
 
     /// An OIDC-linked account with one recovery code, and an admin canceller.
@@ -695,6 +719,201 @@ mod oidc_factor {
         );
     }
 
+    /// Open the bootstrap of `user`, who then has an authenticator app.
+    async fn open_bootstrap(ctx: &Ctx, user: Uuid, name: &str) -> totp_rs::Totp {
+        sqlx::query("UPDATE users SET bootstrap_open = true WHERE id = $1")
+            .bind(user)
+            .execute(&ctx.pool)
+            .await
+            .unwrap();
+        super::super::helpers::login::enable_totp(&ctx.pool, &ctx.config, user, name).await
+    }
+
+    async fn start_bootstrap(
+        ctx: &Ctx,
+        name: &str,
+        first: Value,
+        totp: &totp_rs::Totp,
+    ) -> (u16, Value) {
+        let resp = client()
+            .post(format!("{}/auth/account-requests", ctx.server.url))
+            .header("x-kaiku-client", "android")
+            .json(
+                &json!({"username": name, "purpose": "bootstrap", "first": first,
+                          "totp_code": totp.generate_current().to_string()}),
+            )
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status().as_u16();
+        (status, resp.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn state_of(ctx: &Ctx, started: &Value) -> String {
+        sqlx::query_scalar("SELECT state FROM account_requests WHERE id = $1::uuid")
+            .bind(started["request"]["id"].as_str().expect("request id"))
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    }
+
+    /// Unlinking a provider ends an open request that used one as a factor,
+    /// as changing the password ends one that used the password. A request
+    /// with other factors goes on, and so does another account's.
+    #[sqlx::test]
+    async fn unlinking_ends_requests_that_used_the_provider(pool: PgPool) {
+        use super::super::oidc_handoff::unlink;
+        let ctx = setup(&pool).await;
+        let (user, name, codes) = account(&ctx, "sub-open").await;
+        let oidc_code = web_code(&ctx, "sub-open").await;
+        let second = json!({"type": "oidc", "oidc_code": oidc_code});
+        let (s, with_provider) = start(&ctx, &name, &codes[0], second).await;
+        assert_eq!(s, 201, "{with_provider}");
+        let (other, other_name, other_codes) = account(&ctx, "sub-password").await;
+        let second = json!({"type": "password", "password": PASSWORD});
+        let (s, with_password) = start(&ctx, &other_name, &other_codes[0], second).await;
+        assert_eq!(s, 201, "{with_password}");
+        let (_, third_name, third_codes) = account(&ctx, "sub-third").await;
+        let oidc_code = web_code(&ctx, "sub-third").await;
+        let second = json!({"type": "oidc", "oidc_code": oidc_code});
+        let (s, of_another) = start(&ctx, &third_name, &third_codes[0], second).await;
+        assert_eq!(s, 201, "{of_another}");
+
+        unlink(&ctx, user).await;
+        unlink(&ctx, other).await;
+        assert_eq!(state_of(&ctx, &with_provider).await, "void");
+        assert_eq!(state_of(&ctx, &with_password).await, "waiting");
+        assert_eq!(state_of(&ctx, &of_another).await, "waiting");
+        let voided: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT subject_id FROM security_events WHERE event_type = 'request_void'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(voided, vec![user]);
+    }
+
+    /// A code from before the unlink starts no request after it, and neither
+    /// does one whose provider changed or was switched off since.
+    #[sqlx::test]
+    async fn a_code_of_an_inactive_link_starts_nothing(pool: PgPool) {
+        use super::super::oidc_handoff::unlink;
+        let ctx = setup(&pool).await;
+        let (user, name, codes) = account(&ctx, "sub-late").await;
+        let totp = open_bootstrap(&ctx, user, &name).await;
+        for (change, back) in [
+            (
+                "UPDATE oidc_providers SET issuer_url = 'https://moved.example'",
+                format!("UPDATE oidc_providers SET issuer_url = '{}'", ctx.issuer),
+            ),
+            (
+                "UPDATE oidc_providers SET enabled = false",
+                "UPDATE oidc_providers SET enabled = true".to_string(),
+            ),
+            (
+                "UPDATE server_config SET value = jsonb_set(value, '{oidc}', 'false')
+                  WHERE key = 'auth_methods_allowed'",
+                "UPDATE server_config SET value = jsonb_set(value, '{oidc}', 'true')
+                  WHERE key = 'auth_methods_allowed'"
+                    .to_string(),
+            ),
+        ] {
+            let first = json!({"type": "oidc", "oidc_code": web_code(&ctx, "sub-late").await});
+            let second = json!({"type": "oidc", "oidc_code": web_code(&ctx, "sub-late").await});
+            sqlx::query(change).execute(&pool).await.unwrap();
+            let (s, b) = start_bootstrap(&ctx, &name, first, &totp).await;
+            assert_eq!(
+                (s, b["error"].as_str()),
+                (401, Some("INVALID_CREDENTIALS")),
+                "{change}: {b}"
+            );
+            let (s, b) = start(&ctx, &name, &codes[0], second).await;
+            assert_eq!(
+                (s, b["error"].as_str()),
+                (401, Some("REQUEST_FACTOR_INVALID")),
+                "{change}: {b}"
+            );
+            // The start budget and the used code are not what this is about.
+            for reset in [
+                "DELETE FROM account_request_starts",
+                "UPDATE recovery_codes SET used_at = NULL",
+            ] {
+                sqlx::query(reset).execute(&pool).await.unwrap();
+            }
+            sqlx::query(sqlx::AssertSqlSafe(back))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let for_bootstrap = web_code(&ctx, "sub-late").await;
+        let for_recovery = web_code(&ctx, "sub-late").await;
+        unlink(&ctx, user).await;
+        let first = json!({"type": "oidc", "oidc_code": for_bootstrap});
+        let (s, b) = start_bootstrap(&ctx, &name, first, &totp).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (401, Some("INVALID_CREDENTIALS")),
+            "{b}"
+        );
+        let second = json!({"type": "oidc", "oidc_code": for_recovery});
+        let (s, b) = start(&ctx, &name, &codes[0], second).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (401, Some("REQUEST_FACTOR_INVALID")),
+            "{b}"
+        );
+        // Linked again, a new code starts the bootstrap (the refused tries
+        // came from the links, not from the account).
+        link(&ctx, user, "sub-late").await;
+        let first = json!({"type": "oidc", "oidc_code": web_code(&ctx, "sub-late").await});
+        let (s, b) = start_bootstrap(&ctx, &name, first, &totp).await;
+        assert_eq!(s, 201, "{b}");
+    }
+
+    /// A code stands for the identity that signed in: once that is unlinked,
+    /// another identity of the same provider does not make it good again.
+    #[sqlx::test]
+    async fn a_code_is_good_for_its_own_identity_only(pool: PgPool) {
+        use super::super::oidc_handoff::unlink;
+        let ctx = setup(&pool).await;
+        let (user, name, codes) = account(&ctx, "sub-first").await;
+        let totp = open_bootstrap(&ctx, user, &name).await;
+        let for_bootstrap = web_code(&ctx, "sub-first").await;
+        let for_recovery = web_code(&ctx, "sub-first").await;
+        unlink(&ctx, user).await;
+        link(&ctx, user, "sub-other").await;
+        let first = json!({"type": "oidc", "oidc_code": for_bootstrap});
+        let (s, b) = start_bootstrap(&ctx, &name, first, &totp).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (401, Some("INVALID_CREDENTIALS")),
+            "{b}"
+        );
+        let second = json!({"type": "oidc", "oidc_code": for_recovery});
+        let (s, b) = start(&ctx, &name, &codes[0], second).await;
+        assert_eq!(
+            (s, b["error"].as_str()),
+            (401, Some("REQUEST_FACTOR_INVALID")),
+            "{b}"
+        );
+        let second = json!({"type": "oidc", "oidc_code": web_code(&ctx, "sub-other").await});
+        let (s, b) = start(&ctx, &name, &codes[1], second).await;
+        assert_eq!(s, 201, "{b}");
+    }
+
+    /// The switch and the provider cannot change between the check of a code
+    /// and the request it starts.
+    #[sqlx::test]
+    async fn a_starting_request_holds_the_switch_and_the_provider(pool: PgPool) {
+        use super::super::oidc_mock::switch_and_provider_wait_for;
+        let ctx = setup(&pool).await;
+        let (_, name, codes) = account(&ctx, "sub-hold").await;
+        let second = json!({"type": "oidc", "oidc_code": web_code(&ctx, "sub-hold").await});
+        let started = start(&ctx, &name, &codes[0], second);
+        let (s, b) = switch_and_provider_wait_for(&pool, "account_requests", started).await;
+        assert_eq!(s, 201, "{b}");
+    }
+
     #[sqlx::test]
     async fn a_desktop_provider_error_reaches_the_app(pool: PgPool) {
         let ctx = setup(&pool).await;
@@ -724,6 +943,14 @@ mod oidc_factor {
         assert!(fields.contains_key("error"), "{html}");
     }
 
+    async fn identity_of(ctx: &Ctx, user: Uuid) -> Uuid {
+        sqlx::query_scalar("SELECT id FROM user_identities WHERE user_id = $1")
+            .bind(user)
+            .fetch_one(&ctx.pool)
+            .await
+            .unwrap()
+    }
+
     #[sqlx::test]
     async fn a_code_whose_sign_in_aged_is_refused(pool: PgPool) {
         use fred::interfaces::KeysInterface;
@@ -732,7 +959,7 @@ mod oidc_factor {
         // A grant whose sign-in is now 301 s old (redeemed late).
         let grant = vc_server::auth::account_requests::recovery::RequestOidcGrant {
             user_id: Some(user),
-            slug: ctx.slug.clone(),
+            identity_id: Some(identity_of(&ctx, user).await),
             auth_time: Some(chrono::Utc::now() - chrono::Duration::seconds(301)),
             client_challenge: None,
         };
@@ -788,7 +1015,7 @@ mod oidc_factor {
             .unwrap();
         let grant = vc_server::auth::account_requests::recovery::RequestOidcGrant {
             user_id: Some(user),
-            slug: ctx.slug.clone(),
+            identity_id: Some(identity_of(&ctx, user).await),
             auth_time: Some(chrono::Utc::now() - chrono::Duration::seconds(298)),
             client_challenge: None,
         };

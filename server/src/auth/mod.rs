@@ -226,15 +226,17 @@ pub fn router(state: AppState) -> Router<AppState> {
             require_auth,
         ));
 
-    // Identity link-authorize: like the public OIDC authorize, each call triggers
-    // an outbound request to the provider + a Redis state write, so it needs the
-    // same per-IP throttle on top of auth (the rest of the protected block is
-    // cheap DB work and stays unthrottled to avoid breaking the settings UI).
-    let link_authorize_route = Router::new()
+    // Identity link start and completion: like the public OIDC authorize, a
+    // start triggers an outbound request to the provider + a Redis state write,
+    // so both need the same per-IP throttle on top of auth (the rest of the
+    // protected block is cheap DB work and stays unthrottled to avoid breaking
+    // the settings UI).
+    let link_routes = Router::new()
         .route(
             "/me/identities/authorize/{provider}",
             get(identities::link_authorize),
         )
+        .route("/me/identities/link", post(identities::link_complete))
         .layer(axum_middleware::from_fn_with_state(
             state.clone(),
             require_auth,
@@ -249,5 +251,5 @@ pub fn router(state: AppState) -> Router<AppState> {
         .merge(passkey_routes)
         .merge(password_change_routes)
         .merge(protected_routes)
-        .merge(link_authorize_route)
+        .merge(link_routes)
 }

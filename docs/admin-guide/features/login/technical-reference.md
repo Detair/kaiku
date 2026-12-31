@@ -143,7 +143,7 @@ the committed `sessions` row, read by primary key:
 | Class | Allowed |
 |---|---|
 | any session, probation included | chat, DMs, voice and calls, WebSocket; `GET /auth/me`, profile name and avatar; notification and preference settings; own-account reads (`/api/me/security`, `/api/me/security-events`, `/api/approval-devices`, `/auth/passkeys`, `/auth/sessions`, `/api/me/account-requests`); `POST /auth/logout`; owner-rule part 2 actions (section 10) |
-| full | the recovery contact's confirmation; `/api/admin/*` except `/api/admin/status` (with elevation where it applies); bot token creation and reset, incoming-webhook creation; `GET /api/me/push-subscriptions` and `DELETE /api/me/push-subscriptions/{id}`; `DELETE /api/guilds/{id}` (the owner still decides); `POST /api/keys/upload`; replacing an existing key backup with `POST /api/keys/backup` (a probation session may create the account's first backup, only as version 1 and in one statement, so two first uploads at once store exactly one; the backup remembers that, and a full session may replace it with any version, after which the version rule applies as before; reading keys and the backup, and claiming another user's prekey, stay open) |
+| full | the recovery contact's confirmation; cancelling a set-up link (`DELETE /auth/enrollments/{id}`); finishing a provider link (`POST /auth/me/identities/link`, only the session that started it); `/api/admin/*` except `/api/admin/status` (with elevation where it applies); bot token creation and reset, incoming-webhook creation; `GET /api/me/push-subscriptions` and `DELETE /api/me/push-subscriptions/{id}`; `DELETE /api/guilds/{id}` (the owner still decides); `POST /api/keys/upload`; replacing an existing key backup with `POST /api/keys/backup` (a probation session may create the account's first backup, only as version 1 and in one statement, so two first uploads at once store exactly one; the backup remembers that, and a full session may replace it with any version, after which the version rule applies as before; reading keys and the backup, and claiming another user's prekey, stay open) |
 | full + step-up | every action of the step-up table (section 9) |
 | unchanged | every other route keeps its own permission checks and is open to probation |
 
@@ -519,6 +519,8 @@ sequenceDiagram
   {state: expired}`) and TOTP `active` (else 403 `TOTP_UNAVAILABLE`); a wrong or replayed code → 401
   `INVALID_MFA` and counts (section 13). Each 30 s TOTP step is accepted once per account.
 - "I didn't start this" on a password attempt marks the password generation `compromised`.
+- With `auth_methods_allowed.local = false`, `/auth/login` and a bootstrap start with a password
+  answer 403 `AUTH_METHOD_DISABLED` before any counter, place or lookup, the same for every name.
 - `mfa_code` on `/auth/login` → 400 `CLIENT_OUTDATED`. A banned account with a correct password and
   a second step gets 403 `ACCOUNT_BANNED` (coordinator decision, section 15).
 
@@ -526,7 +528,9 @@ sequenceDiagram
 
 The OIDC callback never creates a session. It creates an `oidc` login attempt and continues as
 7.3 (confirmation QR or TOTP). A passwordless account signed in by OIDC alone gets the neutral
-answer. The start's `client_challenge` becomes the attempt's collection challenge.
+answer. An identity linked to no account is handed back as `OIDC_ACCOUNT_NOT_FOUND` through the
+flow's own channel (`postMessage` `error`, the hand-off page's `error`, `kaiku://…?error=`); nothing
+is stored, and no sign-in creates an account. The start's `client_challenge` becomes the attempt's collection challenge.
 
 ```mermaid
 sequenceDiagram
@@ -565,7 +569,48 @@ sequenceDiagram
     S-->>C: 202 LoginStep (oidc attempt) or neutral 401
 ```
 
-The one-time code lives 60 s, is single use and is useless without the verifier. The old desktop
+**Linking a provider** (Settings, full session + `identity.link` grant): the same round trip, but the
+callback links nothing. After its checks (starting session live, account not banned, an admin
+elevated, identity not linked elsewhere) it stores the proven identity for 60 s under the SHA-256 of
+a random code (`oidc:link:…`) and hands back only that code: `postMessage {type: oidc-link-callback,
+success, provider_slug, link_code}` to the popup's own origin, or `?link_code=…` on the desktop's
+loopback address. `POST /auth/me/identities/link {code}` then links it: any try uses the code up, the
+caller must be the session that started the flow (else 400 `OIDC_LINK_INVALID`), and under the
+account lock the session is re-read live and full, the ban, the switch for provider sign-in, the
+provider (enabled, issuer unchanged), the elevation of an admin and conflicts (409
+`IDENTITY_ALREADY_LINKED`) are decided. An identity already linked to the account is a success.
+
+**An identity belongs to its issuer:** `user_identities` is unique by `(provider_slug, subject,
+issuer)`; `issuer` is the provider's `issuer_url`, with manual addresses the three that decide whose
+identity comes back, joined by one space (`authorization_url token_url userinfo_url`). Sign-in, link
+and request factor match only rows of the provider's current issuer. Rows of another issuer stay
+listed in Settings (`active: false` in `GET /auth/me/identities`) and can be unlinked. The migration
+fills in the issuer of each configured provider; a row whose provider was gone has none, never signs
+in, and does not keep the same subject from being linked to another account. For a provider found by
+discovery the subject is that of the verified ID token (required), and the user info must name the
+same one.
+
+**A provider with an issuer address is used only through its discovery,** also for the user info. If the
+discovery fails when the providers are loaded (at the start and after each change in the admin area),
+the provider is not available; its manual addresses are never used instead. The server tries it again,
+at most once per 30 s, when a flow asks for it (the start waits for the answer) or when the providers
+are listed (`GET /auth/oidc/providers`, `GET /api/settings`; in the background). If the providers
+cannot be read from the database after a change, the changed one is not available until the next flow
+that asks for it loads it. Requests to a provider follow no redirect, wait at most 10 s and accept only
+a 2xx answer.
+
+**Decisions hold what they read:** starting a sign-in, linking, and starting an account request with a
+provider lock the account, for a link the session, then share-lock the switch for provider sign-in and
+the provider row, in this order. A change by an admin takes effect before or after the decision, never
+in between.
+
+**Unlinking** ends, in the same transaction, the account's live sessions whose `auth_methods` contain
+`oidc` (`factor_ended`; a session does not record which provider it used), expires its open `oidc`
+attempts and voids its open account requests with an `oidc` factor. A sign-in or request factor that
+was proven before and not yet used finds the identity gone, also when another identity of the same
+provider was linked since.
+
+The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
 from a deep link.
 
@@ -593,8 +638,11 @@ sequenceDiagram
     A-->>C: assertion (UV)
     C->>S: POST /auth/passkeys/login/finish {ceremony_id, credential, username|null}
     S->>S: exact origin, RP ID hash, UV, BE, challenge, signature, counter = signal
-    S-->>C: 200 AuthResponse (full, passkey) [web: refresh cookie, native: body]
+    S-->>C: 200 AuthResponse (full, passkey) [web origin: refresh cookie, Android origin: body]
 ```
+
+The verified origin of the assertion decides between the two (and the session's client class), not
+the `X-Kaiku-Client` header.
 
 The browser login page also runs conditional mediation (autofill) in the user-name field. Android
 requests carry `X-Kaiku-Client: android` and need `assetlinks.json`; there is no Custom Tab
@@ -1140,7 +1188,7 @@ stateDiagram-v2
     ready --> cancelled
     waiting --> withdrawn: the request client (self)
     ready --> withdrawn
-    waiting --> void: a used generation ended, all cancellers gone, issuing admin demoted or device revoked, bootstrap used up
+    waiting --> void: a used generation ended or provider unlinked, all cancellers gone, issuing admin demoted or device revoked, bootstrap used up
     ready --> void
 ```
 
@@ -1236,8 +1284,8 @@ neither the policy nor the local-accounts switch applies to it. The minute sweep
 whenever there is no account and no valid code. The account becomes the system
 admin and the stored code is cleared in the registration transaction. A missing, wrong or expired
 code is 403 `SETUP_CODE_REQUIRED`. With accounts, `setup_code` is ignored. `GET /api/settings` has
-`setup_code_required: bool`. A first sign-in through single sign-on never grants admin rights and is
-refused with 403 `REGISTRATION_DISABLED` while the server has no account. New servers start with
+`setup_code_required: bool`. A sign-in through single sign-on never creates an
+account. New servers start with
 the policy `closed`.
 
 ## 11. Security events and notices (C28)
@@ -1259,7 +1307,7 @@ the policy `closed`.
 | `password_removed` | normal | `{ended_sessions}` |
 | `password_throttled`, `totp_throttled` | high | `{cause: guessing}` |
 | `password_compromised`, `totp_compromised` | high | `{cause: guessing|report|repudiation|cancel|admin|cli, ended_sessions}` |
-| `step_up_action` | normal | `{action, target_label}` |
+| `step_up_action` | normal | `{action, target_label}`; for `identity.unlink` also `ended_sessions` |
 | `repudiated` | high | `{event_id}` |
 | `request_started`, `request_completed`, `request_cancelled`, `request_withdrawn` | high | `{request_id, purpose, cancelled_by?}` |
 | `request_ready_soon`, `request_ready`, `request_expired`, `request_void` | normal | `{request_id, purpose}` |
@@ -1319,7 +1367,7 @@ parents down through every state; "the tree" below means all of these rows.
 - `maybe_identities_linked_through: [{id, provider, by}]`: still-linked OIDC identities that may have
   been linked through the tree: the identity of a provider linked within 20 minutes (twice the
   10-minute OIDC flow state lifetime, which starts after the step-up commits and is followed by the
-  provider exchange) after an `identity.link` step-up for that provider produced by an
+  provider exchange and the one-time link code) after an `identity.link` step-up for that provider produced by an
   authenticator of the tree. The step-up records the provider (an account has at most one
   identity per provider), but the link records neither the step-up nor an event, so the
   connection is inferred from the time; every such step-up counts (`by` names the newest of them).
@@ -1462,7 +1510,8 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
    device is unknown); demoting an
    admin voids the `admin` requests they started; a new factor generation ends the sessions that
    signed in with the old one (`factor_ended`), then attempts (`expired`) and requests (`void`)
-   that used it; a request with no route left is `void`; ending a
+   that used it; unlinking a sign-in provider does the same for what used one (section 7.4); a
+   request with no route left is `void`; ending a
    request voids its child enrolment and pending authenticator.
 3. **Timers** run in a sweep every minute under rule 1.
 4. **Consumption re-checks authorisation:** collect only while the approving device is active and
@@ -1473,12 +1522,13 @@ who became admin cannot confirm. `counts_from = confirmed_at + ACCOUNT_REQUEST_D
 login attempts. Device-side transitions (claim, answer, deny, release) lock accounts → device →
 session → challenge → attempt; the PC side (collect, TOTP step) locks the attempt's account →
 attempt; poll, cancel and the sweep touch only attempt rows. `kaiku-admin sessions end` and the
-session end of an account deletion take the account lock before their sessions, and so does a logout
-that names two sessions. Refresh and a logout of one session do not take the account lock and touch
-only that session's row, its grants and enrolments. A PC's enrolment confirmation locks the
-enrolment row before it locks its own session row. A logout of that same session, or its end for a
-reused refresh token, in the same moment can therefore wait in a cycle with it; the database then
-ends one of the two requests with an error (500) and the other completes. The cascades of a revoked
+session end of an account deletion take the account lock before their sessions, and so does every
+logout. Refresh does not take the account lock and touches only its session's row, that session's
+grants and enrolments. A PC's enrolment confirmation locks the enrolment row before it locks its own
+session row. The end of that same session for a reused refresh token in the same moment can
+therefore wait in a cycle with it; the database then ends one of the two requests with an error
+(500) and the other completes. A logout cannot: it and the confirmation take the account lock
+first. The cascades of a revoked
 key device and of an ended factor generation run under the account lock of their cause and lock, in
 this order, session rows (ended), grants and enrolments, then challenges, attempts and requests; a
 collect that holds the same account lock (account → attempt → new session) can therefore neither
@@ -1486,8 +1536,8 @@ interleave with them nor wait on them in a cycle. `FOR NO KEY UPDATE` still conf
 so transitions serialise, but it does not block the `FOR KEY SHARE` of foreign-key inserts (notices,
 events, sessions), which removed a class of deadlocks. Every deadlock that was fixed had been
 reproduced (`40P01`) and is pinned by a test (implementation notes); the cycle of an enrolment
-confirmation with the end of its own session, described above, is not fixed and not pinned by a
-test.
+confirmation with the end of its own session for a reused refresh token, described above, is not
+fixed and not pinned by a test.
 
 ## 13. Per-account counters
 
@@ -1729,7 +1779,7 @@ Known gaps between spec and clients (rc.3):
 | Setup token / code / tries / open per issuer | 10 min / 5 min / 3 / 5 | `approvals/enrollments/mod.rs` |
 | Passkey ceremony / desktop flow / pending result | 300 s / 600 s / 60 s | `auth/passkeys/` |
 | Active passkeys per account | 10 | `auth/passkeys/mod.rs` |
-| OIDC state / hand-off code / request-factor freshness | 600 s / 60 s / 300 s | `auth/login.rs`, `auth/oidc.rs`, `auth/account_requests/recovery.rs` |
+| OIDC state / hand-off and link code / request-factor freshness | 600 s / 60 s / 300 s | `auth/login.rs`, `auth/oidc.rs`, `auth/account_requests/recovery.rs` |
 | Registration ticket | 30 min | `auth/registration.rs` |
 | Account request delay | 24 h (24–72) | `ACCOUNT_REQUEST_DELAY_HOURS` |
 | Finish window / ready-soon notice | 24 h / 1 h before | `auth/account_requests/core.rs` |
@@ -1770,10 +1820,14 @@ All errors use the body `{"error": CODE, "message": string}`; listed extra field
 | `INVALID_CREDENTIALS` | 401 | The neutral answer (sign-in, request starts) |
 | `INVALID_MFA` | 401 | Wrong or replayed TOTP code (counts) |
 | `TOTP_UNAVAILABLE` | 403 | No TOTP, TOTP throttled or compromised, or a TOTP step on a QR attempt |
+| `AUTH_METHOD_DISABLED` | 403 | Password sign-in while local accounts are switched off, or a provider flow while provider sign-in is |
 | `TOO_MANY_ATTEMPTS` | 429 | Per-account delay or a v1.0 request limit; `Retry-After` |
 | `CLIENT_OUTDATED` | 400 | A pre-v1.0 request shape (e.g. `mfa_code`, missing `client_challenge`, no desktop header) |
 | `OIDC_CLIENT_OUTDATED` | 400 | An old desktop OIDC start |
-| `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier |
+| `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier, or its link no longer signs in |
+| `OIDC_LINK_INVALID` | 400 | Link code unknown, used, expired or of another session |
+| `IDENTITY_ALREADY_LINKED` | 409 | The identity belongs to another account, or the account already has one of this provider |
+| `OIDC_ACCOUNT_NOT_FOUND` | hand-back | The provider identity is linked to no account |
 | `LOGIN_ATTEMPT_UNKNOWN` | 404 | Unknown attempt or wrong collection secret |
 | `LOGIN_ATTEMPT_NOT_READY` | 409 | Collect before approval |
 | `LOGIN_ATTEMPT_ENDED` | 410 | `{state}`: the attempt ended |

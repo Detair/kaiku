@@ -202,6 +202,10 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::OidcNotConfigured,
         AuthError::OidcStateMismatch,
         AuthError::OidcCodeExchangeFailed(s()),
+        AuthError::OidcClientOutdated,
+        AuthError::OidcHandoffInvalid,
+        AuthError::OidcLinkInvalid,
+        AuthError::IdentityAlreadyLinked,
         AuthError::RegistrationDisabled,
         AuthError::SetupCodeRequired,
         AuthError::AuthMethodDisabled,
@@ -220,6 +224,16 @@ async fn admin_and_auth_codes_are_upper_snake() {
         AuthError::Internal(s()),
     ];
     assert_codes("AuthError", "error", auth).await;
+}
+
+/// The codes a provider flow hands back to the app or the browser page.
+#[test]
+fn provider_flow_codes_are_upper_snake() {
+    use crate::auth::login::FLOW_FAILURE_CODES;
+    assert!(FLOW_FAILURE_CODES.contains(&"OIDC_ACCOUNT_NOT_FOUND"));
+    for code in FLOW_FAILURE_CODES {
+        assert!(is_upper_snake(code), "{code:?}");
+    }
 }
 
 #[tokio::test]

@@ -19,7 +19,6 @@ import {
   expireNativeSession,
   reportFullSessionRequired,
   fetchApi,
-  getServerUrl,
   getUploadAuth,
   HttpError,
   httpRequest,
@@ -151,7 +150,10 @@ const NATIVE_SSO_CODES = new Set([
   "OIDC_HANDOFF_INVALID",
   "OIDC_PROVIDER_ERROR",
   "OIDC_EXCHANGE_FAILED",
+  "OIDC_ACCOUNT_NOT_FOUND",
+  "AUTH_METHOD_DISABLED",
   "IDENTITY_ALREADY_LINKED",
+  "OIDC_LINK_INVALID",
 ]);
 
 /**
@@ -481,17 +483,18 @@ export async function unlinkIdentity(identityId: string): Promise<void> {
  *
  * Browser: a top-level popup can't send the Bearer header the link-authorize
  * endpoint requires, so we fetch the provider URL as an authenticated XHR and
- * return it for the caller to open in a popup; the result then arrives via an
- * `oidc-link-callback` postMessage from the server callback page.
+ * return it for the caller to open in a popup; an `oidc-link-callback`
+ * postMessage from the server callback page then brings a one-time code, which
+ * the caller redeems with `completeIdentityLink`.
  */
 export async function linkIdentity(
   providerSlug: string,
 ): Promise<{ mode: "tauri" } | { mode: "browser"; authUrl: string }> {
-  const baseUrl = getServerUrl().replace(/\/+$/, "");
   if (isTauri()) {
     const { invoke } = await import("@tauri-apps/api/core");
     try {
-      await invoke("oidc_link_identity", { serverUrl: baseUrl, providerSlug });
+      // The native session knows its server; the webview names only the provider.
+      await invoke("oidc_link_identity", { providerSlug });
     } catch (error) {
       throw nativeSsoError(error);
     }
@@ -501,6 +504,19 @@ export async function linkIdentity(
     `/auth/me/identities/authorize/${encodeURIComponent(providerSlug)}?response=json`,
   );
   return { mode: "browser", authUrl: resp.url };
+}
+
+/**
+ * Browser: finish linking with the one-time code of the `oidc-link-callback`
+ * message. The server links the identity only for the session that started the
+ * flow; until this resolves, nothing is linked. (The desktop command does this
+ * itself.)
+ */
+export async function completeIdentityLink(code: string): Promise<void> {
+  await fetchApi<void>("/auth/me/identities/link", {
+    method: "POST",
+    body: { code },
+  });
 }
 
 /**

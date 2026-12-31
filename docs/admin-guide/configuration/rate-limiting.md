@@ -54,6 +54,10 @@ Configure failed auth blocking using the format `max_failures,block_duration_sec
 |----------|---------|-------------|
 | `RATE_LIMIT_FAILED_AUTH` | `10,900,300` | 10 failures within 5 minutes triggers a 15-minute block |
 
+A successful sign-in does not reset the count of its address, because the tries
+may have been for other accounts. The count ends with its window and a block
+with its duration.
+
 ### Per-account throttling (passwords and codes)
 
 Besides the per-IP limits, every account name has a counter of consecutive
@@ -62,7 +66,7 @@ sign-in (Valkey keys `ratelimit:acct:password:<sha256 of the lower-case
 name>` and `ratelimit:acct:totp:<user id>`). Unknown names count like real
 ones. From the 5th failure on, the next try waits 30 seconds, doubling with
 every further failure up to one hour (429 `TOO_MANY_ATTEMPTS` with
-`Retry-After`); a success resets the counter. Every 20th failure the account
+`Retry-After`); a success resets the counter of that account. Every 20th failure the account
 and the admins get a "guessing" notice; at 100 the password (or the code) is
 throttled, and 100 wrong codes after a correct password also mark that
 password as compromised.
@@ -147,15 +151,8 @@ if let Some(ref rate_limiter) = state.rate_limiter {
 }
 ```
 
-### Clearing Failed Auth on Success
-
-When a user successfully authenticates, clear their failure counter:
-
-```rust
-if let Some(ref rate_limiter) = state.rate_limiter {
-    let _ = rate_limiter.clear_failed_auth(&normalized_ip).await;
-}
-```
+Nothing clears the counter early, not even a successful sign-in; it ends with
+its window.
 
 ## HTTP Response Headers
 

@@ -349,6 +349,9 @@ pub struct IdentityInfo {
     /// Human-readable provider name, resolved from the provider config.
     /// Falls back to the slug if the provider has since been removed.
     pub provider_name: String,
+    /// Whether it is valid for signing in: its provider is enabled and still
+    /// has the issuer that proved it. An inactive one can only be unlinked.
+    pub active: bool,
     /// Email reported by the provider at link time, if any.
     pub email: Option<String>,
     /// When the identity was linked.
@@ -412,6 +415,13 @@ pub struct OidcHandoffExchangeRequest {
     pub code: String,
     /// The verifier whose S256 challenge was sent with the authorize request.
     pub verifier: String,
+}
+
+/// Body of `POST /auth/me/identities/link`.
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct LinkIdentityRequest {
+    /// The one-time `link_code` of the provider callback (valid 60 s).
+    pub code: String,
 }
 
 /// `GET /auth/reauth/methods`: how the caller can step up (C27, F7).

@@ -10,9 +10,13 @@
 //! address, whose query carries the result.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::Redirect;
 use axum::routing::{get, post};
 use axum::{Form, Json, Router};
@@ -60,10 +64,14 @@ static OTHER_KEY: LazyLock<(String, String, String)> = LazyLock::new(rsa_key);
 /// overridden) the nonce from the authorize request are filled in by the mock.
 #[derive(Clone, Default)]
 pub(super) struct NextToken {
-    sub: String,
+    pub(super) sub: String,
     pub(super) auth_time: Option<i64>,
-    nonce_override: Option<String>,
-    sign_with_other_key: bool,
+    pub(super) nonce_override: Option<String>,
+    pub(super) sign_with_other_key: bool,
+    /// Answer the exchange without an ID token.
+    pub(super) no_id_token: bool,
+    /// The user info names this subject instead of the ID token's.
+    pub(super) userinfo_sub: Option<String>,
 }
 
 #[derive(Clone)]
@@ -72,11 +80,24 @@ struct MockState {
     next: Arc<Mutex<Option<NextToken>>>,
     /// Nonce of each issued authorization code.
     codes: Arc<Mutex<HashMap<String, String>>>,
+    discovery: Discovery,
 }
 
-async fn discovery(State(mock): State<MockState>) -> Json<Value> {
+/// The mock's discovery document: whether it can be read, and how often it
+/// was asked for.
+#[derive(Clone, Default)]
+pub(super) struct Discovery {
+    pub(super) down: Arc<AtomicBool>,
+    pub(super) asked: Arc<AtomicUsize>,
+}
+
+async fn discovery(State(mock): State<MockState>) -> Result<Json<Value>, StatusCode> {
+    mock.discovery.asked.fetch_add(1, Ordering::SeqCst);
+    if mock.discovery.down.load(Ordering::SeqCst) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let issuer = &mock.issuer;
-    Json(json!({
+    Ok(Json(json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}/authorize"),
         "token_endpoint": format!("{issuer}/token"),
@@ -85,7 +106,7 @@ async fn discovery(State(mock): State<MockState>) -> Json<Value> {
         "response_types_supported": ["code"],
         "subject_types_supported": ["public"],
         "id_token_signing_alg_values_supported": ["RS256"],
-    }))
+    })))
 }
 
 /// Approves at once: redirects to `redirect_uri` with a fresh code.
@@ -155,16 +176,29 @@ async fn token(
     };
     let key = jsonwebtoken::EncodingKey::from_rsa_pem(pem.as_bytes()).expect("key");
     let id_token = jsonwebtoken::encode(&header, &claims, &key).expect("sign");
-    Json(json!({
+    let mut answer = json!({
         "access_token": "mock-access-token",
         "token_type": "Bearer",
         "expires_in": 300,
-        "id_token": id_token,
-    }))
+    });
+    if !next.no_id_token {
+        answer["id_token"] = json!(id_token);
+    }
+    Json(answer)
 }
 
-async fn userinfo(State(mock): State<MockState>) -> Json<Value> {
-    Json(json!({ "sub": next_token(&mock).sub }))
+/// Refuses a request without a `User-Agent`, as some real providers do.
+async fn userinfo(
+    State(mock): State<MockState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>, axum::http::StatusCode> {
+    if !headers.contains_key(axum::http::header::USER_AGENT) {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
+    let next = next_token(&mock);
+    Ok(Json(
+        json!({ "sub": next.userinfo_sub.unwrap_or(next.sub) }),
+    ))
 }
 
 pub(super) struct Ctx {
@@ -172,25 +206,23 @@ pub(super) struct Ctx {
     pub(super) config: Arc<Config>,
     pub(super) pool: PgPool,
     pub(super) slug: String,
+    /// The mock provider's issuer.
+    pub(super) issuer: String,
+    pub(super) discovery: Discovery,
     next: Arc<Mutex<Option<NextToken>>>,
 }
 
-/// Start the mock provider and a Kaiku server that has it configured.
-pub(super) async fn setup(pool: &PgPool) -> Ctx {
-    setup_with(pool, false).await
-}
-
-pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
-    // Mock provider
+/// Start a mock provider that answers with `next`; returns its issuer.
+async fn spawn_provider(next: Arc<Mutex<Option<NextToken>>>, state: Discovery) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock");
     let issuer = format!("http://{}", listener.local_addr().expect("addr"));
-    let next = Arc::new(Mutex::new(None));
     let mock = MockState {
         issuer: issuer.clone(),
-        next: next.clone(),
+        next,
         codes: Arc::new(Mutex::new(HashMap::new())),
+        discovery: state,
     };
     let mock_router = Router::new()
         .route("/.well-known/openid-configuration", get(discovery))
@@ -204,6 +236,65 @@ pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
             .await
             .expect("mock server");
     });
+    issuer
+}
+
+/// A second provider with the same people under another issuer (it answers
+/// with the same next token).
+pub(super) async fn another_issuer(ctx: &Ctx) -> String {
+    spawn_provider(ctx.next.clone(), Discovery::default()).await
+}
+
+/// An admin changes the provider's issuer address in the admin area.
+pub(super) async fn change_issuer(ctx: &Ctx, issuer: &str) {
+    change_provider(ctx, json!({ "issuer_url": issuer })).await;
+}
+
+/// An admin gives the provider these `addresses` (`issuer_url`,
+/// `authorization_url`, …; one that is not named is emptied).
+pub(super) async fn change_provider(ctx: &Ctx, addresses: Value) {
+    let admin = create_user(&ctx.pool, true).await;
+    super::helpers::make_admin(&ctx.pool, admin).await;
+    let token = super::helpers::create_elevated_session(&ctx.pool, &ctx.config, admin).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM oidc_providers WHERE slug = $1")
+        .bind(&ctx.slug)
+        .fetch_one(&ctx.pool)
+        .await
+        .expect("provider");
+    let mut body = json!({
+        "display_name": "Mock SSO",
+        "client_id": CLIENT_ID,
+        "scopes": "openid",
+        "enabled": true,
+    });
+    for (name, address) in addresses.as_object().expect("addresses") {
+        body[name] = address.clone();
+    }
+    let resp = client()
+        .put(format!("{}/api/admin/oidc-providers/{id}", ctx.server.url))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .expect("change the provider");
+    let status = resp.status().as_u16();
+    assert_eq!(status, 200, "{}", resp.text().await.unwrap_or_default());
+}
+
+/// Start the mock provider and a Kaiku server that has it configured.
+pub(super) async fn setup(pool: &PgPool) -> Ctx {
+    setup_with(pool, false, None).await
+}
+
+/// `retry_pause`: another pause between two tries to load a missing provider.
+pub(super) async fn setup_with(
+    pool: &PgPool,
+    rate_limited: bool,
+    retry_pause: Option<Duration>,
+) -> Ctx {
+    let next = Arc::new(Mutex::new(None));
+    let discovery = Discovery::default();
+    let issuer = spawn_provider(next.clone(), discovery.clone()).await;
 
     // Kaiku: bind first so its public URL (the provider redirect) is known.
     let kaiku_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -215,7 +306,10 @@ pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
     config.public_url = Some(kaiku_url.clone());
 
     let key = hex::decode(config.mfa_encryption_key.as_ref().expect("key")).expect("hex");
-    let manager = OidcProviderManager::new(key);
+    let mut manager = OidcProviderManager::new(key);
+    if let Some(pause) = retry_pause {
+        manager = manager.with_retry_pause(pause);
+    }
     let slug = format!("mock-{}", &Uuid::new_v4().simple().to_string()[..8]);
     let secret = manager.encrypt_secret("client-secret").expect("encrypt");
     vc_server::db::create_oidc_provider(
@@ -291,8 +385,54 @@ pub(super) async fn setup_with(pool: &PgPool, rate_limited: bool) -> Ctx {
         config: Arc::new(config),
         pool: pool.clone(),
         slug,
+        issuer,
+        discovery,
         next,
     }
+}
+
+/// Run `decision`, which writes to `table`, and hold it at that write: until
+/// it is done, an admin can change neither the switch for provider sign-in
+/// nor the provider. Both changes are made right after it.
+pub(super) async fn switch_and_provider_wait_for<T>(
+    pool: &PgPool,
+    table: &str,
+    decision: impl Future<Output = T>,
+) -> T {
+    use sqlx::Connection;
+    let mut hold = pool.begin().await.expect("begin");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {table} IN SHARE MODE"
+    )))
+    .execute(&mut *hold)
+    .await
+    .expect("lock table");
+    let (answer, ()) = tokio::join!(decision, async {
+        super::helpers::wait_for_lock_waiters(pool, 1).await;
+        let changes = [
+            "UPDATE server_config SET value = jsonb_set(value, '{oidc}', 'false')
+              WHERE key = 'auth_methods_allowed'",
+            "UPDATE oidc_providers SET enabled = false",
+        ]
+        .map(|change| {
+            let options = pool.connect_options();
+            tokio::spawn(async move {
+                let mut conn = sqlx::PgConnection::connect_with(&options)
+                    .await
+                    .expect("connect");
+                sqlx::query(change)
+                    .execute(&mut conn)
+                    .await
+                    .expect("change");
+            })
+        });
+        super::helpers::wait_for_lock_waiters(pool, 3).await;
+        hold.commit().await.expect("release");
+        for change in changes {
+            change.await.expect("change");
+        }
+    });
+    answer
 }
 
 /// Create a user (with [`PASSWORD`] unless `password` is false).
@@ -319,7 +459,7 @@ pub(super) async fn create_user(pool: &PgPool, password: bool) -> Uuid {
 }
 
 pub(super) async fn link(ctx: &Ctx, user_id: Uuid, sub: &str) {
-    vc_server::db::insert_user_identity(&ctx.pool, user_id, &ctx.slug, sub, None)
+    vc_server::db::insert_user_identity(&ctx.pool, user_id, &ctx.slug, &ctx.issuer, sub, None)
         .await
         .expect("link identity");
 }

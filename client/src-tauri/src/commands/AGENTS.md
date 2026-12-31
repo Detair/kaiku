@@ -31,7 +31,8 @@ clipboard.
 | File | Purpose | Key Commands |
 |------|---------|--------------|
 | `auth.rs` | Authentication, registration, logout | `login`, `register`, `logout`, `get_current_user` |
-| `oidc_loopback.rs` | Hardened GET loopback listener + secrets | — (used by `oidc_link_identity`; secrets by every desktop flow) |
+| `oidc_loopback.rs` | Hardened GET loopback listener + secrets | — (used by `oidc_link`; secrets by every desktop flow) |
+| `oidc_link.rs` | Linking a sign-in provider: start, loopback wait, completion by the same session | `oidc_link_identity` |
 | `oidc_delivery.rs` | Desktop OIDC sign-in and request factor through LP's loopback POST (C29 step 8) | — (used by `oidc_authorize`, `request_oidc_factor`) |
 | `login_flow.rs` | Login attempts (C27, SM1): phone QR, password/OIDC confirmation, TOTP step | `login_attempt_create`, `login_attempt_poll`, `login_attempt_collect`, `login_attempt_totp`, `login_attempt_cancel` |
 | `pre_session.rs` | Account requests and registration tickets (C27) | `account_request_start`, `request_oidc_factor`, `pre_session_request` |
@@ -162,8 +163,8 @@ listen('voice:session_state', (event) => console.log(event.payload));
 2. `GET /auth/oidc/authorize/{slug}?loopback_port=P&callback_path=<path>&client_challenge=<S256(verifier)>` with `X-Kaiku-Client: desktop` (no `redirect_uri`; a redirect is refused); the server answers `{url, flow_id}`; only an `https` provider URL (or `http` on a loopback host, no userinfo) is opened, in the browser of "Browser for passkey sign-in" (`open_browser_with`)
 3. `loopback_post::wait_for_post` (5 min, 2 s per connection) for the hand-off page's form POST with that `flow_id` and `code` (or `error`)
 4. `SessionManager::exchange_oidc_code` → `POST /auth/oidc/desktop/exchange {code, verifier}` → `LoginStep` (the verifier stays as the attempt's collection secret)
-The request OIDC factor (`request_oidc_factor`) runs the same delivery with `POST /auth/account-requests/oidc/authorize/{provider_id}` and returns `{oidc_code}`. The link flow (`oidc_link_identity`) keeps the GET listener and per-flow value of `oidc_loopback` (`?linked=` / `?link_error=`).
-Failures with a server code are returned as the bare code (`OIDC_CLIENT_OUTDATED`, `OIDC_HANDOFF_INVALID`, `OIDC_PROVIDER_ERROR`, `OIDC_EXCHANGE_FAILED`, `IDENTITY_ALREADY_LINKED`), else `OIDC_TIMEOUT`, `PASSKEY_BROWSER_FAILED` or `OIDC_FAILED`; the webview maps them with `nativeSsoError` + `SSO_ERRORS`. A failed `accept()` backs off 50 ms.
+The request OIDC factor (`request_oidc_factor`) runs the same delivery with `POST /auth/account-requests/oidc/authorize/{provider_id}` and returns `{oidc_code}`. The link flow (`oidc_link_identity`) keeps the GET listener and per-flow value of `oidc_loopback` (`?link_code=` / `?link_error=`) and redeems the one-time code with the signed-in session at `POST /auth/me/identities/link`; only that answer links the identity. Start and completion go to the session's own server (address and token from one read of `state.auth`, never an address from the webview); an access token that expired meanwhile is refreshed once for the completion (a 401 leaves the code unspent); a sign-out, another account or another server meanwhile ends the link with `OIDC_LINK_INVALID` without sending anything, and only a provider URL `oidc_delivery::provider_url` accepts is opened.
+Failures with a server code are returned as the bare code (`OIDC_CLIENT_OUTDATED`, `OIDC_HANDOFF_INVALID`, `OIDC_PROVIDER_ERROR`, `OIDC_EXCHANGE_FAILED`, `OIDC_ACCOUNT_NOT_FOUND`, `IDENTITY_ALREADY_LINKED`, `OIDC_LINK_INVALID`), else `OIDC_TIMEOUT`, `PASSKEY_BROWSER_FAILED` or `OIDC_FAILED`; the webview maps them with `nativeSsoError` + `SSO_ERRORS`. A failed `accept()` backs off 50 ms.
 
 **Security:**
 - Access token: In-memory only (15min expiry)

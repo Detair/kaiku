@@ -2,8 +2,7 @@
 //!
 //! Covers GET /auth/me/identities (list), DELETE /auth/me/identities/{id}
 //! (unlink, ownership, and last-login-method guard), and auth requirements.
-//! The link *authorize*/callback flow needs a live OIDC provider exchange and
-//! is exercised at the unit/DB level in `oidc.rs`.
+//! Linking runs against a mock provider in `oidc_link.rs`.
 //!
 //! Run with: `cargo test --test integration identities_http`
 
@@ -13,6 +12,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::helpers::{body_to_json, create_test_user, generate_access_token, TestApp};
+
+const ISSUER: &str = "https://idp.example.com";
 
 /// Insert a passwordless OIDC-only user (NULL `password_hash`) and return its ID.
 async fn create_passwordless_user(pool: &PgPool, external_id: &str) -> Uuid {
@@ -66,10 +67,17 @@ async fn test_list_identities_returns_linked(pool: PgPool) {
     let (user_id, _) = create_test_user(&app.pool).await;
     let token = generate_access_token(&app.config, user_id);
 
-    vc_server::db::insert_user_identity(&app.pool, user_id, "google", "g-sub", Some("a@x.io"))
-        .await
-        .unwrap();
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "gh-sub", None)
+    vc_server::db::insert_user_identity(
+        &app.pool,
+        user_id,
+        "google",
+        ISSUER,
+        "g-sub",
+        Some("a@x.io"),
+    )
+    .await
+    .unwrap();
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "gh-sub", None)
         .await
         .unwrap();
 
@@ -91,6 +99,85 @@ async fn test_list_identities_returns_linked(pool: PgPool) {
     assert_eq!(google["email"], "a@x.io");
 }
 
+/// The list says which links still sign in: the provider is enabled and has
+/// the addresses it had when the identity was linked.
+#[sqlx::test]
+async fn test_list_identities_says_which_are_active(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user_id, _) = create_test_user(&pool).await;
+    let token = generate_access_token(&app.config, user_id);
+    let active = || async {
+        let (status, json) = get_identities(&app, &token).await;
+        assert_eq!(status, 200);
+        json["identities"][0]["active"].as_bool().expect("active")
+    };
+    let provider = vc_server::db::create_oidc_provider(
+        &pool,
+        vc_server::db::CreateOidcProviderParams {
+            slug: "manual",
+            display_name: "Manual",
+            icon_hint: None,
+            provider_type: "custom",
+            issuer_url: None,
+            authorization_url: Some("https://idp.example.com/auth"),
+            token_url: Some("https://idp.example.com/token"),
+            userinfo_url: Some("https://idp.example.com/user"),
+            client_id: "c",
+            client_secret_encrypted: "s",
+            scopes: "openid",
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        provider.identity_issuer(),
+        "https://idp.example.com/auth https://idp.example.com/token https://idp.example.com/user"
+    );
+    vc_server::db::insert_user_identity(
+        &pool,
+        user_id,
+        "manual",
+        &provider.identity_issuer(),
+        "sub",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(active().await);
+    for (change, back) in [
+        (
+            "authorization_url = 'https://x.example'",
+            "authorization_url = 'https://idp.example.com/auth'",
+        ),
+        (
+            "token_url = 'https://x.example'",
+            "token_url = 'https://idp.example.com/token'",
+        ),
+        (
+            "userinfo_url = 'https://x.example'",
+            "userinfo_url = 'https://idp.example.com/user'",
+        ),
+        ("issuer_url = 'https://x.example'", "issuer_url = NULL"),
+        ("enabled = false", "enabled = true"),
+    ] {
+        for (set, want) in [(change, false), (back, true)] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE oidc_providers SET {set}"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(active().await, want, "{set}");
+        }
+    }
+    sqlx::query("UPDATE user_identities SET issuer = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!active().await, "without a recorded issuer");
+}
+
 #[sqlx::test]
 async fn test_unlink_identity_success(pool: PgPool) {
     let app = TestApp::with_pool(pool).await;
@@ -98,11 +185,11 @@ async fn test_unlink_identity_success(pool: PgPool) {
     let (user_id, _) = create_test_user(&app.pool).await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "s1", None)
+    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "s1", None)
         .await
         .unwrap()
         .id;
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "s2", None)
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "s2", None)
         .await
         .unwrap();
 
@@ -138,7 +225,7 @@ async fn test_unlink_other_users_identity_is_404(pool: PgPool) {
     let attacker_token = generate_access_token(&app.config, attacker);
 
     let victim_identity =
-        vc_server::db::insert_user_identity(&app.pool, owner, "google", "s", None)
+        vc_server::db::insert_user_identity(&app.pool, owner, "google", ISSUER, "s", None)
             .await
             .unwrap()
             .id;
@@ -161,10 +248,11 @@ async fn test_unlink_last_identity_blocked_for_passwordless_user(pool: PgPool) {
     let user_id = create_passwordless_user(&app.pool, "google:only").await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "only", None)
-        .await
-        .unwrap()
-        .id;
+    let id =
+        vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "only", None)
+            .await
+            .unwrap()
+            .id;
 
     // Removing the sole login method of a passwordless account is refused (409).
     assert_eq!(unlink(&app, &token, id).await, 409);
@@ -183,11 +271,12 @@ async fn test_unlink_one_of_two_allowed_for_passwordless_user(pool: PgPool) {
     let user_id = create_passwordless_user(&app.pool, "google:first").await;
     let token = generate_access_token(&app.config, user_id);
 
-    let id1 = vc_server::db::insert_user_identity(&app.pool, user_id, "google", "first", None)
-        .await
-        .unwrap()
-        .id;
-    vc_server::db::insert_user_identity(&app.pool, user_id, "github", "second", None)
+    let id1 =
+        vc_server::db::insert_user_identity(&app.pool, user_id, "google", ISSUER, "first", None)
+            .await
+            .unwrap()
+            .id;
+    vc_server::db::insert_user_identity(&app.pool, user_id, "github", ISSUER, "second", None)
         .await
         .unwrap();
 
@@ -223,4 +312,10 @@ async fn test_identity_endpoints_require_auth(pool: PgPool) {
         .body(Body::empty())
         .unwrap();
     assert_eq!(app.oneshot(link).await.status().as_u16(), 401);
+
+    let finish = TestApp::request(Method::POST, "/auth/me/identities/link")
+        .header("Content-Type", "application/json")
+        .body(Body::from(r#"{"code":"x"}"#))
+        .unwrap();
+    assert_eq!(app.oneshot(finish).await.status().as_u16(), 401);
 }

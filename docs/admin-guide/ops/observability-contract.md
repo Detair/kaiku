@@ -140,7 +140,7 @@ These follow [OTel HTTP semantic conventions](https://opentelemetry.io/docs/spec
 | `network.protocol.version` | string | `1.1` |
 
 **Forbidden on HTTP spans (ERROR):**
-- `url.full` containing query strings with tokens or passwords
+- `url.query`, `url.full`, `http.target`, `http.url`, and every key with `uri` as a word: they can carry a query with tokens or one-time values. The server removes them on export; `url.path` and `http.route` stay
 - `http.request.header.authorization`
 - `http.request.header.cookie`
 

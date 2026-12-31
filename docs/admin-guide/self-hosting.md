@@ -84,8 +84,8 @@ makes a new one whenever it has no account and no valid code, and
 `docker compose exec server kaiku-admin setup-code` prints a new one at any time (the running server
 accepts it at once). Once the server has an account of a person (bots do not count), no code is
 made and none is needed. The code also works when local accounts are switched off in the server
-settings; after the first admin exists, set the server up as you want. A first sign-in through
-single sign-on never creates the first account and never makes anyone an admin. See the
+settings; after the first admin exists, set the server up as you want. A sign-in through
+single sign-on never creates an account and never makes anyone an admin. See the
 [admin guide](features/login/admin-guide.md#a-new-server-the-first-account) for details and
 troubleshooting.
 

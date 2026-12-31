@@ -40,7 +40,7 @@ Email-based password reset with SHA-256 hashed tokens, 1-hour expiration, and si
 - **Dependency:** Requires configured email service (SMTP)
 
 ### 1.6 SSO / OIDC Integration
-Admin-configurable OpenID Connect providers (Google, GitHub, etc.) with dynamic discovery. Client secrets encrypted at rest (AES-256-GCM). PKCE flow support, nonce verification, and state parameter backed by Redis. Automatic account linking with username collision handling.
+Admin-configurable OpenID Connect providers (Google, GitHub, etc.) with dynamic discovery. Client secrets encrypted at rest (AES-256-GCM). PKCE flow support, nonce verification, and state parameter backed by Redis. A provider is linked to an existing account; signing in never creates one.
 
 - **Server:** `server/src/auth/oidc.rs` — `OidcProviderManager`
 - **Server:** `server/src/auth/handlers.rs` — `oidc_authorize()`, `oidc_callback()`

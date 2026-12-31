@@ -294,58 +294,6 @@ async fn test_failed_auth_blocks_ip_after_threshold() {
     println!("Failed auth test passed: IP blocked after 3 failures, TTL = {ttl:?}s");
 }
 
-/// Test that clearing failed auth removes block.
-#[tokio::test]
-#[ignore] // Requires Redis
-async fn test_clear_failed_auth_removes_block() {
-    let redis = create_test_redis().await;
-
-    let config = RateLimitConfig {
-        enabled: true,
-        redis_key_prefix: format!("test:rl:{}", uuid::Uuid::new_v4()),
-        fail_open: false,
-        trusted_proxies: vc_server::ratelimit::TrustedProxies::default(),
-        allowlist: HashSet::new(),
-        limits: RateLimits {
-            failed_auth: FailedAuthConfig {
-                max_failures: 2,
-                block_duration_secs: 60,
-                window_secs: 300,
-            },
-            ..RateLimits::default()
-        },
-    };
-
-    let mut limiter = RateLimiter::new(redis, config);
-    limiter.init().await.expect("Failed to initialize limiter");
-
-    let ip = format!("test-ip-clear-{}", uuid::Uuid::new_v4());
-
-    // Block the IP
-    for _ in 0..2 {
-        limiter
-            .record_failed_auth(&ip)
-            .await
-            .expect("record_failed_auth failed");
-    }
-
-    // Verify blocked
-    let blocked = limiter.is_blocked(&ip).await.expect("is_blocked failed");
-    assert!(blocked, "IP should be blocked after failures");
-
-    // Clear the block
-    limiter
-        .clear_failed_auth(&ip)
-        .await
-        .expect("clear_failed_auth failed");
-
-    // Verify no longer blocked
-    let blocked = limiter.is_blocked(&ip).await.expect("is_blocked failed");
-    assert!(!blocked, "IP should not be blocked after clear");
-
-    println!("Clear failed auth test passed: block removed successfully");
-}
-
 /// Test that allowlisted IPs bypass rate limiting.
 #[tokio::test]
 #[ignore] // Requires Redis

@@ -38,7 +38,9 @@ struct OidcApp {
 }
 
 /// App with an OIDC manager (providers loaded from `pool`) and `PUBLIC_URL`.
+/// Provider sign-in is switched on.
 async fn oidc_app(pool: &PgPool, public_url: &str) -> OidcApp {
+    provider_sign_in(pool, true).await;
     let mut config = Config::default_for_test();
     config.public_url = Some(public_url.to_string());
     // The default test MFA key is not 32 bytes; the OIDC flow state needs one.
@@ -70,6 +72,14 @@ async fn oidc_app(pool: &PgPool, public_url: &str) -> OidcApp {
         state,
         config,
     }
+}
+
+async fn provider_sign_in(pool: &PgPool, on: bool) {
+    let mut methods = db::get_auth_methods_allowed(pool).await.unwrap();
+    methods.oidc = on;
+    db::set_auth_methods_allowed(pool, &methods, None)
+        .await
+        .unwrap();
 }
 
 fn enc_key(config: &Config) -> Vec<u8> {
@@ -468,20 +478,34 @@ async fn post_exchange(app: &OidcApp, body: &serde_json::Value) -> axum::respons
         .unwrap()
 }
 
-/// Store a hand-off grant the way the callback does; returns the code.
+/// Link `user_id` to a manual provider and store a hand-off grant the way
+/// the callback does; returns the code.
 async fn store_grant(app: &OidcApp, user_id: Uuid, created_at: i64) -> String {
-    let code = format!("code-{}", Uuid::new_v4().simple());
+    let pool = &app.state.db;
+    let slug = create_manual_provider(pool).await;
+    let provider = db::get_oidc_provider_by_slug(pool, &slug).await.unwrap();
+    let issuer = provider.identity_issuer();
+    let identity = db::insert_user_identity(pool, user_id, &slug, &issuer, "sub", None)
+        .await
+        .unwrap();
     let grant = OidcHandoffGrant {
         user_id,
-        slug: "wire".to_string(),
+        identity_id: identity.id,
+        slug,
         client_challenge: CHALLENGE.to_string(),
         created_at,
     };
+    store_record(app, &serde_json::to_value(&grant).unwrap()).await
+}
+
+/// Store `record` as a hand-off grant; returns the code.
+async fn store_record(app: &OidcApp, record: &serde_json::Value) -> String {
+    let code = format!("code-{}", Uuid::new_v4().simple());
     app.state
         .redis
         .set::<(), _, _>(
             handoff_key(&code),
-            serde_json::to_string(&grant).unwrap().as_str(),
+            record.to_string().as_str(),
             None,
             None,
             false,
@@ -489,6 +513,32 @@ async fn store_grant(app: &OidcApp, user_id: Uuid, created_at: i64) -> String {
         .await
         .unwrap();
     code
+}
+
+/// A record that names no identity is no grant: which link it rests on
+/// cannot be checked.
+#[sqlx::test]
+async fn test_exchange_refuses_a_grant_without_an_identity(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let (user_id, username) = create_test_user(&pool).await;
+    super::helpers::login::enable_totp(&pool, &app.config, user_id, &username).await;
+    let code = store_record(
+        &app,
+        &serde_json::json!({
+            "user_id": user_id,
+            "slug": "wire",
+            "client_challenge": CHALLENGE,
+            "created_at": chrono::Utc::now().timestamp(),
+        }),
+    )
+    .await;
+    let resp = post_exchange(
+        &app,
+        &serde_json::json!({ "code": code, "verifier": VERIFIER }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(resp).await, "OIDC_HANDOFF_INVALID");
 }
 
 #[sqlx::test]
@@ -666,6 +716,38 @@ async fn test_callback_exchange_failure_returns_to_desktop(pool: PgPool) {
     );
 }
 
+/// Provider sign-in switched off while a flow runs: the callback of a
+/// sign-in, a link and a request factor hands that back and goes no further.
+#[sqlx::test]
+async fn test_callback_respects_a_switched_off_provider_sign_in(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    provider_sign_in(&pool, false).await;
+    let request = OidcFlowState {
+        purpose: OidcFlowPurpose::RequestFactor,
+        ..flow(None, None)
+    };
+    for (state, answer) in [
+        (flow(None, None), "\"error\":\"AUTH_METHOD_DISABLED\""),
+        (
+            flow(None, Some(Uuid::new_v4())),
+            "\"error_code\":\"AUTH_METHOD_DISABLED\"",
+        ),
+        (request, "\"error\":\"AUTH_METHOD_DISABLED\""),
+    ] {
+        let st = store_flow(&app, &state).await;
+        let resp = get(&app, &format!("/auth/oidc/callback?code=abc&state={st}")).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let html = body_text(resp).await;
+        assert!(html.contains(answer), "{html}");
+    }
+    let st = store_flow(&app, &flow(Some(LOOPBACK), Some(Uuid::new_v4()))).await;
+    let resp = get(&app, &format!("/auth/oidc/callback?code=abc&state={st}")).await;
+    assert_eq!(
+        location(&resp),
+        format!("{LOOPBACK}?link_error=AUTH_METHOD_DISABLED")
+    );
+}
+
 /// Unknown state: nothing validated to return to, so no redirect.
 #[sqlx::test]
 async fn test_callback_error_with_unknown_state_does_not_redirect(pool: PgPool) {
@@ -794,4 +876,57 @@ async fn test_exchange_span_has_no_request_secrets(pool: PgPool) {
     })
     .await;
     assert_no_secrets(&logs, "oidc_desktop_exchange");
+}
+
+/// The callback's log lines name the provider and the purpose, never a
+/// request header.
+#[sqlx::test]
+async fn test_callback_span_has_no_request_secrets(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let st = store_flow(&app, &flow(None, None)).await;
+    let logs = capture(async {
+        let resp = get_with(
+            &app,
+            &format!("/auth/oidc/callback?code=abc&state={st}"),
+            &[("cookie", SECRET_COOKIE), ("authorization", SECRET_BEARER)],
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    })
+    .await;
+    assert_no_secrets(&logs, "oidc_callback");
+    assert!(
+        logs.contains("oidc_callback{provider=\"not-loaded\" purpose=\"login\"}"),
+        "{logs}"
+    );
+}
+
+/// The typed name of a sign-in is not logged.
+#[sqlx::test]
+async fn test_login_span_has_no_typed_name(pool: PgPool) {
+    let app = oidc_app(&pool, PUBLIC_URL).await;
+    let typed = format!("typed-{}", Uuid::new_v4().simple());
+    let logs = capture(async {
+        let resp = app
+            .router
+            .clone()
+            .oneshot(
+                Request::post("/auth/login")
+                    .header("content-type", "application/json")
+                    .header("cookie", SECRET_COOKIE)
+                    .body(Body::from(
+                        serde_json::json!({ "username": typed, "password": "pw-do-not-log" })
+                            .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    })
+    .await;
+    assert!(logs.contains("login"), "captured nothing: {logs}");
+    assert!(!logs.contains(&typed), "{logs}");
+    assert!(!logs.contains("pw-do-not-log"), "{logs}");
+    assert!(!logs.contains("cookie-secret-do-not-log"), "{logs}");
 }

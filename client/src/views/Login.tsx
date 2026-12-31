@@ -15,7 +15,7 @@ import { Github, Chrome } from "@/components/icons/BrandIcons";
 import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
-import { isTauri } from "@/lib/tauri/common";
+import { HttpError, isTauri } from "@/lib/tauri/common";
 import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { chooseServer, initialServer, setSignInServer } from "@/lib/signInServer";
@@ -502,6 +502,14 @@ const Login: Component = () => {
           }
           setFlowServer(server);
           applyLoginStep(step, "oidc", server, choice);
+        },
+        onError: (code) => {
+          // The form says why (the popup shows only a general sentence).
+          popup?.close();
+          if (stale()) return;
+          setOidcLoading(null);
+          setLocalError(errorText(new HttpError(400, code, code), "auth.login.ssoFailed", SSO_ERRORS.byCode));
+          void startConditional();
         },
         onClosedWithoutResult: () => {
           // Closed by the user, or the callback lost its opener (IdP with

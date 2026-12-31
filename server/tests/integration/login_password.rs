@@ -549,3 +549,79 @@ async fn passwordless_banned_and_system_accounts(pool: PgPool) {
         "{b}"
     );
 }
+
+async fn local_accounts(pool: &PgPool, on: bool) {
+    let mut methods = vc_server::db::get_auth_methods_allowed(pool).await.unwrap();
+    methods.local = on;
+    vc_server::db::set_auth_methods_allowed(pool, &methods, None)
+        .await
+        .unwrap();
+}
+
+/// With local accounts switched off, a password signs nobody in: one answer
+/// for a right password, a wrong one and an unknown name, also for "Secure
+/// my account" with a password, and nothing is counted.
+#[sqlx::test]
+async fn local_accounts_off_close_the_password_sign_in(pool: PgPool) {
+    use vc_server::ratelimit::account::{AccountLimiter, CounterKey};
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    sqlx::query("UPDATE users SET bootstrap_open = true WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Someone who could cancel an account request.
+    super::account_requests::admin_with_device(&app).await;
+    let unknown = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    local_accounts(&pool, false).await;
+
+    // "Secure my account" with the right password and code.
+    let secure = |n: &str| {
+        let body = json!({
+            "username": n, "purpose": "bootstrap",
+            "first": {"type": "password", "password": PASSWORD},
+            "totp_code": totp.generate_current().to_string(),
+        });
+        let app = &app;
+        async move {
+            let req = peer_request(Method::POST, "/auth/account-requests")
+                .header("Content-Type", "application/json")
+                .header("X-Kaiku-Client", "android")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.oneshot(req).await;
+            (resp.status().as_u16(), body_to_json_lenient(resp).await)
+        }
+    };
+
+    let mut answers = Vec::new();
+    for (n, p) in [
+        (name.as_str(), PASSWORD),
+        (name.as_str(), "wrong-password-1"),
+        (unknown.as_str(), PASSWORD),
+    ] {
+        let (s, body, _) = login_native(&app, n, p).await;
+        answers.push((s, body));
+    }
+    for n in [name.as_str(), unknown.as_str()] {
+        answers.push(secure(n).await);
+    }
+    for (s, body) in &answers {
+        assert_eq!(*s, 403, "{body}");
+        assert_eq!(body, &answers[0].1, "identical bodies");
+        assert_eq!(body["error"], "AUTH_METHOD_DISABLED");
+    }
+    let limiter = AccountLimiter::new(&app.state.redis);
+    for n in [name.as_str(), unknown.as_str()] {
+        let (count, _) = limiter.read(&CounterKey::password(n)).await.unwrap();
+        assert_eq!(count, 0, "nothing counted for {n}");
+    }
+
+    local_accounts(&pool, true).await;
+    let (s, step, _) = login_native(&app, &name, PASSWORD).await;
+    assert_eq!(s, 202, "{step}");
+    let (s, body) = secure(&name).await;
+    assert_eq!(s, 201, "{body}");
+}

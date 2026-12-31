@@ -145,11 +145,20 @@ pub(crate) fn is_forbidden_attribute_key(key: &str) -> bool {
         "email",
         "ip",
     ];
+    // A request address with its query can carry one-time values. Exact keys:
+    // `query` alone names a database helper in its errors and stays.
+    const FORBIDDEN_KEYS: [&str; 4] = ["url.query", "url.full", "http.target", "http.url"];
+    // Matched as a whole word of the key, so that `security_…` stays.
+    const FORBIDDEN_WORD: &str = "uri";
 
     let lowered = key.to_ascii_lowercase();
     FORBIDDEN_PATTERNS
         .iter()
         .any(|pattern| lowered.contains(pattern))
+        || FORBIDDEN_KEYS.contains(&lowered.as_str())
+        || lowered
+            .split(['.', '_', '-'])
+            .any(|word| word == FORBIDDEN_WORD)
 }
 
 struct OtelGuardInner {
@@ -307,13 +316,54 @@ mod tests {
     }
 
     #[test]
+    fn a_request_query_is_not_exported() {
+        for key in [
+            "url.query",
+            "url.full",
+            "http.target",
+            "http.url",
+            "uri",
+            "http.uri",
+            "redirect_uri",
+        ] {
+            assert!(super::is_forbidden_attribute_key(key), "{key}");
+        }
+        for key in [
+            "http.route",
+            "url.path",
+            "url.scheme",
+            "query",
+            "db.query.summary",
+            "security_event",
+        ] {
+            assert!(!super::is_forbidden_attribute_key(key), "{key}");
+        }
+    }
+
+    /// The `#[tracing::instrument(…)]` line right above a handler (other
+    /// attributes and comments may stand between them).
+    fn instrument_of<'a>(source: &'a str, handler: &str) -> &'a str {
+        let at = source.find(handler).expect("handler");
+        source[..at]
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("#[tracing::instrument"))
+            .expect("instrument attribute")
+    }
+
+    #[test]
     fn instrument_skip_list_contract_is_present() {
-        // The password login never records its body (the e-mail reset
-        // handlers that carried the old fragment are gone, L1b Task 25).
+        // The password sign-in records nothing of its request, and the
+        // provider callback only which provider and what for, both filled in
+        // from the stored flow.
         let auth = include_str!("../auth/login.rs");
-        assert_contains(
-            auth,
-            "#[tracing::instrument(skip(state, jar, headers, body,",
+        assert_eq!(
+            instrument_of(auth, "pub async fn login("),
+            "#[tracing::instrument(skip_all)]"
+        );
+        assert_eq!(
+            instrument_of(auth, "pub async fn oidc_callback("),
+            "#[tracing::instrument(skip_all, fields(provider = tracing::field::Empty, purpose = tracing::field::Empty))]"
         );
 
         let chat = include_str!("../chat/messages.rs");

@@ -8,7 +8,7 @@ use axum::Json;
 use axum_extra::extract::CookieJar;
 use serde::Deserialize;
 use uuid::Uuid;
-use webauthn_rs::prelude::{AuthenticationResult, DiscoverableAuthentication, PublicKeyCredential};
+use webauthn_rs::prelude::{DiscoverableAuthentication, PublicKeyCredential};
 
 use super::ceremony::{self, CeremonyKind, CeremonyRecord, CeremonyState};
 use super::queries::{self, PasskeyRow, PasskeyState};
@@ -64,12 +64,13 @@ pub(super) async fn new_sign_in_ceremony(state: &AppState) -> AuthResult<Ceremon
 /// the user handle names an account; a missing, revoked or foreign
 /// credential → `PASSKEY_UNKNOWN`; the signature is checked for `pending`
 /// rows too, so only the holder learns `ready_at` (409 `PASSKEY_PENDING`).
-/// Records the use of an active passkey.
+/// Records the use of an active passkey. The flag says whether the Android
+/// app made the assertion (its verified origin), else a browser did.
 pub(super) async fn verify_sign_in(
     state: &AppState,
     st: DiscoverableAuthentication,
     credential: serde_json::Value,
-) -> AuthResult<(PasskeyRow, AuthenticationResult)> {
+) -> AuthResult<(PasskeyRow, bool)> {
     let rp = rp_of(state)?;
     let cred: PublicKeyCredential =
         serde_json::from_value(credential).map_err(|_| AuthError::PasskeyInvalid)?;
@@ -98,7 +99,7 @@ pub(super) async fn verify_sign_in(
         audit::counter_regression(state, &row, result.counter()).await;
     }
     queries::record_use(&state.db, row.id, result.counter(), result.backup_state()).await?;
-    Ok((row, result))
+    Ok((row, rp.from_android_app(&cred)))
 }
 
 /// The typed user name, if any, must be the passkey's account
@@ -201,8 +202,10 @@ pub async fn start(State(state): State<AppState>) -> AuthResult<Json<CeremonySta
 }
 
 /// Finish a passkey sign-in → a new full session (`auth_methods:
-/// ["passkey"]`). Browsers get the refresh cookie, native clients the
-/// refresh token in the body.
+/// ["passkey"]`). The verified origin of the assertion decides how: the
+/// Android app gets the refresh token in the body and an Android session, the
+/// web origin the refresh cookie and a web session, whatever
+/// `X-Kaiku-Client` says.
 #[utoipa::path(
     post,
     path = "/auth/passkeys/login/finish",
@@ -250,10 +253,14 @@ async fn finish_inner(
     else {
         return Err(AuthError::PasskeyCeremonyInvalid);
     };
-    let (row, _) = verify_sign_in(state, st, body.credential).await?;
+    let (row, android) = verify_sign_in(state, st, body.credential).await?;
     check_username_hint(state, row.user_id, body.username.as_deref()).await?;
     let client = SessionClient::from_request(state, headers, addr);
-    let client_class = ClientClass::from_headers(headers);
+    let client_class = if android {
+        ClientClass::Android
+    } else {
+        ClientClass::Web
+    };
     let (issued, must_change) = issue(state, &row, &client, client_class).await?;
     Ok((issued, must_change, client_class.is_native()))
 }

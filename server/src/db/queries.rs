@@ -48,43 +48,108 @@ pub async fn find_user_by_username(pool: &PgPool, username: &str) -> sqlx::Resul
         .bind(username)
         .fetch_optional(pool)
         .await
-        .map_err(db_error!("find_user_by_username", username = %username))
+        .map_err(|e| {
+            // The name is what someone typed, which can be a password: not logged.
+            error!(query = "find_user_by_username", error = %e, "Database query failed");
+            e
+        })
 }
 
 // ============================================================================
 // External (OIDC/OAuth) identities
 // ============================================================================
 
-/// Resolve an external identity `(provider_slug, subject)` to its Kaiku account.
+/// A linked identity and its account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct LinkedIdentity {
+    pub id: Uuid,
+    pub user_id: Uuid,
+}
+
+/// Resolve an external identity `(provider_slug, issuer, subject)` to its
+/// Kaiku account.
 ///
 /// This is the authoritative lookup for an OIDC login: it supports accounts
 /// with multiple linked identities, unlike the legacy `users.external_id` key.
-pub async fn find_user_id_by_identity(
-    pool: &PgPool,
+/// `issuer` is the provider's current one
+/// ([`OidcProviderRow::identity_issuer`]); an identity of another issuer, or
+/// without a recorded one, never matches.
+pub async fn find_linked_identity(
+    exec: impl sqlx::PgExecutor<'_>,
     provider_slug: &str,
+    issuer: &str,
     subject: &str,
-) -> sqlx::Result<Option<Uuid>> {
-    sqlx::query_scalar::<_, Uuid>(
-        "SELECT i.user_id FROM user_identities i
+) -> sqlx::Result<Option<LinkedIdentity>> {
+    sqlx::query_as::<_, LinkedIdentity>(
+        "SELECT i.id, i.user_id FROM user_identities i
            JOIN users u ON u.id = i.user_id
-          WHERE i.provider_slug = $1 AND i.subject = $2 AND NOT u.is_system",
+          WHERE i.provider_slug = $1 AND i.issuer = $2 AND i.subject = $3 AND NOT u.is_system",
     )
     .bind(provider_slug)
+    .bind(issuer)
     .bind(subject)
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
-    .map_err(db_error!("find_user_id_by_identity", provider_slug = %provider_slug))
+    .map_err(db_error!("find_linked_identity", provider_slug = %provider_slug))
+}
+
+/// The enabled provider `slug` as PostgreSQL has it now, kept as it is until
+/// the caller's transaction ends (`FOR SHARE`).
+///
+/// For decisions inside a transaction; the provider manager's copy may be
+/// older. Lock order: accounts, sessions, the configuration
+/// ([`get_auth_methods_allowed_shared`]), then the provider.
+pub async fn find_enabled_oidc_provider_shared(
+    conn: &mut sqlx::PgConnection,
+    slug: &str,
+) -> sqlx::Result<Option<OidcProviderRow>> {
+    sqlx::query_as::<_, OidcProviderRow>(
+        "SELECT * FROM oidc_providers WHERE slug = $1 AND enabled FOR SHARE",
+    )
+    .bind(slug)
+    .fetch_optional(conn)
+    .await
+    .map_err(db_error!("find_enabled_oidc_provider_shared", slug = %slug))
+}
+
+/// Whether `user_id` still has the identity `id` linked and it is valid for
+/// signing in: its provider is enabled and still has the identity's issuer.
+///
+/// Callers decide under the account lock, so an unlink is seen or comes
+/// after the decision; the provider stays as it is until their transaction
+/// ends ([`find_enabled_oidc_provider_shared`]).
+pub async fn identity_is_active(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    id: Uuid,
+) -> sqlx::Result<bool> {
+    let found: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT provider_slug, issuer FROM user_identities WHERE user_id = $1 AND id = $2",
+    )
+    .bind(user_id)
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db_error!("identity_is_active", user_id = %user_id))?;
+    let Some((slug, Some(issuer))) = found else {
+        return Ok(false);
+    };
+    Ok(find_enabled_oidc_provider_shared(conn, &slug)
+        .await?
+        .is_some_and(|provider| provider.identity_issuer() == issuer))
 }
 
 /// Insert an external identity row, returning the created record.
 ///
-/// Generic over the executor so it can run on a pool or inside the OIDC
-/// registration transaction. Surfaces a unique-violation error to the caller
-/// (the `(provider_slug, subject)` and `(user_id, provider_slug)` constraints).
+/// Generic over the executor so it can run on a pool or inside the linking
+/// transaction. Surfaces a unique-violation error to the caller
+/// (the `(provider_slug, subject, issuer)` and `(user_id, provider_slug)`
+/// constraints).
 pub async fn insert_user_identity<'e, E>(
     executor: E,
     user_id: Uuid,
     provider_slug: &str,
+    issuer: &str,
     subject: &str,
     email: Option<&str>,
 ) -> sqlx::Result<UserIdentity>
@@ -92,12 +157,13 @@ where
     E: Executor<'e, Database = Postgres>,
 {
     sqlx::query_as::<_, UserIdentity>(
-        "INSERT INTO user_identities (user_id, provider_slug, subject, email)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO user_identities (user_id, provider_slug, issuer, subject, email)
+         VALUES ($1, $2, $3, $4, $5)
          RETURNING *",
     )
     .bind(user_id)
     .bind(provider_slug)
+    .bind(issuer)
     .bind(subject)
     .bind(email)
     .fetch_one(executor)
@@ -147,14 +213,14 @@ pub async fn unlink_identity_tx(
     };
 
     // Ownership / existence: treat "not yours" as not-found (no probing).
-    let owned: bool = sqlx::query_scalar(
+    let linked: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM user_identities WHERE id = $1 AND user_id = $2)",
     )
     .bind(identity_id)
     .bind(user_id)
     .fetch_one(&mut *conn)
     .await?;
-    if !owned {
+    if !linked {
         return Ok(UnlinkOutcome::NotFound);
     }
 
@@ -182,9 +248,9 @@ pub async fn unlink_identity_tx(
 /// Count legacy OIDC users whose `external_id` has no `:` separator.
 ///
 /// Such rows got no `user_identities` back-fill (the slug/subject split needs a
-/// colon), so the `(provider_slug, subject)` login lookup can't resolve them.
-/// Expected to be zero — the login flow always writes `{slug}:{subject}`. A
-/// positive count means an operator must reconcile those accounts.
+/// colon), so the `(provider_slug, issuer, subject)` login lookup can't resolve them.
+/// Expected to be zero — accounts made by a provider sign-in (before v1.0) got
+/// `{slug}:{subject}`. A positive count means an operator must reconcile those accounts.
 pub async fn count_unsplittable_oidc_external_ids(pool: &PgPool) -> sqlx::Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM users
@@ -195,22 +261,14 @@ pub async fn count_unsplittable_oidc_external_ids(pool: &PgPool) -> sqlx::Result
     .await
 }
 
-/// Mark an identity as just used for login. Best-effort; matches by
-/// `(provider_slug, subject)`. No-op if the row does not exist.
-pub async fn touch_user_identity_last_used(
-    pool: &PgPool,
-    provider_slug: &str,
-    subject: &str,
-) -> sqlx::Result<()> {
-    sqlx::query(
-        "UPDATE user_identities SET last_used_at = NOW()
-         WHERE provider_slug = $1 AND subject = $2",
-    )
-    .bind(provider_slug)
-    .bind(subject)
-    .execute(pool)
-    .await
-    .map_err(db_error!("touch_user_identity_last_used", provider_slug = %provider_slug))?;
+/// Mark an identity as just used for login. Best-effort; no-op if the row
+/// does not exist.
+pub async fn touch_user_identity_last_used(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE user_identities SET last_used_at = NOW() WHERE id = $1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(db_error!("touch_user_identity_last_used", identity_id = %id))?;
     Ok(())
 }
 
@@ -1763,7 +1821,29 @@ pub async fn get_config_value(
     exec: impl sqlx::PgExecutor<'_>,
     key: &str,
 ) -> sqlx::Result<serde_json::Value> {
-    let row = sqlx::query("SELECT value FROM server_config WHERE key = $1")
+    config_value(exec, "SELECT value FROM server_config WHERE key = $1", key).await
+}
+
+/// [`get_config_value`] that also keeps the row as it is until the caller's
+/// transaction ends (`FOR SHARE`).
+pub async fn get_config_value_shared(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+) -> sqlx::Result<serde_json::Value> {
+    config_value(
+        conn,
+        "SELECT value FROM server_config WHERE key = $1 FOR SHARE",
+        key,
+    )
+    .await
+}
+
+async fn config_value(
+    exec: impl sqlx::PgExecutor<'_>,
+    sql: &'static str,
+    key: &str,
+) -> sqlx::Result<serde_json::Value> {
+    let row = sqlx::query(sql)
         .bind(key)
         .fetch_one(exec)
         .await
@@ -2209,17 +2289,16 @@ pub async fn update_oidc_provider(
     })
 }
 
-/// Delete an OIDC provider.
-pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM oidc_providers WHERE id = $1")
+/// Delete an OIDC provider; returns its slug, `None` if there is none.
+pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("DELETE FROM oidc_providers WHERE id = $1 RETURNING slug")
         .bind(id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| {
             error!(error = %e, id = %id, "Failed to delete OIDC provider");
             e
-        })?;
-    Ok(())
+        })
 }
 
 /// Get auth methods configuration (through the pool, a connection or an
@@ -2227,7 +2306,19 @@ pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
 pub async fn get_auth_methods_allowed(
     exec: impl sqlx::PgExecutor<'_>,
 ) -> sqlx::Result<AuthMethodsConfig> {
-    match get_config_value(exec, "auth_methods_allowed").await {
+    auth_methods_from(get_config_value(exec, "auth_methods_allowed").await)
+}
+
+/// [`get_auth_methods_allowed`] that also keeps the configuration as it is
+/// until the caller's transaction ends (`FOR SHARE`).
+pub async fn get_auth_methods_allowed_shared(
+    conn: &mut sqlx::PgConnection,
+) -> sqlx::Result<AuthMethodsConfig> {
+    auth_methods_from(get_config_value_shared(conn, "auth_methods_allowed").await)
+}
+
+fn auth_methods_from(value: sqlx::Result<serde_json::Value>) -> sqlx::Result<AuthMethodsConfig> {
+    match value {
         Ok(value) => match serde_json::from_value::<AuthMethodsConfig>(value.clone()) {
             Ok(config) => Ok(config),
             Err(e) => {

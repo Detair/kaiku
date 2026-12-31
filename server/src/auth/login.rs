@@ -21,10 +21,9 @@ use super::login_attempts::types::LoginStep;
 use super::mfa_crypto::{decrypt_mfa_secret, encrypt_mfa_secret};
 use super::middleware::AuthUser;
 use super::oidc::{
-    append_collision_suffix, client_challenge_matches, client_return_url,
-    generate_username_from_claims, handoff_key, is_valid_client_challenge, new_handoff_code,
-    resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcHandoffGrant,
-    OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
+    client_challenge_matches, client_return_url, handoff_key, is_valid_client_challenge, link_key,
+    new_handoff_code, resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState,
+    OidcHandoffGrant, OidcLinkGrant, OidcUserInfo, OIDC_HANDOFF_TTL_SECS, OIDC_LINK_TTL_SECS,
 };
 use super::session_issue::SessionClient;
 use super::types::{
@@ -34,8 +33,8 @@ use super::types::{
 use super::{cookies, hash_token, kdf, queries};
 use crate::api::AppState;
 use crate::db::{
-    self, find_session_by_token_hash, find_user_by_id, find_user_by_username,
-    find_user_id_by_identity, get_auth_methods_allowed,
+    self, find_linked_identity, find_session_by_token_hash, find_user_by_id, find_user_by_username,
+    get_auth_methods_allowed,
 };
 use crate::ratelimit::NormalizedIp;
 
@@ -62,11 +61,13 @@ pub const fn neutral_answer() -> AuthError {
         (status = 202, description = "Confirm on the phone or with TOTP", body = super::login_attempts::types::LoginStep),
         (status = 400, description = "CLIENT_OUTDATED (mfa_code, or a native client without client_challenge)"),
         (status = 401, description = "INVALID_CREDENTIALS (the neutral answer)"),
+        (status = 403, description = "AUTH_METHOD_DISABLED (local accounts are switched off), ACCOUNT_BANNED"),
         (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
     security(()),
 )]
-#[tracing::instrument(skip(state, jar, headers, body, normalized_ip), fields(username = %body.username))]
+// No field from the request: the typed name may be anything, also a password.
+#[tracing::instrument(skip_all)]
 pub async fn login(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -96,6 +97,8 @@ pub async fn login(
     }
     let binding =
         super::login_attempts::handlers::binding(&headers, body.client_challenge.as_deref())?;
+    // Before any counter, place or lookup: the same answer for every name.
+    require_password_sign_in(&state.db).await?;
 
     // B.5: the per-account counter (unknown usernames count alike, DC15)
     // reserves this try before the password is checked, and only once a
@@ -171,7 +174,7 @@ pub async fn login(
         jar,
         user.id,
         super::login_attempts::core::AttemptKind::Password,
-        Some(FactorRef {
+        AttemptBasis::Password(FactorRef {
             factor: Factor::Password,
             generation,
         }),
@@ -179,11 +182,21 @@ pub async fn login(
         step,
     )
     .await?;
-    if let (Some(ref rl), Some(Extension(ref nip))) = (&state.rate_limiter, &normalized_ip) {
-        let _ = rl.clear_failed_auth(&nip.0).await;
-    }
+    // The address's count of wrong passwords stays: a sign-in to one account
+    // says nothing about the tries for others. It ends with its window.
     tracing::info!(user_id = %user.id, step = step.status, "Password correct; confirmation pending");
     Ok((status, jar, Json(step)))
+}
+
+/// The local-accounts switch also closes signing in with a password (403
+/// `AUTH_METHOD_DISABLED`). A password as the second factor of a recovery
+/// is not a sign-in and stays possible.
+pub async fn require_password_sign_in(db: &sqlx::PgPool) -> AuthResult<()> {
+    if get_auth_methods_allowed(db).await?.local {
+        Ok(())
+    } else {
+        Err(AuthError::AuthMethodDisabled)
+    }
 }
 
 /// The next step `/auth/login` gives `user_id` for a password checked
@@ -377,8 +390,24 @@ async fn failure_effects(
     Ok(())
 }
 
+/// The first factor a new attempt rests on.
+pub(super) enum AttemptBasis {
+    /// The password generation that was checked.
+    Password(FactorRef),
+    /// The linked provider identity (`user_identities.id`).
+    Identity(Uuid),
+}
+
 /// Create the `password`/`oidc` attempt of a correct first factor and its
 /// `LoginStep` (202; the attempt cookie for a browser).
+///
+/// A provider identity is checked again under the account lock: the account
+/// is not banned (else `AccountBanned`), provider sign-in is switched on
+/// (else `AuthMethodDisabled`), and the identity is still linked and of its
+/// provider's current issuer (else `OidcHandoffInvalid`). Unlinking expires
+/// the account's open attempts under the same lock, so none can appear after
+/// it; the switch and the provider stay as they are until the attempt is
+/// written. The identity counts as used once the attempt exists.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn start_attempt(
     state: &AppState,
@@ -387,7 +416,7 @@ pub(super) async fn start_attempt(
     jar: CookieJar,
     user_id: Uuid,
     kind: super::login_attempts::core::AttemptKind,
-    first_factor: Option<FactorRef>,
+    basis: AttemptBasis,
     binding: super::login_attempts::core::CollectionBinding,
     step: super::login_attempts::core::NextStep,
 ) -> AuthResult<(StatusCode, CookieJar, LoginStep)> {
@@ -396,6 +425,27 @@ pub(super) async fn start_attempt(
     let client = SessionClient::from_request(state, headers, addr);
     let ctx = AuthCtx::from(state);
     let mut tx = state.db.begin().await?;
+    let identity = match &basis {
+        AttemptBasis::Password(_) => None,
+        AttemptBasis::Identity(id) => Some(*id),
+    };
+    let first_factor = match basis {
+        AttemptBasis::Password(factor) => Some(factor),
+        AttemptBasis::Identity(id) => {
+            // The account before any attempt row (the PC side's lock order).
+            let locked = crate::approvals::transition::lock_accounts(&mut tx, &[user_id]).await?;
+            if locked.get(&user_id).is_some_and(|account| account.banned) {
+                return Err(AuthError::AccountBanned);
+            }
+            if !db::get_auth_methods_allowed_shared(&mut tx).await?.oidc {
+                return Err(AuthError::AuthMethodDisabled);
+            }
+            if !db::identity_is_active(&mut tx, user_id, id).await? {
+                return Err(AuthError::OidcHandoffInvalid);
+            }
+            None
+        }
+    };
     if let Some(old) = handlers::cookie_secret(&jar, &state.config) {
         core::cancel_by_cookie(&mut tx, &ctx, &old).await?;
     }
@@ -414,6 +464,12 @@ pub(super) async fn start_attempt(
     )
     .await?;
     tx.commit().await?;
+    if let Some(id) = identity {
+        // Best-effort, and only for a sign-in that really started.
+        if let Err(e) = db::touch_user_identity_last_used(&state.db, id).await {
+            tracing::warn!(error = %e, "Failed to update identity last_used_at");
+        }
+    }
     let jar = match &created.cookie {
         Some(secret) => jar.add(handlers::attempt_cookie(
             &secret.to_b64u(),
@@ -481,15 +537,11 @@ pub async fn logout(
     // End the sessions in the revocation order (B.4): `ended_at`, denylist,
     // NOTIFY, commit. Signing out the current session is always allowed.
     let mut tx = state.db.begin().await?;
-    // Two sessions: the account lock first (B.7 lock order: accounts before
-    // sessions), as every other end of several sessions of one account. One
-    // session takes no account lock. A PC that confirms an enrolment holds
-    // the enrolment row and then locks its own session row; if that same
-    // session is signed out in the same moment, the two wait for each other
-    // and the database ends one of the two requests with an error.
-    if session_ids.len() > 1 {
-        crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
-    }
+    // The account lock first (B.7 lock order: accounts before sessions), as
+    // every other end of a session, also for a single one: a PC that confirms
+    // an enrolment holds the enrolment row and then locks its own session
+    // row, while the end of that session goes on to its enrolments.
+    crate::approvals::transition::lock_accounts(&mut tx, &[auth_user.id]).await?;
     super::revocation::end_sessions_tx(
         &mut tx,
         &AuthCtx::from(&state),
@@ -540,6 +592,7 @@ pub async fn oidc_providers(State(state): State<AppState>) -> AuthResult<Json<se
         .as_ref()
         .ok_or(AuthError::OidcNotConfigured)?;
 
+    oidc_manager.retry_missing(&state.db);
     let providers = oidc_manager.list_public().await;
 
     Ok(Json(serde_json::json!({ "providers": providers })))
@@ -704,6 +757,7 @@ pub async fn start_oidc_flow_with(
         .ok_or(AuthError::OidcNotConfigured)?;
 
     // Verify provider exists
+    oidc_manager.ensure_loaded(&state.db, provider).await;
     if oidc_manager.get_provider_row(provider).await.is_none() {
         return Err(AuthError::OidcProviderNotFound);
     }
@@ -832,7 +886,8 @@ pub async fn start_oidc_flow_with(
         (status = 400, description = "Invalid or unknown state"),
     ),
 )]
-#[tracing::instrument(skip(state, jar, query))]
+// Request headers, cookies and the query carry sign-in secrets: none is a field.
+#[tracing::instrument(skip_all, fields(provider = tracing::field::Empty, purpose = tracing::field::Empty))]
 pub async fn oidc_callback(
     State(state): State<AppState>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -873,10 +928,20 @@ pub async fn oidc_callback(
 
     let flow_state: OidcFlowState =
         serde_json::from_str(&flow_json).map_err(|e| AuthError::Internal(e.to_string()))?;
+    let span = tracing::Span::current();
+    span.record("provider", flow_state.slug.as_str());
+    span.record("purpose", flow_state.purpose.kind());
 
     // From here on the state is valid and consumed: failures go back to the
     // sign-in origin (desktop loopback / browser popup) with a generic code
     // instead of an HTTP error the origin never sees.
+
+    // Provider sign-in may have been switched off since the flow started
+    // (login, link and the request factor alike).
+    if !get_auth_methods_allowed(&state.db).await?.oidc {
+        tracing::info!(provider = %flow_state.slug, "provider sign-in is switched off");
+        return Ok(flow_failure_response(&flow_state, AUTH_METHOD_DISABLED));
+    }
     let code = match (query.code.as_deref(), query.error.as_deref()) {
         (Some(code), None) => code,
         (_, provider_error) => {
@@ -887,13 +952,17 @@ pub async fn oidc_callback(
         }
     };
 
+    oidc_manager
+        .ensure_loaded(&state.db, &flow_state.slug)
+        .await;
+
     if matches!(flow_state.purpose, OidcFlowPurpose::RequestFactor) {
         return Ok(request_factor_callback(&state, &flow_state, code).await);
     }
 
-    // Exchange code for tokens (also verifies ID token nonce for OIDC providers)
-    let access_token = match oidc_manager
-        .exchange_code(
+    // Exchange the code and establish who signed in at the provider.
+    let user_info = match oidc_manager
+        .identify(
             &flow_state.slug,
             code,
             &flow_state.pkce_verifier,
@@ -902,37 +971,14 @@ pub async fn oidc_callback(
         )
         .await
     {
-        Ok((access_token, _id_token)) => access_token,
+        Ok(user_info) => user_info,
         Err(e) => {
             tracing::warn!(error = %e, provider = %flow_state.slug, "OIDC code exchange failed");
             return Ok(flow_failure_response(&flow_state, OIDC_EXCHANGE_FAILED));
         }
     };
 
-    // Extract user info
-    let user_info = match oidc_manager
-        .extract_user_info(&flow_state.slug, &access_token)
-        .await
-    {
-        Ok(user_info) => user_info,
-        Err(e) => {
-            tracing::warn!(error = %e, provider = %flow_state.slug, "Failed to extract OIDC user info");
-            return Ok(flow_failure_response(&flow_state, OIDC_EXCHANGE_FAILED));
-        }
-    };
-
-    // Composite external_id: "{provider_slug}:{subject}". Retained as the
-    // user's primary-identity marker; the authoritative lookup is the
-    // user_identities table keyed by (provider_slug, subject).
-    //
-    // Accounts can now attach additional identities (see handle_identity_link),
-    // so users.external_id only ever holds the *first* identity — it is no
-    // longer the identity-set uniqueness guarantee (user_identities is), and
-    // it carries no UNIQUE constraint (demoted in TD-31).
-    let external_id = format!("{}:{}", flow_state.slug, user_info.subject);
-
-    // Link flow: attach this identity to the already-authenticated user instead
-    // of logging in or creating an account.
+    // Link flow: hand the proven identity to the session that started it.
     if let OidcFlowPurpose::Link {
         user_id: link_user_id,
         session_id: link_session_id,
@@ -948,168 +994,30 @@ pub async fn oidc_callback(
         .await;
     }
 
-    // User resolution: resolve the external identity to an account.
-    let existing_user =
-        match find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject).await? {
-            Some(user_id) => find_user_by_id(&state.db, user_id).await?,
-            None => None,
-        };
-
-    let user = if let Some(existing) = existing_user {
-        // Existing user — login
-        existing
-    } else {
-        // New user — check registration policy (fail-closed: deny if DB unreachable)
-        let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
-            .await
-            .map_err(|e| {
-                tracing::error!(
-                    error = %e,
-                    provider = %flow_state.slug,
-                    "Failed to read registration_policy config - denying OIDC registration (fail-closed)"
-                );
-                AuthError::Database(e)
-            })?;
-        let reg_policy = reg_policy_value.as_str().ok_or_else(|| {
-            tracing::error!(
-                actual_value = ?reg_policy_value,
-                provider = %flow_state.slug,
-                "registration_policy config value is not a string"
-            );
-            AuthError::Internal("Server configuration error".to_string())
-        })?;
-        if reg_policy != "open" {
-            // Both "closed" and "invite_only" reject OIDC registration
-            // (no mechanism to carry invite tokens through OIDC flow)
-            return Err(AuthError::RegistrationDisabled);
-        }
-
-        // Generate username from claims
-        let base_username = generate_username_from_claims(&user_info);
-
-        let display_name = user_info
-            .name
-            .clone()
-            .unwrap_or_else(|| base_username.clone());
-
-        // Use a transaction so the account check and the user creation are
-        // atomic (a sign-in through single sign-on never grants admin rights).
-        // Retry on username collision (UNIQUE constraint violation).
-        let mut username = base_username;
-        let mut new_user = None;
-        for attempt in 0..5u8 {
-            if attempt > 0 {
-                username = append_collision_suffix(&username);
-            }
-
-            let mut tx = state.db.begin().await.map_err(|e| {
-                tracing::error!(error = %e, "Failed to start OIDC registration transaction");
-                AuthError::Database(e)
-            })?;
-
-            // Lock setup_complete to serialize against a first local registration
-            // (same lock as `register`)
-            queries::lock_setup_complete(&mut tx).await.map_err(|e| {
-                tracing::error!(error = ?e, "Failed to lock setup_complete during OIDC registration");
-                e
-            })?;
-
-            // The first account of a server is made by a local registration
-            // with the setup code, never by a sign-in through single sign-on.
-            if crate::setup::code::no_accounts(&mut tx).await? {
-                return Err(AuthError::RegistrationDisabled);
-            }
-
-            match queries::insert_oidc_user(
-                &mut tx,
-                &username,
-                &display_name,
-                user_info.email.as_deref(),
-                &external_id,
-                user_info.avatar_url.as_deref(),
-            )
+    // Resolve the external identity to an account. A sign-in never creates
+    // one: people get an account from an admin or by registering and link the
+    // provider afterwards. Nothing is stored for an unknown identity.
+    let linked = find_linked_identity(
+        &state.db,
+        &flow_state.slug,
+        &user_info.issuer,
+        &user_info.subject,
+    )
+    .await?;
+    let linked = match linked {
+        Some(linked) => find_user_by_id(&state.db, linked.user_id)
             .await?
-            {
-                Some(user) => {
-                    // Record the external identity (authoritative login key) in
-                    // the same transaction as the user row.
-                    match db::insert_user_identity(
-                        &mut *tx,
-                        user.id,
-                        &flow_state.slug,
-                        &user_info.subject,
-                        user_info.email.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(_) => {}
-                        // Lost a concurrent first-login race: another request
-                        // registered this identity between our pre-loop lookup
-                        // and here. Roll back and fall through to the post-loop
-                        // re-resolve, which logs that account in.
-                        Err(sqlx::Error::Database(ref db_err)) if db_err.is_unique_violation() => {
-                            drop(tx);
-                            break;
-                        }
-                        Err(e) => {
-                            tracing::error!(error = %e, user_id = %user.id, provider = %flow_state.slug, "Failed to record OIDC identity");
-                            return Err(AuthError::Database(e));
-                        }
-                    }
-
-                    tx.commit().await.map_err(AuthError::Database)?;
-
-                    tracing::info!(
-                        user_id = %user.id,
-                        username = %user.username,
-                        provider = %flow_state.slug,
-                        "New user registered via OIDC"
-                    );
-                    new_user = Some(user);
-                    break;
-                }
-                None => {
-                    // Username collision — tx dropped (implicit rollback), retry with suffix
-                    tracing::debug!(username = %username, "Username collision during OIDC registration, retrying");
-                }
-            }
-        }
-
-        match new_user {
-            Some(user) => user,
-            None => {
-                // Either the username-retry loop exhausted, or we lost a
-                // concurrent first-login race for this same identity (the
-                // insert_user_identity unique violation broke out of the loop
-                // above). Re-resolve the identity; if it now exists, log that
-                // account in instead of failing.
-                if let Some(user_id) =
-                    find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject)
-                        .await?
-                {
-                    find_user_by_id(&state.db, user_id).await?.ok_or_else(|| {
-                        AuthError::Internal("Identity resolved to a missing user".to_string())
-                    })?
-                } else {
-                    tracing::error!(external_id = %external_id, "Failed to create OIDC user after 5 collision retries");
-                    return Err(AuthError::Internal(
-                        "Username generation failed after retries".to_string(),
-                    ));
-                }
-            }
-        }
+            .map(|user| (user, linked.id)),
+        None => None,
+    };
+    let Some((user, identity_id)) = linked else {
+        tracing::info!(provider = %flow_state.slug, "OIDC identity is linked to no account");
+        return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
     };
 
     // A banned account cannot start a new session.
     if queries::is_user_globally_banned(&state.db, user.id).await? {
         return Err(AuthError::AccountBanned);
-    }
-
-    // Best-effort: record that this identity was just used to log in.
-    if let Err(e) =
-        db::touch_user_identity_last_used(&state.db, &flow_state.slug, &user_info.subject).await
-    {
-        tracing::warn!(error = %e, provider = %flow_state.slug, "Failed to update identity last_used_at");
     }
 
     // v1.0 (F3 OIDC variant): no session; the account's second step.
@@ -1128,7 +1036,7 @@ pub async fn oidc_callback(
                 return Ok(native_failure(&flow_state, &native, "INVALID_CREDENTIALS"));
             };
             let _ = step_kind;
-            Ok(native_hand_back(&state, &flow_state, &native, user.id).await)
+            Ok(native_hand_back(&state, &flow_state, &native, user.id, identity_id).await)
         }
         None if client_return_url(&flow_state).is_some() => {
             // A pre-v1.0 desktop state (`redirect_uri`): the app must update.
@@ -1139,18 +1047,29 @@ pub async fn oidc_callback(
                 return Ok(flow_failure_response(&flow_state, "INVALID_CREDENTIALS"));
             };
             // Browser: an `oidc` attempt bound to the attempt cookie.
-            let (_, jar, step) = start_attempt(
+            let (_, jar, step) = match start_attempt(
                 &state,
                 &headers,
                 addr,
                 jar,
                 user.id,
                 super::login_attempts::core::AttemptKind::Oidc,
-                None,
+                AttemptBasis::Identity(identity_id),
                 super::login_attempts::core::CollectionBinding::Cookie,
                 step,
             )
-            .await?;
+            .await
+            {
+                Ok(started) => started,
+                // Unlinked, or the provider changed, since the lookup above.
+                Err(AuthError::OidcHandoffInvalid) => {
+                    return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
+                }
+                Err(AuthError::AuthMethodDisabled) => {
+                    return Ok(flow_failure_response(&flow_state, AUTH_METHOD_DISABLED));
+                }
+                Err(e) => return Err(e),
+            };
             tracing::info!(user_id = %user.id, provider = %flow_state.slug, "OIDC first factor; confirmation pending");
             let payload = serde_json::json!({
                 "type": "oidc-callback",
@@ -1200,6 +1119,7 @@ async fn native_hand_back(
     flow_state: &OidcFlowState,
     native: &super::oidc::NativeLogin,
     user_id: Uuid,
+    identity_id: Uuid,
 ) -> Response {
     let Some(client_challenge) = flow_state.client_challenge.clone() else {
         return native_failure(flow_state, native, OIDC_CLIENT_OUTDATED);
@@ -1207,25 +1127,12 @@ async fn native_hand_back(
     let code = new_handoff_code();
     let grant = OidcHandoffGrant {
         user_id,
+        identity_id,
         slug: flow_state.slug.clone(),
         client_challenge,
         created_at: Utc::now().timestamp(),
     };
-    let stored = match serde_json::to_string(&grant) {
-        Ok(json) => state
-            .redis
-            .set::<(), _, _>(
-                handoff_key(&code),
-                json.as_str(),
-                Some(Expiration::EX(OIDC_HANDOFF_TTL_SECS)),
-                None,
-                false,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
-    if let Err(e) = stored {
+    if let Err(e) = store_grant(state, handoff_key(&code), &grant, OIDC_HANDOFF_TTL_SECS).await {
         tracing::error!(error = %e, "Failed to store OIDC hand-off code");
         return native_failure(flow_state, native, "SERVICE_UNAVAILABLE");
     }
@@ -1266,8 +1173,8 @@ async fn request_factor_callback(
         )
         .await
     {
-        Ok((_, Some((_, claims)))) => claims,
-        Ok((_, None)) => {
+        Ok(Some(claims)) => claims,
+        Ok(None) => {
             tracing::info!(provider = %flow_state.slug, "request factor needs an ID token");
             return flow_failure_response(flow_state, OIDC_EXCHANGE_FAILED);
         }
@@ -1280,34 +1187,29 @@ async fn request_factor_callback(
     let fresh = claims.auth_time.is_some_and(|t| {
         (now - t).num_seconds() <= OIDC_FRESH_SECS && (t - now).num_seconds() <= 60
     });
-    let user = match find_user_id_by_identity(&state.db, &flow_state.slug, &claims.subject).await {
-        Ok(u) => u,
+    let linked = find_linked_identity(&state.db, &flow_state.slug, &claims.issuer, &claims.subject);
+    // Only a fresh sign-in of a linked identity is worth anything.
+    let linked = match linked.await {
+        Ok(linked) => linked.filter(|_| fresh),
         Err(_) => return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"),
     };
     if !fresh {
         tracing::info!(provider = %flow_state.slug, "request factor: sign-in not fresh");
     }
     let grant = RequestOidcGrant {
-        user_id: if fresh { user } else { None },
-        slug: flow_state.slug.clone(),
+        user_id: linked.map(|l| l.user_id),
+        identity_id: linked.map(|l| l.id),
         auth_time: claims.auth_time,
         client_challenge: flow_state.client_challenge.clone(),
     };
     let oidc_code = new_handoff_code();
-    let stored = match serde_json::to_string(&grant) {
-        Ok(json) => state
-            .redis
-            .set::<(), _, _>(
-                request_code_key(&oidc_code),
-                json.as_str(),
-                Some(Expiration::EX(OIDC_HANDOFF_TTL_SECS)),
-                None,
-                false,
-            )
-            .await
-            .map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
-    };
+    let stored = store_grant(
+        state,
+        request_code_key(&oidc_code),
+        &grant,
+        OIDC_HANDOFF_TTL_SECS,
+    )
+    .await;
     if let Err(e) = stored {
         tracing::error!(error = %e, "Failed to store the request OIDC code");
         return flow_failure_response(flow_state, "SERVICE_UNAVAILABLE");
@@ -1364,7 +1266,7 @@ fn loopback_redirect(url: &openidconnect::url::Url) -> Response {
     responses(
         (status = 200, description = "Signed in", body = AuthResponse),
         (status = 400, description = "Unknown, expired, used or wrongly verified code (`OIDC_HANDOFF_INVALID`)"),
-        (status = 403, description = "Account banned (`ACCOUNT_BANNED`)"),
+        (status = 403, description = "Account banned (`ACCOUNT_BANNED`) or provider sign-in switched off (`AUTH_METHOD_DISABLED`)"),
         (status = 429, description = "Rate limited"),
         (status = 503, description = "Valkey unavailable (`SERVICE_UNAVAILABLE`)"),
     ),
@@ -1432,7 +1334,7 @@ pub async fn oidc_desktop_exchange(
         CookieJar::new(),
         user.id,
         super::login_attempts::core::AttemptKind::Oidc,
-        None,
+        AttemptBasis::Identity(grant.identity_id),
         super::login_attempts::core::CollectionBinding::S256(grant.client_challenge.clone()),
         step,
     )
@@ -1441,13 +1343,16 @@ pub async fn oidc_desktop_exchange(
     Ok((status, Json(step)))
 }
 
-/// Attach a freshly-authenticated external identity to an existing account
-/// (the OIDC *link* flow). Unlike login, this issues no tokens.
+/// The callback of the OIDC *link* flow: hands back a one-time code for the
+/// proven identity and links nothing itself.
 ///
-/// Refuses to steal an identity already bound to a different account. A conflict
-/// (already bound elsewhere, or the provider already linked to this account) is
-/// reported back to the opener as a generic `IDENTITY_ALREADY_LINKED` code via
-/// the same redirect/postMessage channel — not as an HTTP error.
+/// The session that started the flow redeems the code at
+/// `POST /auth/me/identities/link` ([`super::identities::link_complete`]),
+/// which decides for good. What is checked here only tells the person early:
+/// the starting session is still live and an identity of another account is
+/// refused with the generic `IDENTITY_ALREADY_LINKED`, through the flow's own
+/// channel and never as an HTTP error the popup would hang on. The code never
+/// says which account holds the identity.
 async fn handle_identity_link(
     state: &AppState,
     flow_state: &OidcFlowState,
@@ -1463,95 +1368,98 @@ async fn handle_identity_link(
         tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, error_code = code, "OIDC identity link refused: starting session no longer valid");
         return Ok(flow_failure_response(flow_state, code));
     }
-
-    // Determine the link outcome. Genuine server faults (DB errors) propagate as
-    // AuthError; a *conflict* instead becomes a generic error code carried back to
-    // the opener via the same redirect/postMessage channel, so the popup always
-    // closes rather than hanging on an HTTP error page. The code is intentionally
-    // ownerless — it never reveals which account holds the identity.
-    let error_code: Option<&'static str> = match find_user_id_by_identity(
+    let Some(session_id) = link_session_id else {
+        return Ok(flow_failure_response(
+            flow_state,
+            super::identities::LINK_SESSION_INVALID,
+        ));
+    };
+    let linked = find_linked_identity(
         &state.db,
         &flow_state.slug,
+        &user_info.issuer,
         &user_info.subject,
     )
-    .await?
-    {
-        // Already linked to this account — idempotent success.
-        Some(existing) if existing == link_user_id => {
-            tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity already linked to this account");
-            None
-        }
-        // Bound to someone else — refuse.
-        Some(_) => Some("IDENTITY_ALREADY_LINKED"),
-        None => match db::insert_user_identity(
-            &state.db,
-            link_user_id,
-            &flow_state.slug,
-            &user_info.subject,
-            user_info.email.as_deref(),
-        )
-        .await
-        {
-            Ok(identity) => {
-                // Linked from an elevated session: may confirm re-authentication
-                // right away (C24); otherwise only sessions started later can.
-                if let Some(session_id) = link_session_id {
-                    if crate::admin::queries::has_active_elevated_session(
-                        &state.db,
-                        link_user_id,
-                        session_id,
-                    )
-                    .await
-                    .map_err(|e| AuthError::Internal(format!("Elevation lookup failed: {e}")))?
-                    {
-                        sqlx::query(
-                            "UPDATE user_identities SET linked_while_elevated = TRUE WHERE id = $1",
-                        )
-                        .bind(identity.id)
-                        .execute(&state.db)
-                        .await?;
-                    }
-                }
-                tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "Linked OIDC identity to account");
-                None
-            }
-            // Lost a race, or the account already has an identity for this
-            // provider (the (user_id, provider_slug) UNIQUE constraint).
-            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                Some("IDENTITY_ALREADY_LINKED")
-            }
-            Err(e) => return Err(AuthError::Database(e)),
-        },
-    };
-
-    // Token-less result response (mirrors the login callback's Tauri-vs-browser
-    // split, minus the session/cookie since the caller is already authenticated).
-    // Always completes the handshake — success or a generic error code.
-    if let Some(code) = error_code {
-        tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, error_code = code, "OIDC identity link rejected");
-        return Ok(flow_failure_response(flow_state, code));
+    .await?;
+    if linked.is_some_and(|linked| linked.user_id != link_user_id) {
+        tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity link rejected: linked elsewhere");
+        return Ok(flow_failure_response(flow_state, "IDENTITY_ALREADY_LINKED"));
     }
+
+    let code = new_handoff_code();
+    let grant = OidcLinkGrant {
+        user_id: link_user_id,
+        session_id,
+        slug: flow_state.slug.clone(),
+        issuer: user_info.issuer.clone(),
+        subject: user_info.subject.clone(),
+        email: user_info.email.clone(),
+        created_at: Utc::now().timestamp(),
+    };
+    if let Err(e) = store_grant(state, link_key(&code), &grant, OIDC_LINK_TTL_SECS).await {
+        tracing::error!(error = %e, "Failed to store the identity link code");
+        return Ok(flow_failure_response(flow_state, "SERVICE_UNAVAILABLE"));
+    }
+    tracing::info!(user_id = %link_user_id, provider = %flow_state.slug, "OIDC identity proven; the starting session finishes the link");
 
     if let Some(mut redirect_url) = client_return_url(flow_state) {
         redirect_url
             .query_pairs_mut()
-            .append_pair("linked", &flow_state.slug);
+            .append_pair("link_code", &code);
         Ok(loopback_redirect(&redirect_url))
     } else {
         let payload = serde_json::json!({
             "type": "oidc-link-callback",
             "success": true,
             "provider_slug": flow_state.slug,
+            "link_code": code,
             "error_code": null,
         });
         Ok(popup_html(&payload, true).into_response())
     }
 }
 
+/// Store the record of a one-time code in Valkey for `ttl` seconds.
+async fn store_grant<T: serde::Serialize + Sync>(
+    state: &AppState,
+    key: String,
+    grant: &T,
+    ttl: i64,
+) -> Result<(), String> {
+    let json = serde_json::to_string(grant).map_err(|e| e.to_string())?;
+    state
+        .redis
+        .set::<(), _, _>(key, json.as_str(), Some(Expiration::EX(ttl)), None, false)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Generic code: the provider returned an error instead of an authorization code.
 const OIDC_PROVIDER_ERROR: &str = "OIDC_PROVIDER_ERROR";
 /// Generic code: code exchange or user-info lookup with the provider failed.
 const OIDC_EXCHANGE_FAILED: &str = "OIDC_EXCHANGE_FAILED";
+/// The provider identity is linked to no account (a sign-in creates none).
+const OIDC_ACCOUNT_NOT_FOUND: &str = "OIDC_ACCOUNT_NOT_FOUND";
+/// Provider sign-in was switched off while the flow ran (the code of the
+/// start's 403).
+const AUTH_METHOD_DISABLED: &str = "AUTH_METHOD_DISABLED";
+
+/// Every code a provider flow hands back to where it started (`error`,
+/// `link_error` or `error_code`), for the code tests.
+#[cfg(test)]
+pub const FLOW_FAILURE_CODES: &[&str] = &[
+    OIDC_CLIENT_OUTDATED,
+    OIDC_PROVIDER_ERROR,
+    OIDC_EXCHANGE_FAILED,
+    OIDC_ACCOUNT_NOT_FOUND,
+    AUTH_METHOD_DISABLED,
+    "INVALID_CREDENTIALS",
+    "SERVICE_UNAVAILABLE",
+    "IDENTITY_ALREADY_LINKED",
+    super::identities::LINK_SESSION_INVALID,
+    super::identities::ELEVATION_REQUIRED,
+    super::identities::ACCOUNT_BANNED,
+];
 
 /// Hand a failed flow back to its origin with a generic error code (never
 /// provider text). Only used once the flow state has been validated, so the

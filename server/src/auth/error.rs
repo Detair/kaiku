@@ -102,6 +102,15 @@ pub enum AuthError {
     #[error("Sign-in could not be completed. Please try again.")]
     OidcHandoffInvalid,
 
+    /// Unknown, expired, already used or foreign link code.
+    #[error("Linking could not be completed. Please start again.")]
+    OidcLinkInvalid,
+
+    /// The provider identity is linked to another account, or this account
+    /// already has an identity of the provider (which one is not said).
+    #[error("This sign-in is already linked")]
+    IdentityAlreadyLinked,
+
     /// Registration is disabled by server policy.
     #[error("Registration is disabled")]
     RegistrationDisabled,
@@ -384,6 +393,8 @@ impl AuthError {
             Self::OidcCodeExchangeFailed(_) => (StatusCode::BAD_GATEWAY, "OIDC_EXCHANGE_FAILED"),
             Self::OidcClientOutdated => (StatusCode::BAD_REQUEST, "OIDC_CLIENT_OUTDATED"),
             Self::OidcHandoffInvalid => (StatusCode::BAD_REQUEST, "OIDC_HANDOFF_INVALID"),
+            Self::OidcLinkInvalid => (StatusCode::BAD_REQUEST, "OIDC_LINK_INVALID"),
+            Self::IdentityAlreadyLinked => (StatusCode::CONFLICT, "IDENTITY_ALREADY_LINKED"),
             Self::RegistrationDisabled => (StatusCode::FORBIDDEN, "REGISTRATION_DISABLED"),
             Self::SetupCodeRequired => (StatusCode::FORBIDDEN, "SETUP_CODE_REQUIRED"),
             Self::AuthMethodDisabled => (StatusCode::FORBIDDEN, "AUTH_METHOD_DISABLED"),

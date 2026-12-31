@@ -2354,18 +2354,19 @@ async fn strong_report_of_an_own_change_ends_the_reporting_session(pool: PgPool)
     assert_eq!(ended(&pool, sid).await, (false, Some("repudiated".into())));
 }
 
-/// A logout that names two sessions (its access token's and another
-/// refresh token's) takes the account lock first, like every other end of
-/// several sessions: it waits for a holder of the lock, then ends both.
+/// A logout takes the account lock first, like every other end of a
+/// session, whether it names one session or also another refresh token's: it
+/// waits for a holder of the lock, then ends what it names.
 #[sqlx::test]
-async fn logout_of_two_sessions_takes_the_account_lock(pool: PgPool) {
+async fn logout_takes_the_account_lock(pool: PgPool) {
     use vc_server::approvals::transition::lock_accounts;
     let app = TestApp::with_pool(pool.clone()).await;
     let (user, name) = password_user(&pool, PASSWORD).await;
     let totp = enable_totp(&pool, &app.config, user, &name).await;
-    let first = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
-    let second = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
-    let logout = || {
+    for both in [false, true] {
+        let first = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+        let second = password_totp_pc(&app, user, &name, PASSWORD, &totp).await;
+        let named = if both { &second } else { &first };
         let req = peer_request(Method::POST, "/auth/logout")
             .header(
                 "Authorization",
@@ -2374,20 +2375,21 @@ async fn logout_of_two_sessions_takes_the_account_lock(pool: PgPool) {
             .header("Content-Type", "application/json")
             .header("X-Kaiku-Client", "desktop")
             .body(Body::from(
-                json!({"refresh_token": second["refresh_token"]}).to_string(),
+                json!({"refresh_token": named["refresh_token"]}).to_string(),
             ))
             .unwrap();
-        app.oneshot(req)
-    };
-    let mut holder = pool.begin().await.unwrap();
-    lock_accounts(&mut holder, &[user]).await.unwrap();
-    let (resp, ()) = tokio::join!(logout(), async {
-        super::helpers::wait_for_lock_waiters(&pool, 1).await;
-        holder.commit().await.unwrap();
-    });
-    assert_eq!(resp.status().as_u16(), 200);
-    for sid in [sid_of(&first), sid_of(&second)] {
-        assert_eq!(ended(&pool, sid).await, (false, Some("logout".into())));
+        let mut holder = pool.begin().await.unwrap();
+        lock_accounts(&mut holder, &[user]).await.unwrap();
+        let (resp, ()) = tokio::join!(app.oneshot(req), async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            holder.commit().await.unwrap();
+        });
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            ended(&pool, sid_of(&first)).await,
+            (false, Some("logout".into()))
+        );
+        assert_eq!(live(&pool, sid_of(&second)).await, !both);
     }
 }
 

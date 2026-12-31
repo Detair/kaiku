@@ -77,7 +77,10 @@ export const SSO_ERRORS: { byCode: ByCode } = {
     OIDC_HANDOFF_INVALID: "auth.sso.handoffInvalid",
     OIDC_PROVIDER_ERROR: "auth.sso.providerError",
     OIDC_EXCHANGE_FAILED: "auth.sso.exchangeFailed",
+    OIDC_ACCOUNT_NOT_FOUND: "auth.sso.accountNotFound",
+    AUTH_METHOD_DISABLED: "auth.login.methodOff",
     IDENTITY_ALREADY_LINKED: "auth.sso.alreadyLinked",
+    OIDC_LINK_INVALID: "auth.sso.linkInvalid",
     // Desktop delivery (C29 step 8): the browser of "Browser for passkey sign-in".
     PASSKEY_BROWSER_FAILED: "passkeys.error.browserFailed",
     OIDC_TIMEOUT: "auth.sso.timeout",

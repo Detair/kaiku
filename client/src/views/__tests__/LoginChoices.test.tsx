@@ -210,17 +210,4 @@ describe("one sign-in choice at a time", () => {
     reg.resolve(registered);
     await waitFor(() => expect(window.location.pathname).toBe("/register/bind"));
   });
-
-  it("Register: a desktop SSO sign-up the user left never navigates or applies", async () => {
-    const sso = deferred<unknown>();
-    api.oidcAuthorize.mockReturnValue(sso.promise);
-    await renderAt("/register");
-    fireEvent.click(await screen.findByRole("button", { name: /Keycloak/ }));
-    await waitFor(() => expect(api.oidcAuthorize).toHaveBeenCalled());
-    cleanup();
-    sso.resolve({ mode: "tauri", step: ssoStep() });
-    await waitFor(() => expect(api.cancelAttempt).toHaveBeenCalledWith(SSO_ATTEMPT));
-    expect(loginFlow().step).toBe("form");
-    expect(window.location.pathname).toBe("/register");
-  });
 });

@@ -1,7 +1,7 @@
 //! OIDC/OAuth2 integration tests.
 //!
-//! Tests for OIDC provider management, secret encryption/decryption,
-//! username generation from claims, and flow state serialization.
+//! Tests for OIDC provider management, secret encryption/decryption and
+//! flow state serialization.
 //!
 //! Each DB test runs against a fresh per-test database provisioned by
 //! `#[sqlx::test]`, so no manual row cleanup is required.
@@ -10,10 +10,9 @@
 
 use sqlx::PgPool;
 use vc_server::auth::oidc::{
-    append_collision_suffix, client_challenge_matches, client_return_url,
-    generate_username_from_claims, is_loopback_client_redirect, is_valid_client_challenge,
-    resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcProviderManager,
-    OidcUserInfo,
+    client_challenge_matches, client_return_url, is_loopback_client_redirect,
+    is_valid_client_challenge, resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose,
+    OidcFlowState, OidcProviderManager,
 };
 
 // ============================================================================
@@ -119,194 +118,6 @@ fn test_decrypt_invalid_data_fails() {
     // Empty string should fail
     let result = manager.decrypt_secret("");
     assert!(result.is_err());
-}
-
-// ============================================================================
-// Username Generation Tests (Unit tests - no database required)
-// ============================================================================
-
-#[test]
-fn test_username_from_preferred_username() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user@example.com".into()),
-        name: Some("Full Name".into()),
-        preferred_username: Some("myuser".into()),
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "myuser");
-}
-
-#[test]
-fn test_username_preferred_with_hyphens_normalized() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: Some("my-cool-user".into()),
-        avatar_url: None,
-    };
-    // Hyphens should be replaced with underscores
-    assert_eq!(generate_username_from_claims(&info), "my_cool_user");
-}
-
-#[test]
-fn test_username_preferred_uppercase_normalized() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: Some("MyUser".into()),
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "myuser");
-}
-
-#[test]
-fn test_username_from_name_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user@example.com".into()),
-        name: Some("John Doe".into()),
-        preferred_username: None,
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "john_doe");
-}
-
-#[test]
-fn test_username_from_name_with_special_chars() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: Some("María García".into()),
-        preferred_username: None,
-        avatar_url: None,
-    };
-    // Non-ASCII chars are filtered out; spaces become underscores
-    let username = generate_username_from_claims(&info);
-    assert!(
-        username
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_'),
-        "Username should only contain [a-z0-9_], got: {username}"
-    );
-}
-
-#[test]
-fn test_username_from_email_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("jane.doe@example.com".into()),
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "jane_doe");
-}
-
-#[test]
-fn test_username_from_email_with_plus() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user+tag@example.com".into()),
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    // '+' is filtered out, resulting in "usertag"
-    let username = generate_username_from_claims(&info);
-    assert!(username.contains("user"));
-    assert!(username.contains("tag"));
-}
-
-#[test]
-fn test_username_random_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    let username = generate_username_from_claims(&info);
-    assert!(
-        username.starts_with("user_"),
-        "Random fallback should start with 'user_', got: {username}"
-    );
-    assert!(username.len() >= 10);
-}
-
-#[test]
-fn test_username_too_short_preferred_falls_through() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("ok@example.com".into()),
-        name: None,
-        preferred_username: Some("ab".into()), // Too short (< 3 chars)
-        avatar_url: None,
-    };
-    // Should fall through to email
-    let username = generate_username_from_claims(&info);
-    assert_ne!(
-        username, "ab",
-        "Too short preferred_username should be rejected"
-    );
-}
-
-#[test]
-fn test_username_too_long_preferred_falls_through() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("long@example.com".into()),
-        name: None,
-        preferred_username: Some("a".repeat(33)), // Too long (> 32 chars)
-        avatar_url: None,
-    };
-    let username = generate_username_from_claims(&info);
-    assert!(username.len() <= 32, "Username should be at most 32 chars");
-}
-
-// ============================================================================
-// Collision Suffix Tests
-// ============================================================================
-
-#[test]
-fn test_collision_suffix_format() {
-    let result = append_collision_suffix("testuser");
-    assert!(
-        result.starts_with("testuser_"),
-        "Should start with base + underscore"
-    );
-    // Suffix should be 4 digits
-    let suffix = &result["testuser_".len()..];
-    assert_eq!(suffix.len(), 4, "Suffix should be 4 digits");
-    assert!(
-        suffix.chars().all(|c| c.is_ascii_digit()),
-        "Suffix should be all digits"
-    );
-}
-
-#[test]
-fn test_collision_suffix_unique() {
-    // Generate multiple suffixes and check they're not all the same
-    let results: Vec<String> = (0..10).map(|_| append_collision_suffix("base")).collect();
-    let unique: std::collections::HashSet<&String> = results.iter().collect();
-    assert!(
-        unique.len() > 1,
-        "Multiple collision suffixes should produce different results"
-    );
-}
-
-#[test]
-fn test_collision_suffix_respects_max_length() {
-    let long_base = "a".repeat(30);
-    let result = append_collision_suffix(&long_base);
-    assert!(
-        result.len() <= 32,
-        "Result should be truncated to 32 chars, got {} chars",
-        result.len()
-    );
 }
 
 // ============================================================================
@@ -496,7 +307,7 @@ async fn test_manager_exchange_code_unknown_provider() {
     let manager = OidcProviderManager::new(key);
 
     let result = manager
-        .exchange_code(
+        .identify(
             "nonexistent",
             "code",
             "verifier",
@@ -660,6 +471,168 @@ async fn test_load_providers_from_database(pool: PgPool) {
     vc_server::db::delete_oidc_provider(&pool, provider.id)
         .await
         .ok();
+}
+
+/// A server that answers `/redirect` with 307 to `/target`, `/refused` with
+/// 403 and `/target` like a token and user-info endpoint; it counts what
+/// reaches `/target`.
+async fn redirecting_provider() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Redirect};
+    use axum::routing::any;
+    let answer = || {
+        axum::Json(
+            serde_json::json!({"access_token": "at", "token_type": "Bearer", "sub": "sub-1"}),
+        )
+    };
+    let reached = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = reached.clone();
+    let router = axum::Router::new()
+        .route(
+            "/redirect",
+            any(|| async { Redirect::temporary("/target") }),
+        )
+        .route(
+            "/refused",
+            any(move || async move { (StatusCode::FORBIDDEN, answer()).into_response() }),
+        )
+        .route("/ok", any(move || async move { answer() }))
+        .route(
+            "/target",
+            any(move || async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                answer()
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (url, reached)
+}
+
+/// The token request and the user info of a provider with manual addresses
+/// go to the configured addresses only, and only a 2xx answer counts.
+#[sqlx::test]
+async fn test_manual_provider_calls_follow_no_redirect(pool: PgPool) {
+    let (url, reached) = redirecting_provider().await;
+    let manager = OidcProviderManager::new(test_encryption_key());
+    let secret = manager.encrypt_secret("client-secret").unwrap();
+    for (n, (token, user_info, works)) in [
+        ("ok", "ok", true),
+        ("redirect", "ok", false),
+        ("refused", "ok", false),
+        ("ok", "redirect", false),
+        ("ok", "refused", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let slug = format!("manual-{n}");
+        let row = vc_server::db::create_oidc_provider(
+            &pool,
+            vc_server::db::CreateOidcProviderParams {
+                slug: &slug,
+                display_name: "Manual",
+                icon_hint: None,
+                provider_type: "custom",
+                issuer_url: None,
+                authorization_url: Some("https://idp.example.com/auth"),
+                token_url: Some(&format!("{url}/{token}")),
+                userinfo_url: Some(&format!("{url}/{user_info}")),
+                client_id: "client-id",
+                client_secret_encrypted: &secret,
+                scopes: "openid",
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+        manager.load_providers(&pool).await.unwrap();
+        let identity = manager
+            .identify(
+                &slug,
+                "code",
+                "verifier",
+                "https://chat.example/cb",
+                "nonce",
+            )
+            .await;
+        match identity {
+            Ok(identity) => {
+                assert!(works, "{token}, {user_info}");
+                assert_eq!(identity.subject, "sub-1");
+                assert_eq!(identity.issuer, row.identity_issuer());
+            }
+            Err(e) => assert!(!works, "{token}, {user_info}: {e}"),
+        }
+    }
+    assert_eq!(
+        reached.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing reaches the redirect's target"
+    );
+}
+
+/// When the providers cannot be read again after a change, the changed one is
+/// not used as it was; the others stay. The next flow that asks for it loads
+/// it as it is now. A switched-off or unknown one is never loaded.
+#[sqlx::test]
+async fn test_a_failed_reload_drops_the_changed_provider(pool: PgPool) {
+    let manager =
+        OidcProviderManager::new(test_encryption_key()).with_retry_pause(std::time::Duration::ZERO);
+    let secret = manager.encrypt_secret("client-secret").unwrap();
+    for slug in ["changed", "other"] {
+        vc_server::db::create_oidc_provider(
+            &pool,
+            vc_server::db::CreateOidcProviderParams {
+                slug,
+                display_name: "Before",
+                icon_hint: None,
+                provider_type: "custom",
+                issuer_url: None,
+                authorization_url: Some("https://idp.example.com/auth"),
+                token_url: Some("https://idp.example.com/token"),
+                userinfo_url: Some("https://idp.example.com/user"),
+                client_id: "client-id",
+                client_secret_encrypted: &secret,
+                scopes: "openid",
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    manager.load_providers(&pool).await.unwrap();
+    let name_of = |slug: &'static str| {
+        let manager = &manager;
+        async move { manager.get_provider_row(slug).await.map(|p| p.display_name) }
+    };
+    let set = |change: &'static str| sqlx::query(change).execute(&pool);
+
+    set("UPDATE oidc_providers SET display_name = 'After'")
+        .await
+        .unwrap();
+    let closed = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with(pool.connect_options().as_ref().clone());
+    closed.close().await;
+    assert!(manager.reload_changed(&closed, "changed").await.is_err());
+    assert_eq!(name_of("changed").await, None);
+    assert_eq!(name_of("other").await.as_deref(), Some("Before"));
+
+    set("UPDATE oidc_providers SET enabled = false")
+        .await
+        .unwrap();
+    for slug in ["changed", "unknown"] {
+        manager.ensure_loaded(&pool, slug).await;
+        assert!(manager.get_provider_row(slug).await.is_none(), "{slug}");
+    }
+    set("UPDATE oidc_providers SET enabled = true")
+        .await
+        .unwrap();
+    manager.ensure_loaded(&pool, "changed").await;
+    assert_eq!(name_of("changed").await.as_deref(), Some("After"));
 }
 
 // ============================================================================
@@ -861,43 +834,6 @@ fn test_client_return_url_selects_desktop_or_browser() {
 }
 
 // ============================================================================
-// Collision Suffix Truncation Tests
-// ============================================================================
-
-#[test]
-fn test_collision_suffix_always_has_full_suffix() {
-    // Even with a very long base, the _XXXX suffix should always be 5 chars
-    let long_base = "a".repeat(50);
-    let result = append_collision_suffix(&long_base);
-    assert!(
-        result.len() <= 32,
-        "Should be at most 32 chars, got {}",
-        result.len()
-    );
-
-    // The suffix should always be _XXXX (5 chars)
-    let underscore_pos = result.rfind('_').expect("Should contain underscore");
-    let suffix = &result[underscore_pos + 1..];
-    assert_eq!(
-        suffix.len(),
-        4,
-        "Suffix should always be 4 digits, got: {suffix}"
-    );
-    assert!(
-        suffix.chars().all(|c| c.is_ascii_digit()),
-        "Suffix should be all digits, got: {suffix}"
-    );
-}
-
-#[test]
-fn test_collision_suffix_short_base_unchanged() {
-    let result = append_collision_suffix("user");
-    // "user" (4) + "_" (1) + "XXXX" (4) = 9, well under 32
-    assert!(result.starts_with("user_"));
-    assert_eq!(result.len(), 9);
-}
-
-// ============================================================================
 // Registration Policy + First-User Admin Tests (require database)
 // ============================================================================
 
@@ -980,12 +916,19 @@ async fn test_first_user_detection(pool: PgPool) {
 // External Identity Linking (user_identities table)
 // ============================================================================
 
+const ISSUER: &str = "https://idp.example.com";
+
+async fn find_owner(pool: &PgPool, slug: &str, sub: &str) -> sqlx::Result<Option<uuid::Uuid>> {
+    let linked = vc_server::db::find_linked_identity(pool, slug, ISSUER, sub).await?;
+    Ok(linked.map(|l| l.user_id))
+}
+
 #[sqlx::test]
 async fn test_user_identity_insert_and_lookup(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
     // No identity yet.
-    let none = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-123")
+    let none = find_owner(&pool, "google", "sub-123")
         .await
         .expect("lookup should succeed");
     assert_eq!(none, None);
@@ -995,6 +938,7 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
         &pool,
         user_id,
         "google",
+        ISSUER,
         "sub-123",
         Some("a@example.com"),
     )
@@ -1007,13 +951,13 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
     assert!(identity.last_used_at.is_none());
 
     // Now resolvable to the account.
-    let found = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-123")
+    let found = find_owner(&pool, "google", "sub-123")
         .await
         .expect("lookup should succeed");
     assert_eq!(found, Some(user_id));
 
     // A different subject does not resolve.
-    let other = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-999")
+    let other = find_owner(&pool, "google", "sub-999")
         .await
         .expect("lookup should succeed");
     assert_eq!(other, None);
@@ -1023,12 +967,19 @@ async fn test_user_identity_insert_and_lookup(pool: PgPool) {
 async fn test_user_identity_list_multiple_providers(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "g-1", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "g-1", None)
         .await
         .unwrap();
-    vc_server::db::insert_user_identity(&pool, user_id, "github", "gh-1", Some("u@example.com"))
-        .await
-        .unwrap();
+    vc_server::db::insert_user_identity(
+        &pool,
+        user_id,
+        "github",
+        ISSUER,
+        "gh-1",
+        Some("u@example.com"),
+    )
+    .await
+    .unwrap();
 
     let identities = vc_server::db::list_user_identities(&pool, user_id)
         .await
@@ -1036,12 +987,8 @@ async fn test_user_identity_list_multiple_providers(pool: PgPool) {
     assert_eq!(identities.len(), 2);
 
     // Both providers resolve back to the same account.
-    let g = vc_server::db::find_user_id_by_identity(&pool, "google", "g-1")
-        .await
-        .unwrap();
-    let gh = vc_server::db::find_user_id_by_identity(&pool, "github", "gh-1")
-        .await
-        .unwrap();
+    let g = find_owner(&pool, "google", "g-1").await.unwrap();
+    let gh = find_owner(&pool, "github", "gh-1").await.unwrap();
     assert_eq!(g, Some(user_id));
     assert_eq!(gh, Some(user_id));
 }
@@ -1051,23 +998,22 @@ async fn test_user_identity_subject_unique_across_accounts(pool: PgPool) {
     let user_a = create_test_user(&pool).await;
     let user_b = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_a, "google", "shared-sub", None)
+    vc_server::db::insert_user_identity(&pool, user_a, "google", ISSUER, "shared-sub", None)
         .await
         .expect("first insert should succeed");
 
     // The same (provider, subject) cannot be claimed by a second account.
-    let err = vc_server::db::insert_user_identity(&pool, user_b, "google", "shared-sub", None)
-        .await
-        .expect_err("duplicate (provider, subject) must be rejected");
+    let err =
+        vc_server::db::insert_user_identity(&pool, user_b, "google", ISSUER, "shared-sub", None)
+            .await
+            .expect_err("duplicate (provider, subject) must be rejected");
     match err {
         sqlx::Error::Database(db_err) => assert!(db_err.is_unique_violation()),
         other => panic!("expected unique violation, got {other:?}"),
     }
 
     // The identity still belongs to the original account.
-    let owner = vc_server::db::find_user_id_by_identity(&pool, "google", "shared-sub")
-        .await
-        .unwrap();
+    let owner = find_owner(&pool, "google", "shared-sub").await.unwrap();
     assert_eq!(owner, Some(user_a));
 }
 
@@ -1075,12 +1021,12 @@ async fn test_user_identity_subject_unique_across_accounts(pool: PgPool) {
 async fn test_user_identity_one_per_provider_per_user(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
 
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-1", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-1", None)
         .await
         .expect("first insert should succeed");
 
     // The same user cannot link a second identity for the same provider.
-    let err = vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-2", None)
+    let err = vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-2", None)
         .await
         .expect_err("second identity for same provider must be rejected");
     match err {
@@ -1092,7 +1038,7 @@ async fn test_user_identity_one_per_provider_per_user(pool: PgPool) {
 #[sqlx::test]
 async fn test_user_identity_cascade_on_user_delete(pool: PgPool) {
     let user_id = create_test_user(&pool).await;
-    vc_server::db::insert_user_identity(&pool, user_id, "google", "sub-del", None)
+    vc_server::db::insert_user_identity(&pool, user_id, "google", ISSUER, "sub-del", None)
         .await
         .unwrap();
 
@@ -1103,9 +1049,7 @@ async fn test_user_identity_cascade_on_user_delete(pool: PgPool) {
         .await
         .expect("user delete should succeed");
 
-    let found = vc_server::db::find_user_id_by_identity(&pool, "google", "sub-del")
-        .await
-        .unwrap();
+    let found = find_owner(&pool, "google", "sub-del").await.unwrap();
     assert_eq!(found, None);
 }
 

@@ -107,8 +107,9 @@ pub fn callback_params(target: &str, expected_flow: &str) -> Option<HashMap<Stri
 /// Result of the identity-link loopback callback.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkCallback {
-    /// `?linked=<slug>`
-    Linked,
+    /// `?link_code=<one-time code>`: the provider identity is proven; the
+    /// signed-in app finishes the link with the code.
+    Code(String),
     /// `?link_error=CODE` (or a generic `?error=CODE`)
     Error(String),
 }
@@ -119,8 +120,9 @@ pub fn parse_link_callback(params: &HashMap<String, String>) -> Option<LinkCallb
         return Some(LinkCallback::Error(code.clone()));
     }
     params
-        .contains_key("linked")
-        .then_some(LinkCallback::Linked)
+        .get("link_code")
+        .filter(|c| !c.is_empty())
+        .map(|c| LinkCallback::Code(c.clone()))
 }
 
 /// Read the request line of one connection within `deadline`; `None` when it
@@ -321,16 +323,19 @@ mod tests {
     fn link_results() {
         let link = |t: &str| callback_params(t, FLOW).and_then(|p| parse_link_callback(&p));
         assert_eq!(
-            link(&format!("/callback?flow={FLOW}&linked=google")),
-            Some(LinkCallback::Linked)
+            link(&format!("/callback?flow={FLOW}&link_code=abc")),
+            Some(LinkCallback::Code("abc".into()))
         );
+        assert_eq!(link(&format!("/callback?flow={FLOW}&link_code=")), None);
+        // Without a code nothing is linked yet.
+        assert_eq!(link(&format!("/callback?flow={FLOW}&linked=google")), None);
         assert_eq!(
             link(&format!(
                 "/callback?flow={FLOW}&link_error=IDENTITY_ALREADY_LINKED"
             )),
             Some(LinkCallback::Error("IDENTITY_ALREADY_LINKED".into()))
         );
-        assert_eq!(link("/callback?linked=google"), None);
+        assert_eq!(link("/callback?link_code=abc"), None);
         assert_eq!(link(&format!("/callback?flow={FLOW}")), None);
     }
 

@@ -148,21 +148,23 @@ pub(super) struct AuditLogFilter<'a> {
 /// Return whether this session of the user is currently elevated.
 ///
 /// Used as the fail-secure fallback for the Redis-cached admin elevation
-/// check in `admin::is_elevated_admin`.
+/// check in `admin::is_elevated_admin`, and inside transactions that waited
+/// for locks: the expiry is compared with the clock, not with the start of
+/// the transaction.
 pub async fn has_active_elevated_session(
-    pool: &PgPool,
+    exec: impl sqlx::PgExecutor<'_>,
     user_id: Uuid,
     session_id: Uuid,
 ) -> Result<bool, AdminError> {
     let exists: bool = sqlx::query_scalar(
         r"SELECT EXISTS(
             SELECT 1 FROM elevated_sessions
-            WHERE user_id = $1 AND session_id = $2 AND expires_at > NOW()
+            WHERE user_id = $1 AND session_id = $2 AND expires_at > clock_timestamp()
         )",
     )
     .bind(user_id)
     .bind(session_id)
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await?;
     Ok(exists)
 }

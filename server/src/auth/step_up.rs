@@ -291,7 +291,10 @@ pub struct ConsumedGrant {
 /// used either before a revocation commits or after it (and then sees the
 /// ended session or the revoked authenticator), and the action's own rows
 /// that reference the account (elevation, audit) never wait in a cycle.
-async fn lock_full_session(conn: &mut PgConnection, auth: &AuthUser) -> AuthResult<Uuid> {
+pub(crate) async fn lock_full_session(
+    conn: &mut PgConnection,
+    auth: &AuthUser,
+) -> AuthResult<Uuid> {
     let sid = auth.session_id.ok_or(AuthError::InvalidToken)?;
     crate::approvals::transition::lock_accounts(conn, &[auth.id]).await?;
     let row: Option<(String,)> = sqlx::query_as(
@@ -464,12 +467,30 @@ pub async fn record_action_tx(
     action: StepUpAction,
     target_label: &str,
 ) -> sqlx::Result<Uuid> {
+    record_action_ending_tx(conn, auth, grant, action, target_label, None).await
+}
+
+/// [`record_action_tx`] of an action that ended sign-ins:
+/// `details.ended_sessions` is their number.
+pub async fn record_action_ending_tx(
+    conn: &mut PgConnection,
+    auth: &AuthUser,
+    grant: &ConsumedGrant,
+    action: StepUpAction,
+    target_label: &str,
+    ended_sessions: Option<usize>,
+) -> sqlx::Result<Uuid> {
     use crate::security_events::{record, Actor, EventType, NewSecurityEvent};
+    let mut details =
+        serde_json::json!({ "action": action.as_str(), "target_label": target_label });
+    if let Some(n) = ended_sessions {
+        details["ended_sessions"] = n.into();
+    }
     let mut ev = NewSecurityEvent::new(
         auth.id,
         EventType::StepUpAction,
         Actor::User(auth.id),
-        serde_json::json!({ "action": action.as_str(), "target_label": target_label }),
+        details,
     );
     ev.session_id = auth.session_id;
     ev.authenticator = Some(grant.by);

@@ -376,7 +376,7 @@ const AdminSettings: Component = () => {
                     Local Authentication
                   </div>
                   <div class="text-xs text-text-muted mt-0.5">
-                    Username/password registration and login
+                    Registering, and signing in with a password. Phones, passkeys and linked providers keep working.
                   </div>
                 </div>
                 <Toggle

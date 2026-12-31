@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@solidjs/testing-library";
 
 const linkIdentity = vi.hoisted(() => vi.fn());
+const completeIdentityLink = vi.hoisted(() => vi.fn());
 const native = vi.hoisted(() => ({ on: false }));
 vi.mock("@/lib/tauri", () => ({
   listIdentities: vi.fn(async () => ({ identities: [] })),
@@ -12,6 +13,7 @@ vi.mock("@/lib/tauri", () => ({
   getServerUrl: () => "https://chat.example",
   isTauri: () => native.on,
   linkIdentity: (...a: unknown[]) => linkIdentity(...a),
+  completeIdentityLink: (...a: unknown[]) => completeIdentityLink(...a),
   isElevationRequiredError: (e: unknown) =>
     (e instanceof Error ? e.message : String(e)).toLowerCase().includes("elevation_required"),
   unlinkIdentity: vi.fn(),
@@ -60,6 +62,7 @@ describe("LinkedAccountsSection admin elevation", () => {
   beforeEach(() => {
     document.body.innerHTML = "";
     linkIdentity.mockReset();
+    completeIdentityLink.mockReset();
     native.on = false;
     stepUps.seen.length = 0;
     stepUps.cancel = false;
@@ -290,6 +293,144 @@ describe("LinkedAccountsSection admin elevation", () => {
     expect(lastPopup()?.close).toHaveBeenCalled();
     fireEvent.click(await screen.findByRole("button", { name: "elevate-now" }));
     expect(await screen.findByRole("button", { name: "Link now" })).toBeTruthy();
+  });
+
+  /** Start a link in the browser and answer from its popup. */
+  const linkUntilCallback = async (data: Record<string, unknown>) => {
+    vi.spyOn(window, "open").mockReturnValue(popupStub());
+    linkIdentity.mockResolvedValue({ mode: "browser", authUrl: "https://idp/x" });
+    const tauri = await import("@/lib/tauri");
+    vi.mocked(tauri.listIdentities).mockClear();
+    render(() => <LinkedAccountsSection />);
+    await clickLink();
+    await waitFor(() => expect(lastPopup()?.location.href).toBe("https://idp/x"));
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        origin: "https://chat.example",
+        source: lastPopup() as unknown as MessageEventSource,
+        data: { type: "oidc-link-callback", provider_slug: "kc", ...data },
+      }),
+    );
+    return vi.mocked(tauri.listIdentities);
+  };
+  const linkButton = () => screen.getByRole("button", { name: /Link(ing|\s+Keycloak)/ }) as HTMLButtonElement;
+
+  it("redeems the callback's code and reports success only once the server has linked it", async () => {
+    let answer!: () => void;
+    completeIdentityLink.mockReturnValue(new Promise<void>((r) => (answer = r)));
+    const list = await linkUntilCallback({ success: true, link_code: "one-time" });
+    expect(completeIdentityLink).toHaveBeenCalledWith("one-time");
+    expect(lastPopup()?.close).toHaveBeenCalled();
+    // Not linked yet: the list is as loaded, the button still busy.
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(linkButton().disabled).toBe(true);
+    answer();
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(linkButton().disabled).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    ["IDENTITY_ALREADY_LINKED", 409, "already linked"],
+    ["OIDC_LINK_INVALID", 400, "start again"],
+    ["ACCOUNT_BANNED", 403, "suspended"],
+  ])("a refused completion (%s) is an error, not a link", async (code, status, text) => {
+    completeIdentityLink.mockRejectedValue(new HttpError(status, code, code));
+    const list = await linkUntilCallback({ success: true, link_code: "one-time" });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain(text));
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(linkButton().disabled).toBe(false);
+  });
+
+  it("a completion that needs elevation starts the elevate, Link now flow", async () => {
+    completeIdentityLink.mockRejectedValue(new HttpError(403, "ELEVATION_REQUIRED", "ELEVATION_REQUIRED"));
+    await linkUntilCallback({ success: true, link_code: "one-time" });
+    expect(await screen.findByRole("button", { name: "elevate-now" })).toBeTruthy();
+  });
+
+  it("a success message without a code links nothing", async () => {
+    await linkUntilCallback({ success: true });
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("start again"));
+    expect(completeIdentityLink).not.toHaveBeenCalled();
+  });
+
+  it("a code that arrives just after the popup closed still links", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const popup = fakePopup();
+      vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+      linkIdentity.mockResolvedValue({ mode: "browser", authUrl: "https://idp/x" });
+      completeIdentityLink.mockResolvedValue(undefined);
+      render(() => <LinkedAccountsSection />);
+      await clickLink();
+      await waitFor(() => expect(popup.location.href).toBe("https://idp/x"));
+      popup.closed = true;
+      await vi.advanceTimersByTimeAsync(600);
+      expect(linkButton().disabled).toBe(true);
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "https://chat.example",
+          source: popup as unknown as MessageEventSource,
+          data: { type: "oidc-link-callback", success: true, link_code: "late" },
+        }),
+      );
+      await waitFor(() => expect(linkButton().disabled).toBe(false));
+      expect(completeIdentityLink).toHaveBeenCalledWith("late");
+      await vi.advanceTimersByTimeAsync(121_000);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a popup closed without a code says that linking was cancelled", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const popup = fakePopup();
+      vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+      linkIdentity.mockResolvedValue({ mode: "browser", authUrl: "https://idp/x" });
+      render(() => <LinkedAccountsSection />);
+      await clickLink();
+      await waitFor(() => expect(popup.location.href).toBe("https://idp/x"));
+      popup.closed = true;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(screen.getByRole("alert").textContent).toBe("Linking was cancelled.");
+      expect(linkButton().disabled).toBe(false);
+      expect(completeIdentityLink).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["javascript:alert(1)", "data:text/html,x", "http://idp.example/x", "https://u:p@idp.example/x"])(
+    "does not open %s in the popup",
+    async (authUrl) => {
+      const popup = fakePopup();
+      vi.spyOn(window, "open").mockReturnValue(popup as unknown as Window);
+      linkIdentity.mockResolvedValue({ mode: "browser", authUrl });
+      render(() => <LinkedAccountsSection />);
+      await clickLink();
+      await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+      expect(popup.location.href).toBe("");
+      expect(popup.close).toHaveBeenCalled();
+      expect(linkButton().disabled).toBe(false);
+    },
+  );
+
+  it("says which link no longer signs in", async () => {
+    const tauri = await import("@/lib/tauri");
+    const entry = (id: string, provider_name: string, active?: boolean) => ({
+      id, provider_slug: id, provider_name, active, email: null, created_at: "2026-11-01T00:00:00Z", last_used_at: null,
+    });
+    vi.mocked(tauri.listIdentities).mockResolvedValueOnce({
+      identities: [entry("a", "Current", true), entry("b", "Moved", false), entry("c", "Older server")],
+    } as never);
+    render(() => <LinkedAccountsSection />);
+    const hints = await screen.findAllByText("Not valid for signing in at the moment. If it stays that way, unlink it and link again.");
+    expect(hints).toHaveLength(1);
+    expect(hints[0]?.parentElement?.textContent).toContain("Moved");
+    // It can still be unlinked.
+    expect(screen.getByTitle("Unlink Moved")).toBeTruthy();
   });
 
   it("link asks for the identity.link step-up before anything starts", async () => {

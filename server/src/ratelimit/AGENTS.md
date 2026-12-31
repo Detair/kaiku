@@ -151,6 +151,8 @@ Router::new()
 
 ### IP Blocking
 
+A successful sign-in does not reset an address's count of failures, and there is no function to do so: the tries may have been for other accounts. The count ends with its window, the block with its duration. Only the per-account counter (`account.rs`) is reset by that account's success.
+
 **Login Failure Tracking**:
 ```rust
 pub async fn record_login_failure(&self, ip: &str) -> Result<(), RateLimitError> {

@@ -384,3 +384,99 @@ async fn requests_started_with_an_old_recovery_code_end(pool: PgPool) {
         10
     );
 }
+
+/// The migration that records whose identity a link is.
+const IDENTITY_ISSUER: i64 = 20_261_231_000_000;
+
+/// Existing links get the issuer of their provider as it is configured, so
+/// they go on working. One whose provider is gone has none: it signs nobody
+/// in at a provider created under that slug later, and the same subject there
+/// can be linked to another account.
+#[sqlx::test(migrations = false)]
+async fn existing_links_get_the_issuer_of_their_provider(pool: PgPool) {
+    apply_until(&pool, IDENTITY_ISSUER).await;
+    sqlx::query(
+        "INSERT INTO oidc_providers (slug, display_name, issuer_url, authorization_url, token_url,
+                                     userinfo_url, client_id, client_secret_encrypted)
+         VALUES ('kc', 'KC', 'https://kc.example', NULL, NULL, NULL, 'c', 's'),
+                ('github', 'GitHub', NULL, 'https://github.example/authorize',
+                 'https://github.example/token', 'https://api.github.example/user', 'c', 's'),
+                ('partial', 'Partial', '', 'https://partial.example/authorize',
+                 'https://partial.example/token', NULL, 'c', 's')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let person = user(&pool, "linked", true, true).await;
+    for slug in ["kc", "github", "partial", "gone"] {
+        sqlx::query(
+            "INSERT INTO user_identities (user_id, provider_slug, subject) VALUES ($1, $2, 'sub-1')",
+        )
+        .bind(person)
+        .bind(slug)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    apply_from(&pool, IDENTITY_ISSUER).await;
+
+    let mut conn = pool.acquire().await.unwrap();
+    for (slug, issuer, matches) in [
+        ("kc", "https://other.example", false),
+        ("kc", "https://kc.example", true),
+        ("github", "https://github.example/authorize", false),
+        (
+            "github",
+            "https://github.example/authorize https://github.example/token https://api.github.example/user",
+            true,
+        ),
+        ("gone", "https://first.example", false),
+        ("gone", "", false),
+    ] {
+        let found = vc_server::db::find_linked_identity(&mut *conn, slug, issuer, "sub-1")
+            .await
+            .unwrap();
+        let want = matches.then_some(person);
+        assert_eq!(found.map(|l| l.user_id), want, "{slug} at {issuer}");
+    }
+    // The migration computed what the server compares with.
+    for slug in ["kc", "github", "partial"] {
+        let provider = vc_server::db::get_oidc_provider_by_slug(&pool, slug)
+            .await
+            .unwrap();
+        let found = vc_server::db::find_linked_identity(
+            &mut *conn,
+            slug,
+            &provider.identity_issuer(),
+            "sub-1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(found.map(|l| l.user_id), Some(person), "{slug}");
+    }
+    // The slug exists again: its subject belongs to whoever links it now.
+    let newcomer = user(&pool, "newcomer", true, true).await;
+    vc_server::db::insert_user_identity(
+        &pool,
+        newcomer,
+        "gone",
+        "https://first.example",
+        "sub-1",
+        None,
+    )
+    .await
+    .expect("the old row is not in the way");
+    let found =
+        vc_server::db::find_linked_identity(&mut *conn, "gone", "https://first.example", "sub-1")
+            .await
+            .unwrap();
+    assert_eq!(found.map(|l| l.user_id), Some(newcomer));
+    let old: Option<String> = sqlx::query_scalar(
+        "SELECT issuer FROM user_identities WHERE user_id = $1 AND provider_slug = 'gone'",
+    )
+    .bind(person)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(old, None, "the old row stays as it was");
+}

@@ -57,6 +57,11 @@ async fn send(router: &Router, req: axum::http::Request<Body>) -> Answer {
 /// and request routes' per-IP limits are raised so they cannot mask the
 /// per-account one.
 async fn router_with_ip_limits(app: &TestApp) -> Router {
+    router_with_limits(app, RateLimits::default()).await
+}
+
+/// [`router_with_ip_limits`] on top of `base`.
+async fn router_with_limits(app: &TestApp, base: RateLimits) -> Router {
     let limits = RateLimits {
         auth_flow: LimitConfig {
             requests: 100_000,
@@ -66,7 +71,7 @@ async fn router_with_ip_limits(app: &TestApp) -> Router {
             requests: 100_000,
             window_secs: 60,
         },
-        ..RateLimits::default()
+        ..base
     };
     let peer = std::net::Ipv4Addr::from(TEST_PEER.0).to_string();
     let mut limiter = RateLimiter::new(
@@ -1459,4 +1464,67 @@ async fn recovery_oidc_second_store_down_uses_up_nothing(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(starts, 0, "a start was counted");
+}
+
+// ---------------------------------------------------------------------------
+// The address's count of wrong passwords
+// ---------------------------------------------------------------------------
+
+/// A successful sign-in does not reset the address's count: after nine wrong
+/// passwords for other names and an own finished sign-in, the next wrong one
+/// blocks the address.
+#[sqlx::test]
+async fn a_sign_in_keeps_the_address_count(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    // Only the route's own request limit is raised; ten failures block.
+    let router = router_with_limits(
+        &app,
+        RateLimits {
+            auth_login: LimitConfig {
+                requests: 100_000,
+                window_secs: 60,
+            },
+            ..RateLimits::default()
+        },
+    )
+    .await;
+    let ip = client_ip(1);
+    // Another name per try, so no account's own delay interferes.
+    let wrong = || {
+        let nobody = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let request = login_request(&nobody, "wrong-password-1", &ip);
+        let router = router.clone();
+        async move { send(&router, request).await.0 }
+    };
+    for n in 1..=9 {
+        assert_eq!(wrong().await, 401, "try {n}");
+    }
+
+    let (verifier, challenge) = super::login_attempts::verifier_pair();
+    let request = peer_request(Method::POST, "/auth/login")
+        .header("Content-Type", "application/json")
+        .header("X-Kaiku-Client", "desktop")
+        .header("X-Forwarded-For", &ip)
+        .body(Body::from(
+            json!({"username": name, "password": PASSWORD, "client_challenge": challenge})
+                .to_string(),
+        ))
+        .unwrap();
+    let (s, step, _) = send(&router, request).await;
+    assert_eq!(s, 202, "{step}");
+    let mut request = totp_request(
+        &attempt_id(&step["attempt"]),
+        &verifier,
+        &totp.generate_current().to_string(),
+    );
+    request
+        .headers_mut()
+        .insert("X-Forwarded-For", ip.parse().unwrap());
+    let (s, b, _) = send(&router, request).await;
+    assert_eq!(s, 200, "{b}");
+
+    assert_eq!(wrong().await, 401, "the tenth is still checked");
+    assert_eq!(wrong().await, 429, "and blocks the address");
 }
