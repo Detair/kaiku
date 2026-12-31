@@ -26,7 +26,7 @@ async function toVerify() {
   const next = (await screen.findByRole("button", { name: "Next" })) as HTMLButtonElement;
   await waitFor(() => expect(next.disabled).toBe(false));
   fireEvent.click(next);
-  fireEvent.input(screen.getByPlaceholderText("000000"), { target: { value: "123456" } });
+  fireEvent.input(screen.getByLabelText("Code"), { target: { value: "123456" } });
   fireEvent.click(screen.getByRole("button", { name: "Check and turn on" }));
 }
 

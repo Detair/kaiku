@@ -245,7 +245,6 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                     inputmode="numeric"
                     autocomplete="one-time-code"
                     class="input-field font-mono text-center text-lg tracking-widest"
-                    placeholder="000000"
                     value={verifyCode()}
                     onInput={(e) =>
                       setVerifyCode(e.currentTarget.value.replace(/\s/g, ""))
