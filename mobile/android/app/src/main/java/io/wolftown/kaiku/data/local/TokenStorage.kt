@@ -48,7 +48,7 @@ class TokenStorage internal constructor(
     /**
      * Runs when a new session is stored or the stored one is removed (a sign-in,
      * a logout): a move of the old store's session still pending after a failed
-     * write is void from then on (Codex r3), so an old session never comes back.
+     * write is void from then on, so an old session never comes back.
      */
     private val sessionChanged: () -> Unit = {},
 ) {
@@ -427,7 +427,7 @@ class TokenStorage internal constructor(
         val stored = prefs.contains(KEY_ACCESS_TOKEN) || prefs.contains(KEY_REFRESH_TOKEN)
         if (stored) {
             // Only ending a stored session voids a pending move; clearing an empty store
-            // (cleanup after a failed sign-in) keeps the move for the next start (Codex r4).
+            // (cleanup after a failed sign-in) keeps the move for the next start.
             sessionChanged()
             // Voice, a call and the microphone end before a stored session is removed.
             SessionEndHook.beforeSessionEnds()
