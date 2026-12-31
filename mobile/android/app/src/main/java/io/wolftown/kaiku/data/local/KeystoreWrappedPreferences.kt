@@ -2,7 +2,6 @@ package io.wolftown.kaiku.data.local
 
 import android.content.SharedPreferences
 import java.nio.ByteBuffer
-import java.security.GeneralSecurityException
 import java.util.Base64
 
 /**
@@ -10,7 +9,7 @@ import java.util.Base64
  * the plain [backing] file: each value is stored as base64(blob) with the key
  * name as AAD, so a value copied under another name fails to decrypt. Key
  * names stay readable (they are not secret). A failed decrypt throws
- * [GeneralSecurityException], which [TokenStorage] turns into a reset.
+ * (a [DamagedValueException] when the value itself is broken), which [TokenStorage] judges.
  * Strings, longs, ints, booleans and floats; string sets are not supported.
  */
 class KeystoreWrappedPreferences(
@@ -34,10 +33,10 @@ class KeystoreWrappedPreferences(
         val blob = try {
             Base64.getDecoder().decode(stored)
         } catch (_: IllegalArgumentException) {
-            throw GeneralSecurityException("stored value is not base64")
+            throw DamagedValueException("stored value is not base64")
         }
         val plain = cipher.decrypt(blob, key.toByteArray(Charsets.UTF_8))
-        if (plain.isEmpty()) throw GeneralSecurityException("empty value")
+        if (plain.isEmpty()) throw DamagedValueException("empty value")
         return plain[0] to plain.copyOfRange(1, plain.size)
     }
 
@@ -47,7 +46,7 @@ class KeystoreWrappedPreferences(
         T_INT -> ByteBuffer.wrap(payload).int
         T_BOOLEAN -> payload.isNotEmpty() && payload[0] != 0.toByte()
         T_FLOAT -> ByteBuffer.wrap(payload).float
-        else -> throw GeneralSecurityException("unknown value type")
+        else -> throw DamagedValueException("unknown value type")
     }
 
     private inline fun <reified T> typed(key: String?, def: T): T {

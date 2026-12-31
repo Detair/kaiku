@@ -46,8 +46,7 @@ class KeystoreWrappedPreferencesTest {
 
     @Test fun `damaged blob makes TokenStorage reset and report once`() {
         val storage = TokenStorage(prefs, InMemorySharedPreferences())
-        storage.saveServerUrl("https://chat.example.com")
-        storage.saveTokens("access-1", "refresh-1", 900, "user-1")
+        TokenStorage(prefs).apply { saveServerUrl("https://chat.example.com") }.saveTokens("access-1", "refresh-1", 900, "user-1")
         backing.edit().putString("access_token", Base64.getEncoder().encodeToString(ByteArray(40) { 1 })).commit()
 
         assertNull(storage.getAccessToken())
@@ -55,6 +54,26 @@ class KeystoreWrappedPreferencesTest {
         assertEquals("https://chat.example.com", storage.getServerUrl())
         assertTrue(storage.consumeStorageResetNotice())
         assertFalse(storage.consumeStorageResetNotice())
+    }
+
+    /** Reading never makes a key: without one the value is out of reach, and gone only if that stays so. */
+    @Test fun `a storage key that is missing for a moment keeps the session, one that stays missing resets it`() {
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var missing = false
+        val cipher = AesGcmValueCipher({ key }, decryptKey = { if (missing) throw StorageKeyMissingException() else key })
+        val wrapped = KeystoreWrappedPreferences(backing, cipher)
+        TokenStorage(wrapped).saveSession("https://chat.example.com", "access-1", "refresh-1", 900, "user-1")
+
+        missing = true
+        assertEquals("access-1", TokenStorage(wrapped, null, pause = { missing = false }).getAccessToken())
+
+        missing = true
+        val lost = TokenStorage(wrapped, null, pause = {})
+        assertNull(lost.getAccessToken())
+        assertNull(lost.getServerUrl())
+        assertTrue(lost.consumeStorageResetNotice())
+        // Nothing encrypted is left over, so the next write may make a new key.
+        assertTrue(backing.all.isEmpty())
     }
 
     private fun assertThrowsSecurity(block: () -> Unit) {

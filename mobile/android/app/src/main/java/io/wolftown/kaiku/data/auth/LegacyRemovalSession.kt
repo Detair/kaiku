@@ -81,7 +81,7 @@ class LegacyRemovalSession @Inject constructor(
 }
 
 /** Why the storage gate is closed: what the phone saved cannot be read, or a write did not reach storage. */
-enum class KeyStorageProblem { CANNOT_READ, CANNOT_WRITE }
+enum class KeyStorageProblem { CANNOT_READ, CANNOT_WRITE, SESSION_CANNOT_READ }
 
 /**
  * What the closed gate's screen says for [p]: the notice, the button (named by the notice), and the
@@ -92,6 +92,7 @@ data class KeyStorageTexts(@StringRes val notice: Int, @StringRes val button: In
 
 fun keyStorageTexts(p: KeyStorageProblem): KeyStorageTexts = when (p) {
     KeyStorageProblem.CANNOT_READ -> KeyStorageTexts(R.string.security_key_storage_unreadable, R.string.common_try_again, R.string.security_clear_storage_hint)
+    KeyStorageProblem.SESSION_CANNOT_READ -> KeyStorageTexts(R.string.auth_storage_unreadable, R.string.common_try_again, R.string.security_clear_storage_hint)
     KeyStorageProblem.CANNOT_WRITE -> KeyStorageTexts(R.string.security_key_storage_not_saved, R.string.common_try_again, null)
 }
 
@@ -100,12 +101,14 @@ fun keyStorageTexts(p: KeyStorageProblem): KeyStorageTexts = when (p) {
  * ([LegacyRemovalSession.endIfLeft]), the app decides nothing about a key or a session: the start
  * shows one screen that says so and offers to try again, and no background work reads the stored
  * session ([KeyStorageCheck]). [retry] reads the store again; once it can be read, what waited for
- * it runs.
+ * it runs. The same holds while the stored session itself cannot be read
+ * ([TokenStorage.sessionUnreadable]): the app does not start as if nobody were signed in.
  */
 @Singleton
 class KeyStorageGate @Inject constructor(
     private val keyDevices: KeyDeviceRepository,
     private val legacy: LegacyRemovalSession,
+    private val tokenStorage: TokenStorage,
     private val deviceIds: DeviceIdProvider,
 ) : KeyStorageCheck {
     /** What an earlier version left is settled; false until [start] or [retry] found it so. */
@@ -117,9 +120,27 @@ class KeyStorageGate @Inject constructor(
     private var notWritten = false
 
     /** Why the gate is closed now (meaningful while [unreadable]). */
-    fun problem(): KeyStorageProblem = if (notWritten) KeyStorageProblem.CANNOT_WRITE else KeyStorageProblem.CANNOT_READ
+    fun problem(): KeyStorageProblem = when {
+        notWritten -> KeyStorageProblem.CANNOT_WRITE
+        keyDevices.unreadable() || !settled -> KeyStorageProblem.CANNOT_READ
+        else -> KeyStorageProblem.SESSION_CANNOT_READ
+    }
 
-    override fun unreadable(): Boolean = keyDevices.unreadable() || !settled
+    override fun unreadable(): Boolean = keyDevices.unreadable() || !settled || sessionUnreadable()
+
+    /**
+     * The getters try a failing read again and settle a session whose data is gone (it is reset,
+     * and the person signs in again); what is still unreadable after that is only out of reach now.
+     */
+    private fun sessionUnreadable(): Boolean {
+        if (!tokenStorage.sessionUnreadable()) return false
+        tokenStorage.getServerUrl()
+        tokenStorage.getAccessToken()
+        tokenStorage.getRefreshToken()
+        tokenStorage.getUserId()
+        tokenStorage.getAccessTokenExpiresAtMillis()
+        return tokenStorage.sessionUnreadable()
+    }
 
     /** At the start of every process, before anything reads the stored session. True when readable. */
     fun start(): Boolean {

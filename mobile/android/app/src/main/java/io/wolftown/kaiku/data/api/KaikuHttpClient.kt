@@ -365,7 +365,8 @@ class KaikuHttpClient @Inject constructor(
      */
     private suspend fun refreshLocked(): Outcome {
         val refreshToken = tokenStorage.getRefreshToken()
-            ?: return endSessionIfStill(null, Outcome.NO_SESSION)
+            // A session that is stored but cannot be read right now is not a missing one.
+            ?: return if (tokenStorage.sessionUnreadable()) Outcome.NETWORK_ERROR else endSessionIfStill(null, Outcome.NO_SESSION)
         // The server spends the refresh token as soon as it answers, so a
         // caller that goes away (screen left, worker stopped) must not lose
         // the new one: the refresh finishes and is stored regardless.

@@ -2,8 +2,7 @@ package io.wolftown.kaiku.data.local
 
 import android.content.SharedPreferences
 import io.wolftown.kaiku.data.session.SessionEndHook
-import java.io.IOException
-import java.security.GeneralSecurityException
+import java.util.concurrent.atomic.AtomicReference
 import java.util.logging.Logger
 import javax.inject.Inject
 
@@ -19,11 +18,18 @@ import javax.inject.Inject
  * logout, server change) but not when a refresh rotates the current session's
  * tokens. Callers capture it to detect that the session they started from is gone.
  *
- * Every read tolerates a damaged encrypted store (key lost after a restore or an
- * OS update): the store is reset through the same synchronized path as a logout
+ * What was read or written once is kept in memory ([Known]), so a request does not
+ * go through the Keystore; it is replaced by every write and gone with the session.
+ *
+ * A read that fails is tried again after short pauses. If the store then says every time
+ * that the data is gone ([saysDataIsGone]: damaged, or its key lost after a restore or an
+ * OS update), the store is reset through the same synchronized path as a logout
  * (new session generation), the read returns null, and
  * [consumeStorageResetNotice] reports the reset once so the UI can ask the
- * person to sign in again. Readers take the monitor only on that failure path.
+ * person to sign in again. After any other failure (the Keystore is busy or
+ * broken right now) nothing is deleted: the read returns null and
+ * [sessionUnreadable] says that a session is stored all the same.
+ * Readers take the monitor only on that failure path.
  */
 class TokenStorage internal constructor(
     private val prefs: SharedPreferences,
@@ -32,6 +38,8 @@ class TokenStorage internal constructor(
      * the process and a damaged secure store. Null keeps it in memory only.
      */
     private val noticeStore: SharedPreferences?,
+    /** Waits between two tries of a failed read. */
+    private val pause: (Long) -> Unit = Thread::sleep,
     /**
      * Runs when a new session is stored or the stored one is removed (a sign-in,
      * a logout): a move of the old store's session still pending after a failed
@@ -61,7 +69,30 @@ class TokenStorage internal constructor(
         /** Key in the notice store; also set by the module when the store was recreated at open. */
         const val KEY_RESET_NOTICE = "storage_was_reset"
         private val logger = Logger.getLogger("TokenStorage")
+
+        /** Pauses before a failed read is tried again. */
+        private val READ_AGAIN_AFTER_MS = longArrayOf(100L, 300L)
+
+        /** After a read that kept failing, further reads fail at once for this long (no pauses). */
+        private const val READ_AGAIN_REST_NANOS = 5_000_000_000L
     }
+
+    /**
+     * Values as they are in storage. A new instance after every write: a reader adds what it read
+     * only to the instance it started from, so it never puts back a value a write has replaced.
+     */
+    private class Known(val values: Map<String, Any?> = emptyMap())
+
+    private val known = AtomicReference(Known())
+
+    /** After a write: [written] is what storage holds now (null: removed); null: read it all again. */
+    private fun stored(written: Map<String, Any?>?) {
+        if (written == null) known.set(Known()) else known.updateAndGet { Known(it.values + written) }
+    }
+
+    /** When a read last kept failing without saying that the data is gone; 0: never. */
+    @Volatile
+    private var keptFailingAt = 0L
 
     @Volatile
     private var sessionGeneration = 0L
@@ -91,41 +122,58 @@ class TokenStorage internal constructor(
     }
 
     /**
-     * Runs [read]; on a storage failure tries to recover (see
-     * [recoverFromReadFailure]) and returns [fallback] if the store had to be reset.
+     * The value of [key] from memory, else through [read]; on a storage failure tries to recover
+     * (see [recoverFromReadFailure]) and returns [fallback] if the value cannot be had.
      */
-    private fun <T> readOr(fallback: T, read: () -> T): T {
+    private fun <T> readOr(key: String, fallback: T, read: () -> T): T {
+        val seen = known.get()
+        @Suppress("UNCHECKED_CAST")
+        if (key in seen.values) return seen.values[key] as T
         val generation = sessionGeneration
         return try {
-            read()
-        } catch (e: GeneralSecurityException) {
-            recoverFromReadFailure(generation, e, fallback, read)
-        } catch (e: IOException) {
-            recoverFromReadFailure(generation, e, fallback, read)
-        } catch (e: SecurityException) {
-            recoverFromReadFailure(generation, e, fallback, read)
+            readAndKeep(key, read)
+        } catch (e: Exception) {
+            recoverFromReadFailure(key, generation, e, fallback, read)
         }
+    }
+
+    private fun <T> readAndKeep(key: String, read: () -> T): T {
+        val seen = known.get()
+        val value = read()
+        known.compareAndSet(seen, Known(seen.values + (key to value)))
+        return value
     }
 
     /**
      * Under the monitor, so no writer is mid-commit: gives up when the session
      * changed since the failed read ([generationAtRead]), and otherwise reads
-     * once more, because a login that committed after the failed read replaced
-     * the damaged value. Only a read that still fails wipes the session data.
+     * again after short pauses: a login that committed after the failed read replaced
+     * the damaged value, and a busy Keystore answers again. Only when every try
+     * said that the data is gone is the session data wiped; anything else changes nothing.
      */
     @Synchronized
     private fun <T> recoverFromReadFailure(
+        key: String,
         generationAtRead: Long,
         cause: Exception,
         fallback: T,
         read: () -> T,
     ): T {
         if (sessionGeneration != generationAtRead) return fallback
-        try {
-            return read()
-        } catch (_: GeneralSecurityException) {
-        } catch (_: IOException) {
-        } catch (_: SecurityException) {
+        var gone = saysDataIsGone(cause)
+        if (!gone && keptFailingAt != 0L && System.nanoTime() - keptFailingAt < READ_AGAIN_REST_NANOS) return fallback
+        for (ms in READ_AGAIN_AFTER_MS) {
+            pause(ms)
+            try {
+                return readAndKeep(key, read)
+            } catch (e: Exception) {
+                gone = gone && saysDataIsGone(e)
+            }
+        }
+        if (!gone) {
+            keptFailingAt = System.nanoTime().let { if (it == 0L) 1L else it }
+            logger.warning("Secure storage cannot be read now (${cause::class.simpleName}); nothing is changed")
+            return fallback
         }
         // Type only: the message could describe stored data.
         logger.warning("Secure storage unreadable (${cause::class.simpleName}), resetting session data")
@@ -138,12 +186,13 @@ class TokenStorage internal constructor(
                 .remove(KEY_REFRESH_TOKEN)
                 .remove(KEY_EXPIRES_AT)
                 .remove(KEY_USER_ID)
-            // The server address stays so the person lands on sign-in, unless it is itself unreadable.
-            if (!isReadable { prefs.getString(KEY_SERVER_URL, null) }) editor.remove(KEY_SERVER_URL)
+            // The server address stays so the person lands on sign-in, unless it is itself gone.
+            if (failure { prefs.getString(KEY_SERVER_URL, null) }?.let(::saysDataIsGone) == true) editor.remove(KEY_SERVER_URL)
             editor.commit()
         } catch (e: RuntimeException) {
             false
         }
+        stored(null)
         if (!cleared) logger.warning("Failed to reset secure storage")
         setNoticePending(true)
         return fallback
@@ -152,23 +201,29 @@ class TokenStorage internal constructor(
     /** [read], or null when the store cannot read it; never resets anything. */
     private inline fun <T> peek(read: () -> T): T? = try {
         read()
-    } catch (_: GeneralSecurityException) {
-        null
-    } catch (_: IOException) {
-        null
-    } catch (_: SecurityException) {
+    } catch (_: Exception) {
         null
     }
 
-    private inline fun isReadable(read: () -> Unit): Boolean = try {
+    /** What [read] fails with; null when it works. */
+    private inline fun failure(read: () -> Any?): Exception? = try {
         read()
-        true
-    } catch (_: GeneralSecurityException) {
-        false
-    } catch (_: IOException) {
-        false
-    } catch (_: SecurityException) {
-        false
+        null
+    } catch (e: Exception) {
+        e
+    }
+
+    /**
+     * True while something of the session or its server address is stored but cannot be read right
+     * now. Its getters answer null then, which does not mean "none stored": nobody may take the
+     * phone as signed out, or store another address, on that.
+     */
+    fun sessionUnreadable(): Boolean = STORED_KEYS.any { key ->
+        when (key) {
+            in known.get().values -> false
+            KEY_EXPIRES_AT -> prefs.contains(key) && failure { readAndKeep(key) { prefs.getLong(key, 0L) } } != null
+            else -> prefs.contains(key) && failure { readAndKeep(key) { prefs.getString(key, null) } } != null
+        }
     }
 
     /** Changes on login, logout and server change; unchanged by a refresh rotation. */
@@ -214,11 +269,7 @@ class TokenStorage internal constructor(
                 .putLong(KEY_EXPIRES_AT, expiresAt)
                 .putString(KEY_USER_ID, userId)
                 .commit()
-        } catch (e: RuntimeException) {
-            false
-        } catch (e: GeneralSecurityException) {
-            false
-        } catch (e: IOException) {
+        } catch (e: Exception) {
             false
         }
         if (!written) {
@@ -228,12 +279,12 @@ class TokenStorage internal constructor(
                     before.forEach { (k, v) -> if (v != null) putString(k, v) else remove(k) }
                     if (expiresBefore != 0L) putLong(KEY_EXPIRES_AT, expiresBefore) else remove(KEY_EXPIRES_AT)
                 }.commit()
-            } catch (_: RuntimeException) {
-            } catch (_: GeneralSecurityException) {
-            } catch (_: IOException) {
+            } catch (_: Exception) {
             }
+            stored(null)
             return false
         }
+        stored(sessionValues(accessToken, refreshToken, expiresAt, userId) + if (serverUrl != null) mapOf(KEY_SERVER_URL to serverUrl) else emptyMap())
         // A new session only once it is stored: a write that did not land leaves the running one
         // (and work begun under it) as it was.
         sessionGeneration++
@@ -277,21 +328,26 @@ class TokenStorage internal constructor(
             .putLong(KEY_EXPIRES_AT, expiresAt)
             .putString(KEY_USER_ID, userId)
             .commit()
+        // Also after a commit that did not reach the disk: the preferences hold the new values.
+        stored(sessionValues(accessToken, refreshToken, expiresAt, userId))
         if (!success) {
             logger.warning("Failed to persist tokens to storage")
         }
     }
 
-    fun getAccessToken(): String? = readOr(null) { prefs.getString(KEY_ACCESS_TOKEN, null) }
+    private fun sessionValues(accessToken: String?, refreshToken: String?, expiresAt: Long, userId: String?): Map<String, Any?> =
+        mapOf(KEY_ACCESS_TOKEN to accessToken, KEY_REFRESH_TOKEN to refreshToken, KEY_EXPIRES_AT to expiresAt, KEY_USER_ID to userId)
+
+    fun getAccessToken(): String? = readOr(KEY_ACCESS_TOKEN, null) { prefs.getString(KEY_ACCESS_TOKEN, null) }
 
     fun getRefreshToken(): String? {
-        val token = readOr(null) { prefs.getString(KEY_REFRESH_TOKEN, null) }
+        val token = readOr(KEY_REFRESH_TOKEN, null) { prefs.getString(KEY_REFRESH_TOKEN, null) }
         return if (token.isNullOrEmpty()) null else token
     }
 
-    fun getUserId(): String? = readOr(null) { prefs.getString(KEY_USER_ID, null) }
+    fun getUserId(): String? = readOr(KEY_USER_ID, null) { prefs.getString(KEY_USER_ID, null) }
 
-    fun getServerUrl(): String? = readOr(null) { prefs.getString(KEY_SERVER_URL, null) }
+    fun getServerUrl(): String? = readOr(KEY_SERVER_URL, null) { prefs.getString(KEY_SERVER_URL, null) }
 
     @Synchronized
     fun saveServerUrl(url: String) {
@@ -299,6 +355,7 @@ class TokenStorage internal constructor(
         val success = prefs.edit()
             .putString(KEY_SERVER_URL, url)
             .commit()
+        stored(mapOf(KEY_SERVER_URL to url))
         if (!success) {
             logger.warning("Failed to persist server URL to storage")
         }
@@ -309,13 +366,14 @@ class TokenStorage internal constructor(
     fun clearServerUrl() {
         sessionGeneration++
         val success = prefs.edit().remove(KEY_SERVER_URL).commit()
+        stored(mapOf(KEY_SERVER_URL to null))
         if (!success) {
             logger.warning("Failed to clear server URL from storage")
         }
     }
 
     /** Epoch millis at which the stored access token expires, or 0 when none is stored. */
-    fun getAccessTokenExpiresAtMillis(): Long = readOr(0L) { prefs.getLong(KEY_EXPIRES_AT, 0L) }
+    fun getAccessTokenExpiresAtMillis(): Long = readOr(KEY_EXPIRES_AT, 0L) { prefs.getLong(KEY_EXPIRES_AT, 0L) }
 
     fun isAccessTokenExpired(): Boolean {
         val expiresAt = getAccessTokenExpiresAtMillis()
@@ -342,6 +400,8 @@ class TokenStorage internal constructor(
     @Synchronized
     fun clearIfRefreshTokenIs(expectedRefreshToken: String?): Boolean {
         if (getRefreshToken() != expectedRefreshToken) return false
+        // "None stored" must be known, not merely unreadable right now.
+        if (expectedRefreshToken == null && sessionUnreadable()) return false
         sessionGeneration++
         removeTokens()
         return true
@@ -374,6 +434,7 @@ class TokenStorage internal constructor(
             .remove(KEY_EXPIRES_AT)
             .remove(KEY_USER_ID)
             .commit()
+        stored(sessionValues(null, null, 0L, null))
         if (!success) {
             logger.warning("Failed to clear tokens from storage")
         }

@@ -62,8 +62,8 @@ object ApprovalModule {
     fun provideKeyDeviceStore(@ApplicationContext context: Context): KeyDeviceStore =
         PrefsKeyDeviceStore(
             KeystoreWrappedPreferences(
-                context.getSharedPreferences("kaiku_key_device", Context.MODE_PRIVATE),
-                KeystoreValueCipher(context),
+                context.getSharedPreferences(StorageModule.KEY_DEVICE_FILE, Context.MODE_PRIVATE),
+                KeystoreValueCipher(context) { StorageModule.holdsEncryptedValues(context) },
             ),
         )
 

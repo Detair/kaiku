@@ -17,6 +17,12 @@ class TokenStorageTest {
         storage.saveTokens("access-1", "refresh-1", 900, "user-1")
     }
 
+    /** Storage of a new process over [prefs], which hold a session: nothing of it is in memory yet. */
+    private fun restarted(prefs: android.content.SharedPreferences, notice: android.content.SharedPreferences? = null): TokenStorage {
+        TokenStorage(prefs).saveTokens("access-1", "refresh-1", 900, "user-1")
+        return TokenStorage(prefs, notice, pause = {})
+    }
+
     @After
     fun removeHook() {
         io.wolftown.kaiku.data.session.SessionEndHook.install()
@@ -66,8 +72,7 @@ class TokenStorageTest {
     @Test
     fun `the reset of an unreadable store runs the session end hook`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val damaged = TokenStorage(prefs)
-        damaged.saveTokens("access-1", "refresh-1", 900, "user-1")
+        val damaged = restarted(prefs)
         var runs = 0
         io.wolftown.kaiku.data.session.SessionEndHook.install({ runs++ })
         prefs.failure = ThrowingReadPreferences.decryptFailure()
@@ -301,8 +306,7 @@ class TokenStorageTest {
     @Test
     fun `read failure resets storage and reports once`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val damaged = TokenStorage(prefs)
-        damaged.saveTokens("access-1", "refresh-1", 900, "user-1")
+        val damaged = restarted(prefs)
         val generation = damaged.getSessionGeneration()
         assertFalse(damaged.consumeStorageResetNotice())
 
@@ -317,26 +321,67 @@ class TokenStorageTest {
         assertFalse(damaged.consumeStorageResetNotice())
     }
 
+    /** The Keystore is busy or broken right now: whatever it throws, the session stays, and is read once it can be. */
     @Test
-    fun `read failure by security exception is handled and storage is usable again`() {
+    fun `a read that fails without the data being gone deletes nothing`() {
+        for (failure in listOf(
+            SecurityException("test"), java.io.IOException("test"), java.security.ProviderException("test"),
+            java.security.GeneralSecurityException("test"), java.security.InvalidKeyException("test"),
+        )) {
+            val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
+            val s = restarted(prefs)
+            val generation = s.getSessionGeneration()
+
+            prefs.failure = failure
+            assertNull(s.getRefreshToken())
+            assertNull(s.getUserId())
+            assertTrue(s.sessionUnreadable())
+            // "None stored" is not known, so nothing is cleared on it.
+            assertFalse(s.clearIfRefreshTokenIs(null))
+            prefs.failure = null
+
+            assertFalse(s.sessionUnreadable())
+            assertEquals("refresh-1", s.getRefreshToken())
+            assertEquals("user-1", s.getUserId())
+            assertEquals(generation, s.getSessionGeneration())
+            assertFalse(s.consumeStorageResetNotice())
+        }
+    }
+
+    @Test
+    fun `one failure of another kind among the tries keeps the data`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val damaged = TokenStorage(prefs)
-        damaged.saveTokens("access-1", "refresh-1", 900, "user-1")
-
-        prefs.failure = SecurityException("test")
-        assertNull(damaged.getRefreshToken())
+        TokenStorage(prefs).saveTokens("access-1", "refresh-1", 900, "user-1")
+        var tries = 0
+        val s = TokenStorage(prefs, null, pause = { if (++tries == 2) prefs.failure = java.security.ProviderException("busy") })
+        prefs.failure = ThrowingReadPreferences.decryptFailure()
+        assertNull(s.getAccessToken())
         prefs.failure = null
+        assertEquals("access-1", s.getAccessToken())
+    }
 
-        damaged.saveTokens("access-2", "refresh-2", 900, "user-2")
-        assertEquals("access-2", damaged.getAccessToken())
-        assertTrue(damaged.consumeStorageResetNotice())
+    @Test
+    fun `values are read from storage once and follow every write`() {
+        val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
+        val s = restarted(prefs)
+        assertEquals("access-1", s.getAccessToken())
+        assertEquals("refresh-1", s.getRefreshToken())
+        // From here on nothing can be read any more, and nothing has to be.
+        prefs.failure = java.security.ProviderException("busy")
+        assertEquals("access-1", s.getAccessToken())
+        assertTrue(s.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "user-1"))
+        assertEquals("access-2", s.getAccessToken())
+        s.clear()
+        assertNull(s.getAccessToken())
+        assertNull(s.getRefreshToken())
+        assertNull(s.getUserId())
+        assertFalse(s.sessionUnreadable())
     }
 
     @Test
     fun `conditional writers fail closed when the read fails`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val damaged = TokenStorage(prefs)
-        damaged.saveTokens("access-1", "refresh-1", 900, "user-1")
+        val damaged = restarted(prefs)
 
         prefs.failure = ThrowingReadPreferences.decryptFailure()
         val saved = damaged.saveTokensIfRefreshTokenIs("refresh-1", "rotated", "rotated-r", 900, "user-1")
@@ -350,8 +395,7 @@ class TokenStorageTest {
     fun `read that succeeds on retry does not wipe a committing login`() {
         val inner = InMemorySharedPreferences()
         val prefs = ThrowingReadPreferences(inner)
-        val s = TokenStorage(prefs)
-        s.saveTokens("old", "old-r", 900, "user-1")
+        val s = restarted(prefs)
         prefs.failure = ThrowingReadPreferences.decryptFailure()
         prefs.failures = 1
         // The login commits (without moving the generation we captured) before the reset runs.
@@ -359,15 +403,14 @@ class TokenStorageTest {
 
         assertEquals("fresh", s.getAccessToken())
 
-        assertEquals("old-r", s.getRefreshToken())
+        assertEquals("refresh-1", s.getRefreshToken())
         assertFalse(s.consumeStorageResetNotice())
     }
 
     @Test
     fun `reset is skipped when the session changed while the failure was pending`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val s = TokenStorage(prefs)
-        s.saveTokens("old", "old-r", 900, "user-1")
+        val s = restarted(prefs)
         prefs.failure = ThrowingReadPreferences.decryptFailure()
         prefs.failures = 1
         prefs.onFailure = { s.saveTokens("new", "new-r", 900, "user-2") }
@@ -380,40 +423,26 @@ class TokenStorageTest {
     }
 
     @Test
-    fun `io failure is handled like a security failure`() {
-        val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val s = TokenStorage(prefs)
-        s.saveTokens("a", "r", 900, "user-1")
-
-        prefs.failure = java.io.IOException("test")
-        assertNull(s.getUserId())
-        prefs.failure = null
-
-        assertNull(s.getRefreshToken())
-        assertTrue(s.consumeStorageResetNotice())
-    }
-
-    @Test
     fun `reset keeps the server address and clears pending sign-in state`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
         val s = TokenStorage(prefs)
         s.saveServerUrl("https://kaiku.example.com")
         s.saveTokens("a", "r", 900, "user-1")
+        val next = TokenStorage(prefs, null, pause = {})
 
         prefs.failure = ThrowingReadPreferences.decryptFailure()
-        prefs.failures = 2 // the failed read and its retry; later reads work
-        assertNull(s.getAccessToken())
+        prefs.failures = 3 // the failed read and its two retries; later reads work
+        assertNull(next.getAccessToken())
 
-        assertEquals("https://kaiku.example.com", s.getServerUrl())
-        assertNull(s.getRefreshToken())
+        assertEquals("https://kaiku.example.com", next.getServerUrl())
+        assertNull(next.getRefreshToken())
     }
 
     @Test
     fun `reset notice survives a new instance until consumed`() {
         val notice = InMemorySharedPreferences()
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        val first = TokenStorage(prefs, notice)
-        first.saveTokens("a", "r", 900, "user-1")
+        val first = restarted(prefs, notice)
         prefs.failure = ThrowingReadPreferences.decryptFailure()
         assertNull(first.getAccessToken())
         prefs.failure = null

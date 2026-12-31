@@ -30,6 +30,7 @@
     <string name="auth_login_server">Signing in to %1$s</string>
     <string name="auth_register_check_retry">Couldn\'t check if you can register. Try again</string>
     <string name="auth_storage_reset">Please sign in again.</string>
+    <string name="auth_storage_unreadable">Kaiku could not read your saved sign-in just now. Nothing was changed. Try again. If this stays, restart the phone and open Kaiku again.</string>
     <string name="auth_change_server">Change server</string>
 
     <!-- Signing in on a phone that is not a key (F2, F3, F4; Task B14) -->

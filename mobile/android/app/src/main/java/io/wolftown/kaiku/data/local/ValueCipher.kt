@@ -4,15 +4,36 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+
+/** A stored value that can never be read again: it is damaged, or was moved to another name. */
+open class DamagedValueException(message: String) : GeneralSecurityException(message)
+
+/**
+ * There are stored values, but the Keystore shows no key for them. Android also gives this answer
+ * while its Keystore service cannot be reached, so only the same answer again after a pause counts.
+ */
+class StorageKeyMissingException : GeneralSecurityException("storage key not found")
+
+/**
+ * Whether a failed read says that the stored data itself is gone (damaged, or without its key).
+ * Every other failure (a busy Keystore, a provider error) says nothing about the data: it may be
+ * readable again a moment later.
+ */
+internal fun saysDataIsGone(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(16).any {
+    it is DamagedValueException || it is StorageKeyMissingException || it is AEADBadTagException ||
+        it is KeyPermanentlyInvalidatedException || it is ClassCastException
+}
 
 /** Authenticated encryption of one stored value; [aad] binds it to its key name. */
 interface ValueCipher {
@@ -30,6 +51,8 @@ interface ValueCipher {
 open class AesGcmValueCipher(
     private val key: () -> SecretKey,
     private val callerProvidedIv: Boolean = true,
+    /** The key for reading; the app's never makes a new one, which could open nothing. */
+    private val decryptKey: () -> SecretKey = key,
 ) : ValueCipher {
     private val random = SecureRandom()
 
@@ -47,9 +70,9 @@ open class AesGcmValueCipher(
     }
 
     override fun decrypt(blob: ByteArray, aad: ByteArray): ByteArray {
-        if (blob.size < IV_LEN + TAG_BITS / 8) throw GeneralSecurityException("blob too short")
+        if (blob.size < IV_LEN + TAG_BITS / 8) throw DamagedValueException("blob too short")
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, blob, 0, IV_LEN))
+        cipher.init(Cipher.DECRYPT_MODE, decryptKey(), GCMParameterSpec(TAG_BITS, blob, 0, IV_LEN))
         cipher.updateAAD(aad)
         return cipher.doFinal(blob, IV_LEN, blob.size - IV_LEN)
     }
@@ -64,17 +87,24 @@ open class AesGcmValueCipher(
 /**
  * The app's storage cipher: an AndroidKeyStore AES-256-GCM key `kaiku_storage_v1`
  * without user authentication (tokens must refresh on the lock screen),
- * StrongBox-backed where available. The key never leaves the keystore.
+ * StrongBox-backed where available. The key never leaves the keystore. A new key is made only for
+ * a write, and only while [holdsValues] says that nothing encrypted is stored: over stored values
+ * it would make them unreadable for good, also when the old key was only out of reach.
  */
-class KeystoreValueCipher(context: Context) :
-    AesGcmValueCipher({ storageKey(context.applicationContext) }, callerProvidedIv = false) {
+class KeystoreValueCipher(context: Context, holdsValues: () -> Boolean) :
+    AesGcmValueCipher(
+        key = { storageKey(context.applicationContext, mayCreate = { !holdsValues() }) },
+        callerProvidedIv = false,
+        decryptKey = { storageKey(context.applicationContext, mayCreate = { false }) },
+    ) {
     private companion object {
         const val ALIAS = "kaiku_storage_v1"
         val lock = Any()
 
-        fun storageKey(context: Context): SecretKey = synchronized(lock) {
+        fun storageKey(context: Context, mayCreate: () -> Boolean): SecretKey = synchronized(lock) {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            (ks.getKey(ALIAS, null) as? SecretKey) ?: create(context)
+            (ks.getKey(ALIAS, null) as? SecretKey)
+                ?: if (mayCreate()) create(context) else throw StorageKeyMissingException()
         }
 
         fun create(context: Context): SecretKey {
