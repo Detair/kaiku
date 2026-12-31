@@ -284,15 +284,26 @@ class LoginAttemptViewModelTest {
         assertFalse(v.state.value.screen.toString().contains("T1"))
     }
 
+    /** Real callbacks, so that the one that is dropped is one the form would otherwise act on. */
     @Test fun `a callback after an abandoned SSO start disturbs no running sign-in`() = runTest {
+        fun callback(name: String, value: String): android.net.Uri = mockk {
+            every { scheme } returns "kaiku"
+            every { host } returns "auth"
+            every { path } returns "/callback"
+            every { queryParameterNames } returns setOf(name)
+            every { getQueryParameter(any()) } answers { value.takeIf { firstArg<String>() == name } }
+        }
+        val handler = io.mockk.spyk(OidcHandler())
+        every { handler.openProvider(any(), any()) } returns Unit
         api.loginStep = confirmationStep()
-        val v = vm()
+        val v = LoginAttemptViewModel(api, repo, tokenStorage, handler, appScope = backgroundScope)
         v.startOidc(mockk(relaxed = true), "google")
         runCurrent() // the start answered and the Custom Tab opened; it is closed without signing in
         v.signInWithPassword("anna", "pw")
         runCurrent()
         val before = v.state.value
-        v.onOidcCallback(mockk(relaxed = true)) // a late or foreign kaiku://auth/callback
+        v.onOidcCallback(callback("code", "late-code"))
+        v.onOidcCallback(callback("error", "ACCOUNT_BANNED"))
         runCurrent()
         assertTrue(api.calls.none { it.startsWith("exchangeOidc") })
         assertEquals(before, v.state.value)
@@ -308,8 +319,9 @@ class LoginAttemptViewModelTest {
             }
         }
         val v = LoginAttemptViewModel(slow, repo, tokenStorage, mockk(relaxed = true), appScope = backgroundScope)
-        v.signInWithPassword("anna", "pw")
-        v.signInWithPassword("anna", "pw")
+        // Told apart for the form: only the start that was made takes the typed password with it.
+        assertTrue(v.signInWithPassword("anna", "pw"))
+        assertFalse(v.signInWithPassword("anna", "pw"))
         v.startQr()
         runCurrent()
         gate.complete(Unit)

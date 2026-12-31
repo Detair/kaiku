@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.semantics
@@ -122,6 +123,8 @@ class RegisterViewModel @Inject constructor(
             _uiState.update { it.copy(isLoading = false, errorRes = R.string.auth_register_failed) }
             return
         }
+        // The secrets leave the form with the request; [state] carries them only until it is answered.
+        _uiState.update { it.copy(password = "", setupCode = "") }
         viewModelScope.launch {
             registrations.during { register(state, origin) }
         }
@@ -184,6 +187,8 @@ fun RegisterScreen(
     viewModel: RegisterViewModel = androidx.hilt.navigation.compose.hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsState()
+
+    val autofill = LocalAutofillManager.current
 
     LaunchedEffect(uiState.setupEntry) {
         uiState.setupEntry?.let {
@@ -311,7 +316,11 @@ fun RegisterScreen(
         Spacer(modifier = Modifier.height(24.dp))
 
         Button(
-            onClick = viewModel::onRegisterClicked,
+            onClick = {
+                // The typed values leave the form with the request: password managers are asked before that.
+                autofill?.commit()
+                viewModel.onRegisterClicked()
+            },
             modifier = Modifier.fillMaxWidth(),
             enabled = !uiState.isLoading
         ) {

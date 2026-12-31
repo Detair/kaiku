@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import io.wolftown.kaiku.approval.StepUpOutcome
 import io.wolftown.kaiku.data.api.AuthApi
 import io.wolftown.kaiku.data.api.OidcProvider
 import io.wolftown.kaiku.data.api.ProbeResult
@@ -12,8 +13,10 @@ import io.wolftown.kaiku.data.api.ServerProbe
 import io.wolftown.kaiku.data.auth.PasskeyAuth
 import io.wolftown.kaiku.data.auth.PasskeyFailure
 import io.wolftown.kaiku.R
+import io.wolftown.kaiku.data.auth.StepUpFailure
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.repository.AuthRepository
+import io.wolftown.kaiku.ui.shared.stepUpFailedText
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,7 +156,7 @@ class LoginViewModel @Inject constructor(
         _uiState.update { it.copy(password = password) }
     }
 
-    /** The typed password leaves the form once its sign-in is done. */
+    /** The typed password leaves the form as soon as it was sent, or when another way of signing in starts. */
     fun clearPassword() {
         _uiState.update { it.copy(password = "") }
     }
@@ -178,7 +181,7 @@ class LoginViewModel @Inject constructor(
         if (_uiState.value.isLoading || otherSignInRunning) return
         val username = _uiState.value.username.ifBlank { null }
         _uiState.update {
-            it.copy(isLoading = true, passkeyLoading = true, errorRes = null, passkeyErrorRes = null, passkeyReadyAt = null)
+            it.copy(password = "", isLoading = true, passkeyLoading = true, errorRes = null, passkeyErrorRes = null, passkeyReadyAt = null)
         }
         loginJob?.cancel()
         loginJob = viewModelScope.launch {
@@ -231,5 +234,8 @@ fun passkeyErrorRes(e: Throwable): Int = when (e) {
         "ACCOUNT_BANNED" -> R.string.auth_login_banned
         else -> R.string.passkeys_error_failed
     }
+    // The key's own confirmation gave no grant: the cause where it is a known one.
+    is StepUpFailure -> (e.outcome as? StepUpOutcome.Failed)?.let { stepUpFailedText(it.code) }
+        ?.takeIf { it != R.string.security_sign_in_failed } ?: R.string.passkeys_error_failed
     else -> R.string.passkeys_error_failed
 }

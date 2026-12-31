@@ -200,7 +200,7 @@ class LoginViewModelTest {
         assertTrue(state.oidcProviders.isEmpty())
         assertEquals("", state.serverHost)
         assertNull(state.errorRes)
-        // The pending password change and any sign-in in flight belong to the old server.
+        // Any sign-in in flight belongs to the old server.
         verify { authRepository.cancelSignIn() }
 
         vm.onChangeServerNavigated()

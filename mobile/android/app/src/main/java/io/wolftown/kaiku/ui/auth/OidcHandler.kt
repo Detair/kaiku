@@ -91,16 +91,40 @@ class OidcHandler @Inject constructor() {
 
 /**
  * The latest OIDC callback from a deep link, in memory only, until the sign-in
- * screen that started the flow (and holds its verifier) takes it.
+ * screen that started the flow (and holds its verifier) takes it. Only while such a start waits
+ * ([expect]): a callback nobody waits for is dropped, and nothing is left for a later sign-in.
  */
 object PendingOidcCallback {
     private val _pending = MutableStateFlow<Uri?>(null)
     val pending: StateFlow<Uri?> = _pending.asStateFlow()
 
-    fun post(uri: Uri) {
-        _pending.value = uri
+    /** The start that waits; compared by identity. */
+    private var waiting: Any? = null
+
+    /** [start] waits for its callback from now on, in place of any earlier one. */
+    @Synchronized
+    fun expect(start: Any) {
+        waiting = start
+        _pending.value = null
     }
 
-    /** At most once, also with two takers at the same time. */
-    fun take(): Uri? = _pending.getAndUpdate { null }
+    /** [start] does not wait any more; what came for it goes too. Another start is not touched. */
+    @Synchronized
+    fun stopExpecting(start: Any) {
+        if (waiting !== start) return
+        waiting = null
+        _pending.value = null
+    }
+
+    /** False when nothing waits: [uri] is dropped then. */
+    @Synchronized
+    fun post(uri: Uri): Boolean {
+        if (waiting == null) return false
+        _pending.value = uri
+        return true
+    }
+
+    /** What came for [start], at most once; null for a start that does not wait (any more). */
+    @Synchronized
+    fun take(start: Any): Uri? = if (waiting === start) _pending.getAndUpdate { null } else null
 }

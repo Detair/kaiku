@@ -123,6 +123,23 @@ class RegisterViewModelTest {
     }
 
     @Test
+    fun `the password and the setup code leave the form with the request`() = runTest {
+        coEvery { serverProbe.probe(any()) } returns ProbeResult.Ok(registrationOpen = false, setupCodeRequired = true)
+        coEvery { authRepository.register(any(), any(), any(), any(), any(), any()) } coAnswers { kotlinx.coroutines.awaitCancellation() }
+        val vm = newViewModel()
+        advanceUntilIdle()
+        vm.onUsernameChanged("anna")
+        vm.onPasswordChanged("pw")
+        vm.onSetupCodeChanged("abcd-efgh")
+        vm.onRegisterClicked()
+        advanceUntilIdle()
+        coVerify { authRepository.register("anna", "pw", null, null, "https://chat.example.com", "abcd-efgh") }
+        assertEquals("", vm.uiState.value.password)
+        assertEquals("", vm.uiState.value.setupCode)
+        assertEquals("anna", vm.uiState.value.username)
+    }
+
+    @Test
     fun `a double tap registers once`() = runTest {
         coEvery { authRepository.register(any(), any(), any(), any(), any(), any()) } returns Result.failure(java.io.IOException("x"))
         viewModel.onUsernameChanged("anna")
@@ -144,6 +161,7 @@ class RegisterViewModelTest {
         viewModel.onRegisterClicked()
         advanceUntilIdle()
         assertEquals(io.wolftown.kaiku.R.string.auth_register_ticket_expired, viewModel.uiState.value.errorRes)
+        viewModel.onPasswordChanged("pw") // typed again: it left the form with the first request
         viewModel.onRegisterClicked()
         advanceUntilIdle()
         io.mockk.coVerify(exactly = 2) { authRepository.register(any(), any(), any(), any(), any(), any()) }
@@ -168,6 +186,7 @@ class RegisterViewModelTest {
         vm.onRegisterClicked()
         advanceUntilIdle()
         configured = "https://other.example.org"
+        vm.onPasswordChanged("pw")
         vm.onRegisterClicked()
         advanceUntilIdle()
         coVerify(exactly = 1) { authRepository.register("anna", "pw", null, null, "https://other.example.org") }

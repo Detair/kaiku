@@ -143,10 +143,11 @@ class OidcHandlerTest {
 
     @Test fun `a callback without a waiting sign-in exchanges nothing`() = runTest {
         val v = vm(OidcHandler())
+        val before = v.state.value
         v.onOidcCallback(callback(mapOf("code" to "one-time")))
         advanceUntilIdle()
         assertTrue(api.calls.isEmpty())
-        assertEquals(R.string.auth_login_sso_failed, v.state.value.formError)
+        assertEquals(before, v.state.value)
     }
 
     /**
@@ -167,13 +168,15 @@ class OidcHandlerTest {
             "OIDC_ACCOUNT_NOT_FOUND" to R.string.auth_sso_account_not_found,
             "AUTH_METHOD_DISABLED" to R.string.auth_login_method_off,
             "SERVICE_UNAVAILABLE" to R.string.errors_server,
-            "OIDC_PROVIDER_ERROR" to R.string.auth_login_sso_failed,
+            // Anything the app has no words for: one fixed sentence.
+            "OIDC_PROVIDER_ERROR" to R.string.auth_login_sso_unfinished,
+            "access_denied" to R.string.auth_login_sso_unfinished,
         )) {
             val v = vm(handler)
             v.startOidc(context, "google")
             runCurrent()
             v.onOidcCallback(callback(mapOf("error" to code)))
-            advanceUntilIdle()
+            runCurrent()
             assertEquals(code, text, v.state.value.formError)
             assertFalse(v.state.value.busy)
         }
@@ -199,5 +202,98 @@ class OidcHandlerTest {
         v.onOidcCallback(callback(mapOf("code" to "one-time")))
         advanceUntilIdle()
         assertTrue(api.calls.none { it.startsWith("exchangeOidc") })
+    }
+
+    private fun waitingHandler() = spyk(OidcHandler()).also { every { it.openProvider(any(), any()) } returns Unit }
+
+    private val confirmation = LoginStep(
+        LoginStepStatus.CONFIRMATION_REQUIRED,
+        attempt("a-oidc", "oidc", qr = "kaiku://login/v1?o=https%3A%2F%2Fchat.example.com&t=O1"),
+    )
+
+    /** An exchange that takes only [good]; [gate] holds the first one back. */
+    private fun exchanging(good: String, gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null) =
+        object : io.wolftown.kaiku.data.api.LoginAttemptApi by api {
+            override suspend fun exchangeOidc(code: String, verifier: String): LoginStep {
+                api.calls += "exchangeOidc:$code"
+                if (code != good) {
+                    gate?.await()
+                    throw io.wolftown.kaiku.testutil.apiError(400, "OIDC_CODE_INVALID")
+                }
+                return confirmation
+            }
+        }
+
+    @Test fun `a code the server refuses leaves the sign-in waiting for its own`() = runTest {
+        val v = LoginAttemptViewModel(exchanging("mine"), repo, tokenStorage, waitingHandler(), appScope = backgroundScope)
+        v.startOidc(context, "google")
+        runCurrent()
+        v.onOidcCallback(callback(mapOf("code" to "other")))
+        runCurrent()
+        assertFalse(v.state.value.busy)
+        assertNull(v.state.value.screen)
+
+        v.onOidcCallback(callback(mapOf("code" to "mine")))
+        runCurrent()
+        assertTrue(v.state.value.screen is LoginAttemptUi.ShowQr)
+    }
+
+    @Test fun `its own code is not lost while another one is being asked about`() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val v = LoginAttemptViewModel(exchanging("mine", gate), repo, tokenStorage, waitingHandler(), appScope = backgroundScope)
+        v.startOidc(context, "google")
+        runCurrent()
+        v.onOidcCallback(callback(mapOf("code" to "other")))
+        runCurrent()
+        v.onOidcCallback(callback(mapOf("code" to "mine")))
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(v.state.value.screen is LoginAttemptUi.ShowQr)
+    }
+
+    @Test fun `the wait ends with the time, another way of signing in, and the screen`() = runTest {
+        for (end in listOf<suspend (LoginAttemptViewModel) -> Unit>(
+            { kotlinx.coroutines.delay(LoginAttemptViewModel.OIDC_WAIT_MS + 1) },
+            // The phone slept: the timer did not run, the clock went on.
+            { it.now = { java.time.Instant.now().plusMillis(LoginAttemptViewModel.OIDC_WAIT_MS) } },
+            { it.setPasskeyRunning(true) },
+            { it.startQr() },
+            { it.signInWithPassword("anna", "pw") },
+            { it.screenLeft() },
+            { it.leave() },
+        )) {
+            api.loginStep = confirmation
+            val v = vm(waitingHandler())
+            v.startOidc(context, "google")
+            runCurrent()
+            end(v)
+            runCurrent()
+            api.calls.clear()
+            val before = v.state.value
+            v.onOidcCallback(callback(mapOf("code" to "late")))
+            v.onOidcCallback(callback(mapOf("error" to "ACCOUNT_BANNED")))
+            runCurrent()
+            assertTrue(api.calls.none { it.startsWith("exchangeOidc") })
+            assertEquals(before, v.state.value)
+        }
+    }
+
+    @Test fun `a link is kept only while a provider sign-in waits`() = runTest {
+        val uri = callback(mapOf("error" to "ACCOUNT_BANNED"))
+        assertFalse(PendingOidcCallback.post(uri))
+        assertNull(PendingOidcCallback.pending.value)
+
+        val v = vm(waitingHandler())
+        v.startOidc(context, "google")
+        runCurrent()
+        assertTrue(PendingOidcCallback.post(uri))
+        runCurrent()
+        assertEquals(R.string.auth_login_banned, v.state.value.formError)
+
+        // Posted, not taken yet, and the screen is left: nothing is left over for the next one.
+        assertTrue(PendingOidcCallback.post(uri))
+        v.screenLeft()
+        assertNull(PendingOidcCallback.pending.value)
+        assertFalse(PendingOidcCallback.post(uri))
     }
 }
