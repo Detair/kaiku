@@ -172,7 +172,7 @@ describe("Login SSO popup", () => {
     window.dispatchEvent(callback(popup));
     await vi.advanceTimersByTimeAsync(2000);
     expect(applyStepMock).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText(/Reload this page/)).toBeNull();
+    expect(screen.queryByText(/The other window closed/)).toBeNull();
   });
 
   it("shows why a sign-in failed, closes the popup and frees the button", async () => {

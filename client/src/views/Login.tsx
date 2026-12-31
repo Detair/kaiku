@@ -305,6 +305,7 @@ const Login: Component = () => {
   });
 
   const handlePasskey = async () => {
+    setPassword(""); // Another way was chosen: what was typed has no use.
     setLocalError("");
     clearError();
     stopConditional();
@@ -405,6 +406,7 @@ const Login: Component = () => {
   };
 
   const handlePhoneSignIn = async () => {
+    setPassword("");
     setLocalError("");
     clearError();
     stopConditional();
@@ -427,6 +429,7 @@ const Login: Component = () => {
   let oidcCtl: AbortController | undefined;
 
   const handleOidcLogin = async (provider: OidcProvider) => {
+    setPassword("");
     setLocalError("");
     setPopupClosed(null);
     clearError();
