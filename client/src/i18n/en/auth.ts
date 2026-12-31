@@ -169,6 +169,7 @@ export const auth = {
   "auth.login.attemptEnded": "This sign-in has ended. Start again.",
   "auth.login.totpUnavailable": "Authenticator codes can't be used for this account right now. Use your phone or ask an admin.",
   "auth.login.banned": "This account has been suspended. Ask the server admin.",
+  "auth.login.methodOff": "This way of signing in is switched off on this server. Please use another one.",
   "auth.login.failed": "Login failed. Please try again.",
   "auth.login.ssoFailed": "SSO login failed.",
   "auth.login.popupBlocked": "The sign-in window was blocked. Allow pop-ups for this page and try again.",

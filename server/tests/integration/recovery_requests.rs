@@ -316,6 +316,30 @@ async fn works_while_the_password_path_is_closed(pool: PgPool) {
     assert_eq!(s, 201, "{b}");
 }
 
+/// Local accounts switched off close signing in with a password, not a
+/// recovery that uses the password as its second factor.
+#[sqlx::test]
+async fn password_factor_works_with_local_accounts_off(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (_, name, _, codes) = account(&app).await;
+    let mut methods = vc_server::db::get_auth_methods_allowed(&pool)
+        .await
+        .unwrap();
+    methods.local = false;
+    vc_server::db::set_auth_methods_allowed(&pool, &methods, None)
+        .await
+        .unwrap();
+    let (s, b) = start(
+        &app,
+        &name,
+        &codes[0],
+        json!({"type": "password", "password": PASSWORD}),
+        "none",
+    )
+    .await;
+    assert_eq!(s, 201, "{b}");
+}
+
 #[sqlx::test]
 async fn full_recovery_to_a_new_phone(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;

@@ -10,6 +10,7 @@ export const LOGIN_ERRORS: Partial<Record<string, MessageKey>> = {
   // F3: one neutral answer for a wrong password, an unknown user and a
   // closed password path (also OIDC's neutral 401).
   INVALID_CREDENTIALS: "auth.login.neutralFailure",
+  AUTH_METHOD_DISABLED: "auth.login.methodOff",
   INVALID_MFA: "auth.login.mfaInvalid",
   ACCOUNT_BANNED: "auth.login.banned",
   TOO_MANY_ATTEMPTS: "auth.login.tooManyAttempts",
@@ -27,6 +28,7 @@ export const REGISTER_ERRORS: Partial<Record<string, MessageKey>> = {
   USER_EXISTS: "auth.register.usernameTaken",
   EMAIL_TAKEN: "auth.register.emailTaken",
   REGISTRATION_DISABLED: "auth.register.closed",
+  AUTH_METHOD_DISABLED: "auth.register.closed",
   SETUP_CODE_REQUIRED: "auth.register.setupCodeWrong",
   PASSWORD_REJECTED: "auth.register.passwordRejected",
   SERVER_OUTDATED: "auth.login.serverOutdated",

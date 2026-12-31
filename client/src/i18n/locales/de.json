@@ -260,6 +260,7 @@
   "auth.login.helpLinks": "",
   "auth.login.illustrationAlt": "",
   "auth.login.lostPhone": "",
+  "auth.login.methodOff": "",
   "auth.login.mfaInvalid": "",
   "auth.login.neutralFailure": "",
   "auth.login.noAccount": "",

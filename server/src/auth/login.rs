@@ -61,6 +61,7 @@ pub const fn neutral_answer() -> AuthError {
         (status = 202, description = "Confirm on the phone or with TOTP", body = super::login_attempts::types::LoginStep),
         (status = 400, description = "CLIENT_OUTDATED (mfa_code, or a native client without client_challenge)"),
         (status = 401, description = "INVALID_CREDENTIALS (the neutral answer)"),
+        (status = 403, description = "AUTH_METHOD_DISABLED (local accounts are switched off), ACCOUNT_BANNED"),
         (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
     security(()),
@@ -96,6 +97,8 @@ pub async fn login(
     }
     let binding =
         super::login_attempts::handlers::binding(&headers, body.client_challenge.as_deref())?;
+    // Before any counter, place or lookup: the same answer for every name.
+    require_password_sign_in(&state.db).await?;
 
     // B.5: the per-account counter (unknown usernames count alike, DC15)
     // reserves this try before the password is checked, and only once a
@@ -184,6 +187,17 @@ pub async fn login(
     }
     tracing::info!(user_id = %user.id, step = step.status, "Password correct; confirmation pending");
     Ok((status, jar, Json(step)))
+}
+
+/// The local-accounts switch also closes signing in with a password (403
+/// `AUTH_METHOD_DISABLED`). A password as the second factor of a recovery
+/// is not a sign-in and stays possible.
+pub async fn require_password_sign_in(db: &sqlx::PgPool) -> AuthResult<()> {
+    if get_auth_methods_allowed(db).await?.local {
+        Ok(())
+    } else {
+        Err(AuthError::AuthMethodDisabled)
+    }
 }
 
 /// The next step `/auth/login` gives `user_id` for a password checked

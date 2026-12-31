@@ -112,6 +112,7 @@ pub async fn request_updated(state: &AppState, request_id: Uuid, subject_id: Uui
     responses(
         (status = 201, body = StartResponse),
         (status = 401, description = "INVALID_CREDENTIALS or REQUEST_FACTOR_INVALID"),
+        (status = 403, description = "AUTH_METHOD_DISABLED (bootstrap with a password while local accounts are switched off)"),
         (status = 409, description = "ACCOUNT_REQUEST_OPEN or NO_INDEPENDENT_CANCELLER"),
         (status = 503, description = "SERVICE_UNAVAILABLE (busy: too many password checks at once, with Retry-After)"),
     ),
@@ -166,6 +167,10 @@ async fn start_bootstrap(
     use crate::ratelimit::account::{AccountLimiter, CounterKey};
     let neutral = || AuthError::InvalidCredentials;
     let password_key = CounterKey::password(&body.username);
+    // As `/auth/login`: before any counter, place or lookup.
+    if matches!(body.first, Some(StartFactor::Password { .. })) {
+        crate::auth::login::require_password_sign_in(&state.db).await?;
+    }
     // A place for the password check first, before anything is counted or
     // looked up, so a busy answer is the same for every name. A start without
     // a first factor spends the same work; a fresh OIDC sign-in needs none.

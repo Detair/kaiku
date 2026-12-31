@@ -21,6 +21,7 @@
     <string name="auth_login_invalid_credentials">Wrong username or password, or password sign-in is not available for this account. Use a passkey or \'Sign in with phone\', or ask an admin.</string>
     <string name="auth_login_mfa_invalid">That code didn\'t work. If you just used it, wait for the next code and try again.</string>
     <string name="auth_login_banned">This account has been suspended. Ask the server admin.</string>
+    <string name="auth_login_method_off">This way of signing in is switched off on this server. Please use another one.</string>
     <string name="auth_login_failed">Login failed. Please try again.</string>
     <string name="auth_key_on_other_server">This phone is set up as a key for another Kaiku server. Finish that setup, or remove this phone as a key there, before you sign in here.</string>
     <string name="auth_login_already_signed_in">You\'re already signed in. Sign out first to use another account.</string>

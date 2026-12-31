@@ -519,6 +519,8 @@ sequenceDiagram
   {state: expired}`) and TOTP `active` (else 403 `TOTP_UNAVAILABLE`); a wrong or replayed code → 401
   `INVALID_MFA` and counts (section 13). Each 30 s TOTP step is accepted once per account.
 - "I didn't start this" on a password attempt marks the password generation `compromised`.
+- With `auth_methods_allowed.local = false`, `/auth/login` and a bootstrap start with a password
+  answer 403 `AUTH_METHOD_DISABLED` before any counter, place or lookup, the same for every name.
 - `mfa_code` on `/auth/login` → 400 `CLIENT_OUTDATED`. A banned account with a correct password and
   a second step gets 403 `ACCOUNT_BANNED` (coordinator decision, section 15).
 
@@ -1772,6 +1774,7 @@ All errors use the body `{"error": CODE, "message": string}`; listed extra field
 | `INVALID_CREDENTIALS` | 401 | The neutral answer (sign-in, request starts) |
 | `INVALID_MFA` | 401 | Wrong or replayed TOTP code (counts) |
 | `TOTP_UNAVAILABLE` | 403 | No TOTP, TOTP throttled or compromised, or a TOTP step on a QR attempt |
+| `AUTH_METHOD_DISABLED` | 403 | Password sign-in while local accounts are switched off, or a provider flow while provider sign-in is |
 | `TOO_MANY_ATTEMPTS` | 429 | Per-account delay or a v1.0 request limit; `Retry-After` |
 | `CLIENT_OUTDATED` | 400 | A pre-v1.0 request shape (e.g. `mfa_code`, missing `client_challenge`, no desktop header) |
 | `OIDC_CLIENT_OUTDATED` | 400 | An old desktop OIDC start |
