@@ -27,6 +27,7 @@ Tauri 2.0 Rust backend for the Kaiku desktop client. Provides native functionali
 | `tauri.conf.json` | Tauri app config (window size, bundle settings, build commands) |
 | `build.rs` | Tauri build script (generates command bindings) |
 | `src/lib.rs` | Library entry point, AppState definition, command registration |
+| `src/navigation.rs` | Which pages the main window may load (only the app; links open outside) |
 | `src/main.rs` | Binary entry point (calls vc_client::run()) |
 
 ## Subdirectories

@@ -32,6 +32,38 @@ describe("createIsolatedPurifier", () => {
     expect(out).not.toContain("rel=");
   });
 
+  const link = (href: string) => {
+    const a = document.createElement("a");
+    a.setAttribute("href", href);
+    const holder = document.createElement("div");
+    holder.innerHTML = createIsolatedPurifier().sanitize(a.outerHTML, {
+      ALLOWED_TAGS: ["a"],
+      ALLOWED_ATTR: ["href", "target", "rel"],
+    });
+    return holder.querySelector("a")!;
+  };
+
+  it.each([
+    ["HTTPS://example.org/page", "https://example.org/page"],
+    ["HtTp://example.org", "http://example.org/"],
+    ["https:example.org", "https://example.org/"],
+    ["//example.org/page", "https://example.org/page"],
+    ["/\\example.org", "https://example.org/"],
+    ["mailto:anna@example.org", "mailto:anna@example.org"],
+    ["MAILTO:anna@example.org", "mailto:anna@example.org"],
+  ])("opens %s outside the app", (href, address) => {
+    const a = link(href);
+    expect(a.getAttribute("target")).toBe("_blank");
+    expect(a.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(a.getAttribute("href")).toBe(address);
+  });
+
+  it.each(["/channels/1", "#heading", "?tab=1", "page", ""])("keeps %s within the app", (href) => {
+    const a = link(href);
+    expect(a.hasAttribute("target")).toBe(false);
+    expect(a.getAttribute("href") ?? "").toBe(href);
+  });
+
   it("isolates hooks between instances", () => {
     const a = createIsolatedPurifier();
     const b = createIsolatedPurifier();
