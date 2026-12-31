@@ -392,6 +392,9 @@ hash of a code.
 - The app checks for a secure lock screen and a hardware key store **before** anything is scanned
   or typed. Adding a fingerprint later does not invalidate the key; removing the screen lock does,
   and the app then reports `POST /api/approval-devices/{id}/invalidated` (event `key_invalidated`).
+  Only that counts as invalidated: no secure lock screen, or Android's own "permanently invalidated"
+  answer. A key that Android does not find, or any other Keystore error, fails the signature with its
+  own text; nothing is reported and nothing is deleted.
 - **Attestation minimum** (`approvals/devices/attestation.rs`). The claim carries the attestation
   chain (leaf first, at most 8 certificates of at most 8 KiB each). The chain is stored
   **unverified** (verification against Google's roots and revocation list is deferred to v1.x).
@@ -612,7 +615,9 @@ provider was linked since.
 
 The one-time sign-in code lives 60 s, is single use and is useless without the verifier. The old desktop
 `redirect_uri` start answers 400 `OIDC_CLIENT_OUTDATED`; the Android app no longer accepts tokens
-from a deep link.
+from a deep link. It looks at `kaiku://auth/callback` only while a sign-in it started waits, and
+takes one code for it. The callback carries no value of the flow, so the app cannot tell whose
+`error=` it is: it shows the reason and keeps waiting for the code.
 
 ### 7.5 Passkey sign-in (F1) → full
 
@@ -830,6 +835,17 @@ not "absent": until it can be read the app restores no stored session, starts no
 key, and shows one screen with "Try again" and, in plain words, the last resort (Android's "Clear
 storage" for the app; "if this phone is your only key, ask your admin first"). A setup link the app
 was opened with is kept in memory and goes to the setup screen once "Try again" worked.
+
+**The stored session.** Tokens and server address are encrypted under a Keystore key and kept in
+memory once read. A failed read is tried again after 0.1 s and 0.3 s. Only when every try says that
+the data is gone (the value is damaged, or its key does not exist) are the tokens deleted and the
+person asked to sign in again. After any other failure nothing is deleted, and the app shows the same
+kind of screen as for an unreadable key record. A new storage key is made only while nothing encrypted
+is stored. A new session counts as signed in only once it is stored; otherwise it is ended on the server.
+
+**The WebSocket** follows no redirect. Only a close with 1008 after the `authenticate` frame counts as a
+refused session (after three in a row the app signs out the ordinary way); any HTTP answer to the
+upgrade, 401 and 403 included, is a failed connect and is tried again.
 
 The server lists a key device by account and install id (`device_id`), which the app also uses for
 push and keeps outside the key record. The record names the id it was claimed under, and every
