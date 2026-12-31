@@ -133,8 +133,12 @@ private fun SetupFlowSteps(
         when (val u = ui) {
             SetupUi.Opening, SetupUi.Claiming -> Progress(stringResource(R.string.approval_checking))
             is SetupUi.ConfirmServer -> {
-                KeyTitle(stringResource(R.string.setup_title))
-                KeyBody(stringResource(R.string.setup_confirm_server, u.serverName, u.host))
+                // The address first and large: it is what the phone will talk to. The name is only
+                // what that server says about itself.
+                KeyBody(stringResource(R.string.setup_confirm_server))
+                KeyTitle(u.host)
+                if (u.serverName.isNotBlank()) KeyBody(stringResource(R.string.setup_confirm_server_name, u.serverName), secondary = true)
+                u.otherThan?.let { KeyNotice(stringResource(R.string.setup_confirm_server_differs, it), warning = true) }
                 KeyPrimaryButton(stringResource(R.string.setup_confirm_server_yes), onClick = viewModel::confirmServer)
                 KeySecondaryButton(stringResource(R.string.common_cancel), onClick = { viewModel.cancel() })
             }

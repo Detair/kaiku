@@ -141,8 +141,9 @@ import kotlin.coroutines.cancellation.CancellationException
  *    `a lost claim is kept when the key device cannot be asked`,
  *    `a lost claim without its link keeps waiting for its time`]
  * 6. The server. A setup talks to the origin its code was accepted for, with absolute addresses,
- *    and checks its challenges against that origin; it never reads or writes the app's server
- *    address while it runs. The address follows the key only once the key signs in (the device
+ *    and checks its challenges against that origin; it never writes the app's server
+ *    address while it runs, and reads it only to say that a code is for another server.
+ *    The address follows the key only once the key signs in (the device
  *    sign-in sets it), so an abandoned or interrupted setup leaves it as it was, also across a
  *    restart. Every question about a stored setup names the install id it was claimed under
  *    ([StoredKeyDevice.installId]).
@@ -675,7 +676,7 @@ class SetupOwner internal constructor(
             a.serverName = open.serverName
             a.nonce = Base64.getUrlDecoder().decode(open.enrollmentNonce)
             if (pinned == null && a.entry.source != SetupEntry.Source.TICKET) {
-                show(a, SetupUi.ConfirmServer(open.serverName, hostOf(a.origin)))
+                show(a, SetupUi.ConfirmServer(open.serverName, hostOf(a.origin), otherThan = env.configuredOrigin()?.takeIf { it != a.origin }?.let(::hostOf)))
             } else {
                 checkSuitability(a)
             }

@@ -1,5 +1,6 @@
 package io.wolftown.kaiku.domain
 
+import io.wolftown.kaiku.BuildConfig
 import java.net.URI
 import java.net.URLDecoder
 
@@ -33,7 +34,8 @@ enum class ScanMode { SIGN_IN_OR_SETUP, SETUP_ONLY }
 object KaikuPayloads {
     private val TOKEN = Regex("^[A-Za-z0-9_-]{43}$")
     private val VERSION_PATH = Regex("^/v(\\d+)$")
-    private val DEV_HOSTS = setOf("localhost", "127.0.0.1", "[::1]")
+    /** Hosts a code may name without https: a developer's own machine, never in a release build. */
+    private val DEV_HOSTS = if (BuildConfig.DEBUG) setOf("localhost", "127.0.0.1", "[::1]") else emptySet()
 
     fun parse(raw: String): ScanPayload {
         val text = raw.trim()

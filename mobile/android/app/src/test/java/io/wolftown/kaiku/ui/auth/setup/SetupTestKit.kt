@@ -29,6 +29,7 @@ class FakeSetupEnvironment : SetupEnvironment {
     var hasRecord: () -> Boolean = { false }
     override fun pinnedOrigin() = pinFrom?.invoke() ?: pinned
     override fun signedInUserId() = signedInUser
+    override fun configuredOrigin() = stored
     /** The running session's number, as a test wires it (AuthState's session id); null: signed out. */
     var session: () -> Long? = { null }
     override fun sessionGeneration() = session()

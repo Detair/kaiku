@@ -442,8 +442,9 @@
     <string name="approval_mismatch">Something about this sign-in doesn\'t match. Nothing was confirmed.</string>
 
     <!-- Setting up this phone as a key (F5a, F5c, SM2) -->
-    <string name="setup_title">Set up this phone</string>
-    <string name="setup_confirm_server">Set up Kaiku on %1$s (%2$s)?</string>
+    <string name="setup_confirm_server">Set up this phone for the Kaiku server at this address?</string>
+    <string name="setup_confirm_server_name">The server calls itself \"%1$s\".</string>
+    <string name="setup_confirm_server_differs">This is not the server set in this app so far (%1$s). Only go on if you know this address.</string>
     <string name="setup_confirm_server_yes">Yes, set up</string>
     <string name="setup_confirm_subject">Set up Kaiku for %1$s on %2$s?</string>
     <string name="setup_confirm_subject_shown">Shown as %1$s on \"%2$s\"</string>

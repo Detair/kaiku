@@ -27,7 +27,8 @@ import javax.inject.Inject
 
 sealed interface SetupUi {
     data object Opening : SetupUi
-    data class ConfirmServer(val serverName: String, val host: String) : SetupUi
+    /** [otherThan]: the host of the server set in the app, when the code is for another one. */
+    data class ConfirmServer(val serverName: String, val host: String, val otherThan: String? = null) : SetupUi
     data class ScreenLockNeeded(val reason: UnsuitableReason) : SetupUi
     /**
      * [username] is the signed `subject_username` and [host] the pinned origin's host: the
@@ -88,6 +89,8 @@ interface SetupEnvironment {
     /** The origin a session or a key ties the app to; null = unconfigured. */
     fun pinnedOrigin(): String?
     fun signedInUserId(): String?
+    /** The origin of the app's server address, only to say that a code is for another server; null: none set. */
+    fun configuredOrigin(): String?
     /**
      * The running session's own number (a new one for every session installed); null while
      * signed out. A change shows that a session was installed meanwhile.
@@ -100,8 +103,10 @@ interface SetupEnvironment {
 class AndroidSetupEnvironment @Inject constructor(
     private val originPin: OriginPin,
     private val authState: AuthState,
+    private val tokenStorage: TokenStorage,
 ) : SetupEnvironment {
     override fun pinnedOrigin() = originPin.pinned()
+    override fun configuredOrigin() = tokenStorage.getServerUrl()?.let(KaikuPayloads::canonicalOrigin)
     override fun signedInUserId() = (authState.session.value as? AuthSession.LoggedIn)?.userId
     override fun sessionGeneration() = (authState.session.value as? AuthSession.LoggedIn)?.sessionId
     override val deviceLabel: String = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
