@@ -38,9 +38,7 @@
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:launchMode="singleTask"
-            android:taskAffinity="">
-            <!-- No task affinity: another app's activities cannot place themselves in Kaiku's task. -->
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

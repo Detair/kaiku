@@ -160,11 +160,19 @@ fun QrCameraView(onCode: (String) -> Unit, modifier: Modifier = Modifier) {
 internal fun cameraBlocked(granted: Boolean, mayAskAgain: Boolean): Boolean = !granted && !mayAskAgain
 
 private fun openAppSettings(context: Context) {
-    val own = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+    startFirst(
+        { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))) },
+        { context.startActivity(Intent(Settings.ACTION_SETTINGS)) },
+    )
+}
+
+/** Runs the first of [starts] that finds an activity; false when none does (a locked-down phone without settings). */
+internal fun startFirst(vararg starts: () -> Unit): Boolean = starts.any { start ->
     try {
-        context.startActivity(own)
+        start()
+        true
     } catch (_: ActivityNotFoundException) {
-        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+        false
     }
 }
 
