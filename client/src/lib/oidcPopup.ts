@@ -1,5 +1,5 @@
 /**
- * Browser SSO popup helpers shared by the sign-in and register views.
+ * Browser SSO popup helpers of the sign-in view.
  *
  * The popup must be opened synchronously inside the click handler (before any
  * `await`), otherwise popup blockers reject it. It starts blank and is pointed
@@ -34,13 +34,15 @@ export const CLOSE_GRACE_MS = 1000;
  * windows must not be able to inject a login). `onClosedWithoutResult` fires
  * when the popup closed and no message arrived within a short grace period
  * (the callback posts its result and then closes, so the close can be seen
- * first), for example when an IdP severed `window.opener`. At most one of the
- * two callbacks runs. Returns a disposer that stops all listening.
+ * first), for example when an IdP severed `window.opener`. `onError` fires
+ * with the server's code when the callback page reports that the sign-in
+ * failed. At most one of the callbacks runs. Returns a disposer that stops all listening.
  */
 export function watchSsoPopup(opts: {
   popup: Window;
   expectedOrigin: string;
   onResult: (data: OidcCallbackData) => void;
+  onError: (code: string) => void;
   onClosedWithoutResult: () => void;
 }): () => void {
   let settled = false;
@@ -58,6 +60,9 @@ export function watchSsoPopup(opts: {
     if (event.data?.type === "oidc-callback" && typeof event.data.status === "string" && event.data.attempt) {
       stop();
       opts.onResult(event.data as OidcCallbackData);
+    } else if (event.data?.type === "oidc-callback" && typeof event.data.error === "string") {
+      stop();
+      opts.onError(event.data.error);
     }
   };
   const timer = setInterval(() => {

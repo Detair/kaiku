@@ -6,7 +6,6 @@ const mocks = vi.hoisted(() => ({ register: vi.fn(), settings: vi.fn() }));
 
 vi.mock("@/lib/tauri", () => ({
   fetchServerSettings: mocks.settings,
-  oidcAuthorize: vi.fn(),
 }));
 vi.mock("@/stores/auth", async (orig) => ({
   ...(await orig<object>()),
@@ -15,7 +14,6 @@ vi.mock("@/stores/auth", async (orig) => ({
 
 import Register from "../Register";
 import { forgetSignInServer, setSignInServer } from "@/lib/signInServer";
-import { oidcAuthorize } from "@/lib/tauri";
 import { HttpError } from "@/lib/tauri/common";
 
 afterEach(() => {
@@ -89,8 +87,6 @@ describe("Register", () => {
     // The command is plain text, without Markdown backticks.
     expect(screen.getByText(/kaiku-admin setup-code/).textContent).not.toContain("`");
     expect(screen.queryByText("Registration is closed")).toBeNull();
-    // The first account never comes from SSO.
-    expect(screen.queryByText("Sign up with SSO")).toBeNull();
     fireEvent.input(code, { target: { value: " abcd-efgh-ijkl-mnop-qrst " } });
     fireEvent.input(screen.getByTestId("register-username"), { target: { value: "erster" } });
     fireEvent.input(screen.getByTestId("register-password"), { target: { value: "longenough1" } });
@@ -119,6 +115,43 @@ describe("Register", () => {
     expect(await screen.findByText("Registration is closed")).toBeTruthy();
     expect(screen.queryByTestId("register-username")).toBeNull();
     expect(screen.queryByTestId("register-setup-code")).toBeNull();
+  });
+
+  it("offers no sign-up through a provider: it creates no account", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: true,
+      oidc_providers: [{ slug: "sso", display_name: "My IdP", icon_hint: null }],
+      auth_methods: { local: true },
+      registration_policy: "open",
+      setup_code_required: false,
+    });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    expect(await screen.findByTestId("register-username")).toBeTruthy();
+    await waitFor(() => expect(mocks.settings).toHaveBeenCalled());
+    expect(screen.queryByText(/My IdP/)).toBeNull();
+  });
+
+  it("local accounts switched off on a server with accounts: the closed notice and no form", async () => {
+    mocks.settings.mockResolvedValue({
+      oidc_enabled: true,
+      oidc_providers: [{ slug: "sso", display_name: "My IdP", icon_hint: null }],
+      auth_methods: { local: false },
+      registration_policy: "open",
+      setup_code_required: false,
+    });
+    window.history.pushState({}, "", "/register");
+    render(() => (
+      <Router>
+        <Route path="/register" component={Register} />
+      </Router>
+    ));
+    expect(await screen.findByText("Registration is closed")).toBeTruthy();
+    expect(screen.queryByTestId("register-username")).toBeNull();
   });
 
   it("an open server with accounts (or an older server) asks for no setup code", async () => {
@@ -170,31 +203,6 @@ describe("Register: the server before a sign-in (browser)", () => {
     vi.restoreAllMocks();
   });
 
-  /** Start a single sign-on sign-up; the provider never answers. */
-  async function startSso(): Promise<void> {
-    mocks.settings.mockResolvedValue({
-      oidc_enabled: true,
-      oidc_providers: [{ slug: "sso", display_name: "SSO", icon_hint: null }],
-      auth_methods: { local: true },
-      registration_policy: "open",
-      setup_code_required: false,
-    });
-    vi.mocked(oidcAuthorize).mockReturnValue(new Promise(() => {}));
-    vi.spyOn(window, "open").mockReturnValue({
-      close: vi.fn(),
-      closed: false,
-      location: { href: "" },
-    } as unknown as Window);
-    window.history.pushState({}, "", "/register");
-    render(() => (
-      <Router>
-        <Route path="/register" component={Register} />
-      </Router>
-    ));
-    fireEvent.click(await screen.findByText("Sign up with SSO"));
-    await waitFor(() => expect(oidcAuthorize).toHaveBeenCalled());
-  }
-
   it("with a build default and nothing remembered, settings and registration go to the build default", async () => {
     vi.stubEnv("VITE_SERVER_URL", "https://default.example");
     await registerAs("");
@@ -202,19 +210,6 @@ describe("Register: the server before a sign-in (browser)", () => {
     expect(mocks.settings).toHaveBeenCalledWith("https://default.example");
     expect(mocks.settings).not.toHaveBeenCalledWith(window.location.origin);
     expect(mocks.register.mock.calls[0][0]).toBe("https://default.example");
-  });
-
-  it("with a build default and nothing remembered, the single sign-on start goes to the build default", async () => {
-    vi.stubEnv("VITE_SERVER_URL", "https://default.example");
-    await startSso();
-    expect(mocks.settings).toHaveBeenCalledWith("https://default.example");
-    expect(vi.mocked(oidcAuthorize).mock.calls[0][0]).toBe("https://default.example");
-  });
-
-  it("without a build default, the single sign-on start goes to the page's own address", async () => {
-    vi.stubEnv("VITE_SERVER_URL", "");
-    await startSso();
-    expect(vi.mocked(oidcAuthorize).mock.calls[0][0]).toBe(window.location.origin);
   });
 });
 

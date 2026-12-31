@@ -82,8 +82,8 @@ pub async fn find_user_id_by_identity(
 
 /// Insert an external identity row, returning the created record.
 ///
-/// Generic over the executor so it can run on a pool or inside the OIDC
-/// registration transaction. Surfaces a unique-violation error to the caller
+/// Generic over the executor so it can run on a pool or inside the linking
+/// transaction. Surfaces a unique-violation error to the caller
 /// (the `(provider_slug, subject)` and `(user_id, provider_slug)` constraints).
 pub async fn insert_user_identity<'e, E>(
     executor: E,
@@ -187,8 +187,8 @@ pub async fn unlink_identity_tx(
 ///
 /// Such rows got no `user_identities` back-fill (the slug/subject split needs a
 /// colon), so the `(provider_slug, subject)` login lookup can't resolve them.
-/// Expected to be zero — the login flow always writes `{slug}:{subject}`. A
-/// positive count means an operator must reconcile those accounts.
+/// Expected to be zero — accounts made by a provider sign-in (before v1.0) got
+/// `{slug}:{subject}`. A positive count means an operator must reconcile those accounts.
 pub async fn count_unsplittable_oidc_external_ids(pool: &PgPool) -> sqlx::Result<i64> {
     sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM users

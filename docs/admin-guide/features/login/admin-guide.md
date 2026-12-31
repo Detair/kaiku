@@ -122,7 +122,7 @@ first one needs a one-time **server setup code** (not the setup code that sets u
 | What it allows | One registration, whatever the policy and also when local accounts are switched off. That account becomes the system admin; the code is cleared in the same transaction. A registration that fails (validation, database) does not use the code up. Two registrations with the right code at the same moment: one becomes the admin, the other is decided by the policy. |
 | Wrong, expired or missing code | `403 SETUP_CODE_REQUIRED`, the same answer for all three, also when local accounts are switched off. The registration limit per address applies (`RATE_LIMIT_AUTH_REGISTER`, default 5 per 60 seconds). |
 | After the first account | No code is made or needed; the local-accounts switch and the policy decide, and nobody becomes admin by registering. |
-| Single sign-on | A first sign-in through single sign-on never becomes admin. With no account on the server it is refused (`REGISTRATION_DISABLED`), whatever the policy. An installation that uses only single sign-on creates its first account locally with the code and links single sign-on to it afterwards. |
+| Single sign-on | A sign-in through single sign-on never creates an account, whatever the policy: an identity that is linked to no account is refused (`OIDC_ACCOUNT_NOT_FOUND`). People get an account from an admin or by registering, set up their phone or passkey, and then link the provider under Settings. An installation that uses only single sign-on creates its first account locally with the code and links single sign-on to it afterwards. |
 
 If several server instances start at the same time on one database, or the server restarts in a
 loop, each start replaces the stored code: only the **newest stored** code works. After starts that
@@ -819,7 +819,7 @@ The registration answers
 | Error code or symptom | Meaning | What to do |
 |---|---|---|
 | `SETUP_CODE_REQUIRED` (403) | The server has no account and the registration had no valid server setup code | Use the newest code from the log, or `kaiku-admin setup-code`. |
-| `REGISTRATION_DISABLED` (403) on the first single sign-on | The server has no account; the first account is made with the server setup code | Register locally with the code first; link single sign-on afterwards. |
+| `OIDC_ACCOUNT_NOT_FOUND` after a single sign-on ("No Kaiku account is linked to this sign-in") | The provider's identity is linked to no Kaiku account; a sign-in creates none | Create the account (or let the person register), let them set up a phone or passkey, then they link the provider under Settings. |
 | An older desktop app, an old cached web page or the Android app shows only the sign-in on a new server | These do not know the server setup code | Create the first account in a browser at `PUBLIC_URL` with the current web client (reload without cache), or with the current desktop app that signs in to this server. |
 
 ### Sign-in errors members report

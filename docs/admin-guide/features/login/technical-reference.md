@@ -526,7 +526,9 @@ sequenceDiagram
 
 The OIDC callback never creates a session. It creates an `oidc` login attempt and continues as
 7.3 (confirmation QR or TOTP). A passwordless account signed in by OIDC alone gets the neutral
-answer. The start's `client_challenge` becomes the attempt's collection challenge.
+answer. An identity linked to no account is handed back as `OIDC_ACCOUNT_NOT_FOUND` through the
+flow's own channel (`postMessage` `error`, the hand-off page's `error`, `kaiku://…?error=`); nothing
+is stored, and no sign-in creates an account. The start's `client_challenge` becomes the attempt's collection challenge.
 
 ```mermaid
 sequenceDiagram
@@ -1236,8 +1238,8 @@ neither the policy nor the local-accounts switch applies to it. The minute sweep
 whenever there is no account and no valid code. The account becomes the system
 admin and the stored code is cleared in the registration transaction. A missing, wrong or expired
 code is 403 `SETUP_CODE_REQUIRED`. With accounts, `setup_code` is ignored. `GET /api/settings` has
-`setup_code_required: bool`. A first sign-in through single sign-on never grants admin rights and is
-refused with 403 `REGISTRATION_DISABLED` while the server has no account. New servers start with
+`setup_code_required: bool`. A sign-in through single sign-on never creates an
+account. New servers start with
 the policy `closed`.
 
 ## 11. Security events and notices (C28)
@@ -1774,6 +1776,7 @@ All errors use the body `{"error": CODE, "message": string}`; listed extra field
 | `CLIENT_OUTDATED` | 400 | A pre-v1.0 request shape (e.g. `mfa_code`, missing `client_challenge`, no desktop header) |
 | `OIDC_CLIENT_OUTDATED` | 400 | An old desktop OIDC start |
 | `OIDC_HANDOFF_INVALID` | 400 | OIDC one-time code unknown, used, expired or wrong verifier |
+| `OIDC_ACCOUNT_NOT_FOUND` | hand-back | The provider identity is linked to no account |
 | `LOGIN_ATTEMPT_UNKNOWN` | 404 | Unknown attempt or wrong collection secret |
 | `LOGIN_ATTEMPT_NOT_READY` | 409 | Collect before approval |
 | `LOGIN_ATTEMPT_ENDED` | 410 | `{state}`: the attempt ended |

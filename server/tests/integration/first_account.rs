@@ -1,6 +1,6 @@
 //! The first account of a server: a new server starts with registration
-//! closed, the first account needs the one-time setup code, and a first
-//! sign-in through single sign-on never becomes the administrator.
+//! closed, the first account needs the one-time setup code, and a sign-in
+//! through single sign-on never creates an account.
 //!
 //! Run with: `cargo test --test integration first_account`
 
@@ -958,8 +958,8 @@ async fn oidc_with_only_a_bot_left_is_refused(pool: PgPool) {
     .await
     .unwrap();
     let (status, body) = sso_sign_in(&ctx, "sub-after-bot").await;
-    assert_eq!(status, 403, "{body}");
-    assert!(body.contains("REGISTRATION_DISABLED"), "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("OIDC_ACCOUNT_NOT_FOUND"), "{body}");
     let persons: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE NOT is_system AND NOT is_bot")
             .fetch_one(&pool)
@@ -1006,8 +1006,8 @@ async fn oidc_first_user_refused(pool: PgPool) {
     let ctx = setup(&pool).await;
     set_policy(&pool, "open").await;
     let (status, body) = sso_sign_in(&ctx, "sub-first").await;
-    assert_eq!(status, 403, "{body}");
-    assert!(body.contains("REGISTRATION_DISABLED"), "{body}");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("OIDC_ACCOUNT_NOT_FOUND"), "{body}");
     assert_eq!(accounts(&pool).await, 0, "no account was created");
     let admins: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM system_admins")
         .fetch_one(&pool)
@@ -1016,28 +1016,32 @@ async fn oidc_first_user_refused(pool: PgPool) {
     assert_eq!(admins, 0);
 }
 
+/// A sign-in through a provider creates no account, whatever the policy:
+/// an unknown identity gets the reason and nothing is stored.
 #[sqlx::test]
-async fn oidc_new_user_is_never_admin(pool: PgPool) {
+async fn oidc_unknown_identity_creates_no_account(pool: PgPool) {
     let ctx = setup(&pool).await;
-    set_policy(&pool, "open").await;
     create_test_user(&pool).await;
-    let (status, body) = sso_sign_in(&ctx, "sub-second").await;
-    assert_eq!(status, 200, "{body}");
-    let created: Uuid = sqlx::query_scalar(
-        "SELECT user_id FROM user_identities WHERE provider_slug = $1 AND subject = 'sub-second'",
-    )
-    .bind(&ctx.slug)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let admin: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM system_admins WHERE user_id = $1)")
-            .bind(created)
+    for policy in ["open", "closed"] {
+        set_policy(&pool, policy).await;
+        let before = accounts(&pool).await;
+        let (status, body) = sso_sign_in(&ctx, "sub-second").await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"type\":\"oidc-callback\""), "{body}");
+        assert!(
+            body.contains("\"error\":\"OIDC_ACCOUNT_NOT_FOUND\""),
+            "{body}"
+        );
+        assert_eq!(accounts(&pool).await, before, "{policy}");
+        let identities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user_identities")
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert!(
-        !admin,
-        "a sign-in through single sign-on grants no admin rights"
-    );
+        assert_eq!(identities, 0, "{policy}");
+        let attempts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM login_attempts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(attempts, 0, "{policy}");
+    }
 }

@@ -82,37 +82,6 @@ pub async fn insert_local_user(
     Ok(user)
 }
 
-/// Insert a new OIDC user row inside a transaction. Returns `Ok(None)` if
-/// the unique username constraint is violated so the caller can retry with
-/// a suffixed username.
-pub async fn insert_oidc_user(
-    conn: &mut PgConnection,
-    username: &str,
-    display_name: &str,
-    email: Option<&str>,
-    external_id: &str,
-    avatar_url: Option<&str>,
-) -> Result<Option<User>, AuthError> {
-    let result = sqlx::query_as::<_, User>(
-        "INSERT INTO users (username, display_name, email, auth_method, external_id, avatar_url)
-         VALUES ($1, $2, $3, 'oidc', $4, $5)
-         RETURNING *",
-    )
-    .bind(username)
-    .bind(display_name)
-    .bind(email)
-    .bind(external_id)
-    .bind(avatar_url)
-    .fetch_one(conn)
-    .await;
-
-    match result {
-        Ok(user) => Ok(Some(user)),
-        Err(sqlx::Error::Database(ref db_err)) if db_err.is_unique_violation() => Ok(None),
-        Err(e) => Err(AuthError::Database(e)),
-    }
-}
-
 // ============================================================================
 // Sessions
 // ============================================================================

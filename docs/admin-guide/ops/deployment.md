@@ -239,6 +239,10 @@ the desktop app. In your identity provider, register exactly
 as the redirect URI. The desktop app's local `127.0.0.1` address is never sent
 to the provider and does not need to be registered.
 
+A sign-in through a provider never creates an account. Create the account
+yourself (or open registration), let the person set up a phone or passkey, and
+have them link the provider under Settings.
+
 ## Monitoring (Optional)
 
 Start the full monitoring stack alongside core services:

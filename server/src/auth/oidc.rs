@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::LazyLock;
 
 use base64::Engine as _;
 use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
@@ -46,12 +45,6 @@ pub struct OidcUserInfo {
     pub subject: String,
     /// User's email address.
     pub email: Option<String>,
-    /// User's display name.
-    pub name: Option<String>,
-    /// User's preferred username.
-    pub preferred_username: Option<String>,
-    /// User's avatar URL.
-    pub avatar_url: Option<String>,
 }
 
 /// OIDC state stored in Redis during the auth flow.
@@ -114,7 +107,7 @@ pub enum NativeLogin {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum OidcFlowPurpose {
-    /// Log in (or register) with the provider.
+    /// Log in with the provider (an account must be linked already).
     #[default]
     Login,
     /// Link the provider identity to this signed-in user; the session that
@@ -730,15 +723,6 @@ impl OidcProviderManager {
         Ok(OidcUserInfo {
             subject,
             email: body["email"].as_str().map(String::from),
-            name: body["name"].as_str().map(String::from),
-            preferred_username: body["preferred_username"]
-                .as_str()
-                .or_else(|| body["login"].as_str())
-                .map(String::from),
-            avatar_url: body["picture"]
-                .as_str()
-                .or_else(|| body["avatar_url"].as_str())
-                .map(String::from),
         })
     }
 
@@ -772,15 +756,6 @@ impl OidcProviderManager {
         Ok(OidcUserInfo {
             subject: claims.subject().to_string(),
             email: claims.email().map(|e| e.to_string()),
-            name: claims
-                .name()
-                .and_then(|n| n.get(None))
-                .map(|n| n.to_string()),
-            preferred_username: claims.preferred_username().map(|u| u.to_string()),
-            avatar_url: claims
-                .picture()
-                .and_then(|p| p.get(None))
-                .map(|p| p.to_string()),
         })
     }
 
@@ -871,136 +846,4 @@ impl GooglePreset {
     pub const ICON_HINT: &'static str = "chrome";
     pub const ISSUER_URL: &'static str = "https://accounts.google.com";
     pub const SCOPES: &'static str = "openid profile email";
-}
-
-/// Generate a username from OIDC claims.
-///
-/// Priority:
-/// 1. `preferred_username` if valid
-/// 2. `name` normalized
-/// 3. Email local part
-/// 4. `user_{random_6}`
-// Valid username pattern (3-32 chars, lowercase alphanumeric + underscore).
-static VALID_USERNAME: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^[a-z0-9_]{3,32}$").expect("valid regex"));
-
-pub fn generate_username_from_claims(info: &OidcUserInfo) -> String {
-    let valid_pattern = &*VALID_USERNAME;
-
-    // Try preferred_username
-    if let Some(ref username) = info.preferred_username {
-        let normalized = username.to_lowercase().replace('-', "_");
-        if valid_pattern.is_match(&normalized) {
-            return normalized;
-        }
-    }
-
-    // Try name
-    if let Some(ref name) = info.name {
-        let normalized = name
-            .to_lowercase()
-            .replace(' ', "_")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<String>();
-        if valid_pattern.is_match(&normalized) {
-            return normalized;
-        }
-    }
-
-    // Try email local part
-    if let Some(ref email) = info.email {
-        if let Some(local) = email.split('@').next() {
-            let normalized: String = local
-                .to_lowercase()
-                .chars()
-                .map(|c| if c == '.' || c == '-' { '_' } else { c })
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if valid_pattern.is_match(&normalized) {
-                return normalized;
-            }
-        }
-    }
-
-    // Fallback: user_{random_6}
-    let suffix: u32 = rand::rng().random_range(100_000..999_999);
-    format!("user_{suffix}")
-}
-
-/// Append a random suffix to make a username unique.
-///
-/// Truncates the base to ensure the full `_XXXX` suffix always fits within 32 chars.
-pub fn append_collision_suffix(base: &str) -> String {
-    let suffix: u16 = rand::rng().random_range(1000..9999);
-    // Reserve 5 chars for "_XXXX" so the suffix is never truncated
-    let max_base = 32 - 5; // 27
-    let truncated_base = if base.len() > max_base {
-        &base[..max_base]
-    } else {
-        base
-    };
-    format!("{truncated_base}_{suffix}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_generate_username_preferred() {
-        let info = OidcUserInfo {
-            subject: "123".into(),
-            email: Some("test@example.com".into()),
-            name: Some("Test User".into()),
-            preferred_username: Some("testuser".into()),
-            avatar_url: None,
-        };
-        assert_eq!(generate_username_from_claims(&info), "testuser");
-    }
-
-    #[test]
-    fn test_generate_username_name_fallback() {
-        let info = OidcUserInfo {
-            subject: "123".into(),
-            email: Some("test@example.com".into()),
-            name: Some("John Doe".into()),
-            preferred_username: None,
-            avatar_url: None,
-        };
-        assert_eq!(generate_username_from_claims(&info), "john_doe");
-    }
-
-    #[test]
-    fn test_generate_username_email_fallback() {
-        let info = OidcUserInfo {
-            subject: "123".into(),
-            email: Some("jane.doe@example.com".into()),
-            name: None,
-            preferred_username: None,
-            avatar_url: None,
-        };
-        assert_eq!(generate_username_from_claims(&info), "jane_doe");
-    }
-
-    #[test]
-    fn test_generate_username_random_fallback() {
-        let info = OidcUserInfo {
-            subject: "123".into(),
-            email: None,
-            name: None,
-            preferred_username: None,
-            avatar_url: None,
-        };
-        let username = generate_username_from_claims(&info);
-        assert!(username.starts_with("user_"));
-        assert!(username.len() >= 10);
-    }
-
-    #[test]
-    fn test_append_collision_suffix() {
-        let result = append_collision_suffix("testuser");
-        assert!(result.starts_with("testuser_"));
-        assert!(result.len() <= 32);
-    }
 }

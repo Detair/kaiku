@@ -134,6 +134,7 @@ class OidcHandlerTest {
         for ((code, text) in listOf(
             "INVALID_CREDENTIALS" to R.string.auth_login_invalid_credentials,
             "OIDC_CLIENT_OUTDATED" to R.string.auth_login_client_outdated,
+            "OIDC_ACCOUNT_NOT_FOUND" to R.string.auth_sso_account_not_found,
             "SERVICE_UNAVAILABLE" to R.string.errors_server,
             "OIDC_PROVIDER_ERROR" to R.string.auth_login_sso_failed,
         )) {

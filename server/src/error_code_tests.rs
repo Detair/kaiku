@@ -222,6 +222,16 @@ async fn admin_and_auth_codes_are_upper_snake() {
     assert_codes("AuthError", "error", auth).await;
 }
 
+/// The codes a provider flow hands back to the app or the browser page.
+#[test]
+fn provider_flow_codes_are_upper_snake() {
+    use crate::auth::login::FLOW_FAILURE_CODES;
+    assert!(FLOW_FAILURE_CODES.contains(&"OIDC_ACCOUNT_NOT_FOUND"));
+    for code in FLOW_FAILURE_CODES {
+        assert!(is_upper_snake(code), "{code:?}");
+    }
+}
+
 #[tokio::test]
 async fn chat_codes_are_upper_snake() {
     let mut chat = vec![

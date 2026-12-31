@@ -249,6 +249,37 @@ async fn test_no_second_step_is_neutral(pool: PgPool) {
     assert!(!fields.contains_key("code"));
 }
 
+/// An identity linked to no account: the desktop gets the reason on the
+/// hand-off page, Android in its callback, and nobody gets a code.
+#[sqlx::test]
+async fn test_unknown_identity_is_told_apart_from_a_failed_sign_in(pool: PgPool) {
+    let ctx = setup(&pool).await;
+    let (_, fields) = handoff(&ctx, "sub-nobody").await;
+    assert_eq!(
+        fields.get("error").map(String::as_str),
+        Some("OIDC_ACCOUNT_NOT_FOUND")
+    );
+    assert!(!fields.contains_key("code"));
+
+    let resp = client()
+        .get(format!(
+            "{}/auth/oidc/authorize/{}",
+            ctx.server.url, ctx.slug
+        ))
+        .query(&[("client_challenge", CHALLENGE)])
+        .header("x-kaiku-client", "android")
+        .send()
+        .await
+        .expect("authorize");
+    let body: Value = resp.json().await.unwrap();
+    let resp = callback_response(body["url"].as_str().unwrap()).await;
+    let location = resp.headers()["location"].to_str().unwrap().to_string();
+    assert_eq!(
+        location,
+        "kaiku://auth/callback?error=OIDC_ACCOUNT_NOT_FOUND"
+    );
+}
+
 #[sqlx::test]
 async fn test_unknown_code_is_refused(pool: PgPool) {
     let ctx = setup(&pool).await;

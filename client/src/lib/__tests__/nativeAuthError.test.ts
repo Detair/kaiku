@@ -75,6 +75,7 @@ describe("nativeSsoError", () => {
       "OIDC_HANDOFF_INVALID",
       "OIDC_PROVIDER_ERROR",
       "OIDC_EXCHANGE_FAILED",
+      "OIDC_ACCOUNT_NOT_FOUND",
       "IDENTITY_ALREADY_LINKED",
     ]) {
       const err = nativeSsoError(code) as HttpError;
@@ -100,6 +101,7 @@ describe("nativeSsoError", () => {
     );
     expect(text("OIDC_PROVIDER_ERROR")).not.toContain("OIDC_");
     expect(text("OIDC_EXCHANGE_FAILED")).not.toContain("OIDC_");
+    expect(text("OIDC_ACCOUNT_NOT_FOUND")).toContain("link it under Settings");
     expect(text("IDENTITY_ALREADY_LINKED")).toBe(
       "That account is already linked to another Kaiku account.",
     );

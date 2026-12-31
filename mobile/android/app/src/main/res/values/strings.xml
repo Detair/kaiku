@@ -25,6 +25,7 @@
     <string name="auth_key_on_other_server">This phone is set up as a key for another Kaiku server. Finish that setup, or remove this phone as a key there, before you sign in here.</string>
     <string name="auth_login_already_signed_in">You\'re already signed in. Sign out first to use another account.</string>
     <string name="auth_login_sso_failed">SSO login failed.</string>
+    <string name="auth_sso_account_not_found">No Kaiku account is linked to this sign-in. Ask your admin for an account, then link it under Settings.</string>
     <string name="auth_login_server">Signing in to %1$s</string>
     <string name="auth_register_check_retry">Couldn\'t check if you can register. Try again</string>
     <string name="auth_storage_reset">Please sign in again.</string>

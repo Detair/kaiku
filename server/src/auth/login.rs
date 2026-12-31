@@ -21,10 +21,9 @@ use super::login_attempts::types::LoginStep;
 use super::mfa_crypto::{decrypt_mfa_secret, encrypt_mfa_secret};
 use super::middleware::AuthUser;
 use super::oidc::{
-    append_collision_suffix, client_challenge_matches, client_return_url,
-    generate_username_from_claims, handoff_key, is_valid_client_challenge, new_handoff_code,
-    resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcHandoffGrant,
-    OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
+    client_challenge_matches, client_return_url, handoff_key, is_valid_client_challenge,
+    new_handoff_code, resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState,
+    OidcHandoffGrant, OidcUserInfo, OIDC_HANDOFF_TTL_SECS,
 };
 use super::session_issue::SessionClient;
 use super::types::{
@@ -926,16 +925,6 @@ pub async fn oidc_callback(
         }
     };
 
-    // Composite external_id: "{provider_slug}:{subject}". Retained as the
-    // user's primary-identity marker; the authoritative lookup is the
-    // user_identities table keyed by (provider_slug, subject).
-    //
-    // Accounts can now attach additional identities (see handle_identity_link),
-    // so users.external_id only ever holds the *first* identity — it is no
-    // longer the identity-set uniqueness guarantee (user_identities is), and
-    // it carries no UNIQUE constraint (demoted in TD-31).
-    let external_id = format!("{}:{}", flow_state.slug, user_info.subject);
-
     // Link flow: attach this identity to the already-authenticated user instead
     // of logging in or creating an account.
     if let OidcFlowPurpose::Link {
@@ -953,156 +942,17 @@ pub async fn oidc_callback(
         .await;
     }
 
-    // User resolution: resolve the external identity to an account.
-    let existing_user =
+    // Resolve the external identity to an account. A sign-in never creates
+    // one: people get an account from an admin or by registering and link the
+    // provider afterwards. Nothing is stored for an unknown identity.
+    let linked =
         match find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject).await? {
             Some(user_id) => find_user_by_id(&state.db, user_id).await?,
             None => None,
         };
-
-    let user = if let Some(existing) = existing_user {
-        // Existing user — login
-        existing
-    } else {
-        // New user — check registration policy (fail-closed: deny if DB unreachable)
-        let reg_policy_value = db::get_config_value(&state.db, "registration_policy")
-            .await
-            .map_err(|e| {
-                tracing::error!(
-                    error = %e,
-                    provider = %flow_state.slug,
-                    "Failed to read registration_policy config - denying OIDC registration (fail-closed)"
-                );
-                AuthError::Database(e)
-            })?;
-        let reg_policy = reg_policy_value.as_str().ok_or_else(|| {
-            tracing::error!(
-                actual_value = ?reg_policy_value,
-                provider = %flow_state.slug,
-                "registration_policy config value is not a string"
-            );
-            AuthError::Internal("Server configuration error".to_string())
-        })?;
-        if reg_policy != "open" {
-            // Both "closed" and "invite_only" reject OIDC registration
-            // (no mechanism to carry invite tokens through OIDC flow)
-            return Err(AuthError::RegistrationDisabled);
-        }
-
-        // Generate username from claims
-        let base_username = generate_username_from_claims(&user_info);
-
-        let display_name = user_info
-            .name
-            .clone()
-            .unwrap_or_else(|| base_username.clone());
-
-        // Use a transaction so the account check and the user creation are
-        // atomic (a sign-in through single sign-on never grants admin rights).
-        // Retry on username collision (UNIQUE constraint violation).
-        let mut username = base_username;
-        let mut new_user = None;
-        for attempt in 0..5u8 {
-            if attempt > 0 {
-                username = append_collision_suffix(&username);
-            }
-
-            let mut tx = state.db.begin().await.map_err(|e| {
-                tracing::error!(error = %e, "Failed to start OIDC registration transaction");
-                AuthError::Database(e)
-            })?;
-
-            // Lock setup_complete to serialize against a first local registration
-            // (same lock as `register`)
-            queries::lock_setup_complete(&mut tx).await.map_err(|e| {
-                tracing::error!(error = ?e, "Failed to lock setup_complete during OIDC registration");
-                e
-            })?;
-
-            // The first account of a server is made by a local registration
-            // with the setup code, never by a sign-in through single sign-on.
-            if crate::setup::code::no_accounts(&mut tx).await? {
-                return Err(AuthError::RegistrationDisabled);
-            }
-
-            match queries::insert_oidc_user(
-                &mut tx,
-                &username,
-                &display_name,
-                user_info.email.as_deref(),
-                &external_id,
-                user_info.avatar_url.as_deref(),
-            )
-            .await?
-            {
-                Some(user) => {
-                    // Record the external identity (authoritative login key) in
-                    // the same transaction as the user row.
-                    match db::insert_user_identity(
-                        &mut *tx,
-                        user.id,
-                        &flow_state.slug,
-                        &user_info.subject,
-                        user_info.email.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(_) => {}
-                        // Lost a concurrent first-login race: another request
-                        // registered this identity between our pre-loop lookup
-                        // and here. Roll back and fall through to the post-loop
-                        // re-resolve, which logs that account in.
-                        Err(sqlx::Error::Database(ref db_err)) if db_err.is_unique_violation() => {
-                            drop(tx);
-                            break;
-                        }
-                        Err(e) => {
-                            tracing::error!(error = %e, user_id = %user.id, provider = %flow_state.slug, "Failed to record OIDC identity");
-                            return Err(AuthError::Database(e));
-                        }
-                    }
-
-                    tx.commit().await.map_err(AuthError::Database)?;
-
-                    tracing::info!(
-                        user_id = %user.id,
-                        username = %user.username,
-                        provider = %flow_state.slug,
-                        "New user registered via OIDC"
-                    );
-                    new_user = Some(user);
-                    break;
-                }
-                None => {
-                    // Username collision — tx dropped (implicit rollback), retry with suffix
-                    tracing::debug!(username = %username, "Username collision during OIDC registration, retrying");
-                }
-            }
-        }
-
-        match new_user {
-            Some(user) => user,
-            None => {
-                // Either the username-retry loop exhausted, or we lost a
-                // concurrent first-login race for this same identity (the
-                // insert_user_identity unique violation broke out of the loop
-                // above). Re-resolve the identity; if it now exists, log that
-                // account in instead of failing.
-                if let Some(user_id) =
-                    find_user_id_by_identity(&state.db, &flow_state.slug, &user_info.subject)
-                        .await?
-                {
-                    find_user_by_id(&state.db, user_id).await?.ok_or_else(|| {
-                        AuthError::Internal("Identity resolved to a missing user".to_string())
-                    })?
-                } else {
-                    tracing::error!(external_id = %external_id, "Failed to create OIDC user after 5 collision retries");
-                    return Err(AuthError::Internal(
-                        "Username generation failed after retries".to_string(),
-                    ));
-                }
-            }
-        }
+    let Some(user) = linked else {
+        tracing::info!(provider = %flow_state.slug, "OIDC identity is linked to no account");
+        return Ok(flow_failure_response(&flow_state, OIDC_ACCOUNT_NOT_FOUND));
     };
 
     // A banned account cannot start a new session.
@@ -1557,6 +1407,24 @@ async fn handle_identity_link(
 const OIDC_PROVIDER_ERROR: &str = "OIDC_PROVIDER_ERROR";
 /// Generic code: code exchange or user-info lookup with the provider failed.
 const OIDC_EXCHANGE_FAILED: &str = "OIDC_EXCHANGE_FAILED";
+/// The provider identity is linked to no account (a sign-in creates none).
+const OIDC_ACCOUNT_NOT_FOUND: &str = "OIDC_ACCOUNT_NOT_FOUND";
+
+/// Every code a provider flow hands back to where it started (`error`,
+/// `link_error` or `error_code`), for the code tests.
+#[cfg(test)]
+pub const FLOW_FAILURE_CODES: &[&str] = &[
+    OIDC_CLIENT_OUTDATED,
+    OIDC_PROVIDER_ERROR,
+    OIDC_EXCHANGE_FAILED,
+    OIDC_ACCOUNT_NOT_FOUND,
+    "INVALID_CREDENTIALS",
+    "SERVICE_UNAVAILABLE",
+    "IDENTITY_ALREADY_LINKED",
+    super::identities::LINK_SESSION_INVALID,
+    super::identities::ELEVATION_REQUIRED,
+    super::identities::ACCOUNT_BANNED,
+];
 
 /// Hand a failed flow back to its origin with a generic error code (never
 /// provider text). Only used once the flow state has been validated, so the

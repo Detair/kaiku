@@ -1,7 +1,7 @@
 //! OIDC/OAuth2 integration tests.
 //!
-//! Tests for OIDC provider management, secret encryption/decryption,
-//! username generation from claims, and flow state serialization.
+//! Tests for OIDC provider management, secret encryption/decryption and
+//! flow state serialization.
 //!
 //! Each DB test runs against a fresh per-test database provisioned by
 //! `#[sqlx::test]`, so no manual row cleanup is required.
@@ -10,10 +10,9 @@
 
 use sqlx::PgPool;
 use vc_server::auth::oidc::{
-    append_collision_suffix, client_challenge_matches, client_return_url,
-    generate_username_from_claims, is_loopback_client_redirect, is_valid_client_challenge,
-    resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose, OidcFlowState, OidcProviderManager,
-    OidcUserInfo,
+    client_challenge_matches, client_return_url, is_loopback_client_redirect,
+    is_valid_client_challenge, resolve_flow_redirects, FlowRedirectError, OidcFlowPurpose,
+    OidcFlowState, OidcProviderManager,
 };
 
 // ============================================================================
@@ -119,194 +118,6 @@ fn test_decrypt_invalid_data_fails() {
     // Empty string should fail
     let result = manager.decrypt_secret("");
     assert!(result.is_err());
-}
-
-// ============================================================================
-// Username Generation Tests (Unit tests - no database required)
-// ============================================================================
-
-#[test]
-fn test_username_from_preferred_username() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user@example.com".into()),
-        name: Some("Full Name".into()),
-        preferred_username: Some("myuser".into()),
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "myuser");
-}
-
-#[test]
-fn test_username_preferred_with_hyphens_normalized() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: Some("my-cool-user".into()),
-        avatar_url: None,
-    };
-    // Hyphens should be replaced with underscores
-    assert_eq!(generate_username_from_claims(&info), "my_cool_user");
-}
-
-#[test]
-fn test_username_preferred_uppercase_normalized() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: Some("MyUser".into()),
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "myuser");
-}
-
-#[test]
-fn test_username_from_name_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user@example.com".into()),
-        name: Some("John Doe".into()),
-        preferred_username: None,
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "john_doe");
-}
-
-#[test]
-fn test_username_from_name_with_special_chars() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: Some("María García".into()),
-        preferred_username: None,
-        avatar_url: None,
-    };
-    // Non-ASCII chars are filtered out; spaces become underscores
-    let username = generate_username_from_claims(&info);
-    assert!(
-        username
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_'),
-        "Username should only contain [a-z0-9_], got: {username}"
-    );
-}
-
-#[test]
-fn test_username_from_email_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("jane.doe@example.com".into()),
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    assert_eq!(generate_username_from_claims(&info), "jane_doe");
-}
-
-#[test]
-fn test_username_from_email_with_plus() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("user+tag@example.com".into()),
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    // '+' is filtered out, resulting in "usertag"
-    let username = generate_username_from_claims(&info);
-    assert!(username.contains("user"));
-    assert!(username.contains("tag"));
-}
-
-#[test]
-fn test_username_random_fallback() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: None,
-        name: None,
-        preferred_username: None,
-        avatar_url: None,
-    };
-    let username = generate_username_from_claims(&info);
-    assert!(
-        username.starts_with("user_"),
-        "Random fallback should start with 'user_', got: {username}"
-    );
-    assert!(username.len() >= 10);
-}
-
-#[test]
-fn test_username_too_short_preferred_falls_through() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("ok@example.com".into()),
-        name: None,
-        preferred_username: Some("ab".into()), // Too short (< 3 chars)
-        avatar_url: None,
-    };
-    // Should fall through to email
-    let username = generate_username_from_claims(&info);
-    assert_ne!(
-        username, "ab",
-        "Too short preferred_username should be rejected"
-    );
-}
-
-#[test]
-fn test_username_too_long_preferred_falls_through() {
-    let info = OidcUserInfo {
-        subject: "sub-123".into(),
-        email: Some("long@example.com".into()),
-        name: None,
-        preferred_username: Some("a".repeat(33)), // Too long (> 32 chars)
-        avatar_url: None,
-    };
-    let username = generate_username_from_claims(&info);
-    assert!(username.len() <= 32, "Username should be at most 32 chars");
-}
-
-// ============================================================================
-// Collision Suffix Tests
-// ============================================================================
-
-#[test]
-fn test_collision_suffix_format() {
-    let result = append_collision_suffix("testuser");
-    assert!(
-        result.starts_with("testuser_"),
-        "Should start with base + underscore"
-    );
-    // Suffix should be 4 digits
-    let suffix = &result["testuser_".len()..];
-    assert_eq!(suffix.len(), 4, "Suffix should be 4 digits");
-    assert!(
-        suffix.chars().all(|c| c.is_ascii_digit()),
-        "Suffix should be all digits"
-    );
-}
-
-#[test]
-fn test_collision_suffix_unique() {
-    // Generate multiple suffixes and check they're not all the same
-    let results: Vec<String> = (0..10).map(|_| append_collision_suffix("base")).collect();
-    let unique: std::collections::HashSet<&String> = results.iter().collect();
-    assert!(
-        unique.len() > 1,
-        "Multiple collision suffixes should produce different results"
-    );
-}
-
-#[test]
-fn test_collision_suffix_respects_max_length() {
-    let long_base = "a".repeat(30);
-    let result = append_collision_suffix(&long_base);
-    assert!(
-        result.len() <= 32,
-        "Result should be truncated to 32 chars, got {} chars",
-        result.len()
-    );
 }
 
 // ============================================================================
@@ -858,43 +669,6 @@ fn test_client_return_url_selects_desktop_or_browser() {
     assert!(client_return_url(&flow_state_with_client(None)).is_none());
     // A tampered/non-loopback stored value is never used as a return target.
     assert!(client_return_url(&flow_state_with_client(Some("http://evil.com/cb"))).is_none());
-}
-
-// ============================================================================
-// Collision Suffix Truncation Tests
-// ============================================================================
-
-#[test]
-fn test_collision_suffix_always_has_full_suffix() {
-    // Even with a very long base, the _XXXX suffix should always be 5 chars
-    let long_base = "a".repeat(50);
-    let result = append_collision_suffix(&long_base);
-    assert!(
-        result.len() <= 32,
-        "Should be at most 32 chars, got {}",
-        result.len()
-    );
-
-    // The suffix should always be _XXXX (5 chars)
-    let underscore_pos = result.rfind('_').expect("Should contain underscore");
-    let suffix = &result[underscore_pos + 1..];
-    assert_eq!(
-        suffix.len(),
-        4,
-        "Suffix should always be 4 digits, got: {suffix}"
-    );
-    assert!(
-        suffix.chars().all(|c| c.is_ascii_digit()),
-        "Suffix should be all digits, got: {suffix}"
-    );
-}
-
-#[test]
-fn test_collision_suffix_short_base_unchanged() {
-    let result = append_collision_suffix("user");
-    // "user" (4) + "_" (1) + "XXXX" (4) = 9, well under 32
-    assert!(result.starts_with("user_"));
-    assert_eq!(result.len(), 9);
 }
 
 // ============================================================================

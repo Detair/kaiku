@@ -1,64 +1,26 @@
-import { Component, createSignal, createResource, Show, For, onCleanup } from "solid-js";
+import { Component, createSignal, createResource, Show, onCleanup } from "solid-js";
 import { A, useNavigate, useSearchParams } from "@solidjs/router";
 import { register, authState, beginSignInChoice, clearError } from "@/stores/auth";
-import { cancelAttempt, fetchServerSettings, oidcAuthorize } from "@/lib/tauri";
-import { decodeLoginStep, type LoginStep, type OidcProvider } from "@/lib/types";
-import { applyLoginStep, setFlowServer } from "@/stores/loginFlow";
-import { KeyRound, ShieldAlert } from "lucide-solid";
-import { Github, Chrome } from "@/components/icons/BrandIcons";
+import { fetchServerSettings } from "@/lib/tauri";
+import { ShieldAlert } from "lucide-solid";
 import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
-import { HttpError, isTauri } from "@/lib/tauri/common";
-import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
+import { HttpError } from "@/lib/tauri/common";
 import { safeReturnUrl } from "@/lib/returnUrl";
-import { errorText, SSO_ERRORS } from "@/i18n/errors";
+import { errorText } from "@/i18n/errors";
 import { REGISTER_ERRORS, REGISTER_STATUS_ERRORS } from "@/lib/authErrors";
 import { resolveSignInServer } from "@/lib/signInServer";
-
-/** Map icon_hint to a Lucide icon component. */
-function providerIcon(hint: string | null) {
-  switch (hint) {
-    case "github":
-      return Github;
-    case "chrome":
-    case "google":
-      return Chrome;
-    default:
-      return KeyRound;
-  }
-}
 
 const Register: Component = () => {
   document.title = `${t("auth.register.pageTitle")} | Kaiku`;
   onCleanup(() => { document.title = "Kaiku"; });
   const navigate = useNavigate();
-  // SSO popup watcher: ends with the view so a late result cannot act on a dead page.
-  let stopWatching: (() => void) | undefined;
-  let ssoPopup: Window | null = null;
-  // The popup closed without reporting back: offer a reload (see reloadAfterSsoPopup).
-  const [popupClosed, setPopupClosed] = createSignal(false);
   let disposed = false;
-  const dismissPopupClosed = () => {
-    setPopupClosed(false);
-    setOidcLoading(null);
-  };
-  /** The SSO flow of the current choice (desktop: cancels the Rust wait). */
-  let oidcCtl: AbortController | undefined;
-  onCleanup(() => {
-    disposed = true;
-    oidcCtl?.abort();
-    stopWatching?.();
-    ssoPopup?.close();
-  });
+  onCleanup(() => { disposed = true; });
   const [searchParams] = useSearchParams();
-  /** The sign-in page keeps the return URL (an SSO sign-up confirms there). */
-  const loginPath = () => {
-    const back = safeReturnUrl(searchParams.returnUrl);
-    return back ? `/login?returnUrl=${encodeURIComponent(back)}` : "/login";
-  };
   // The server the sign-in page talks to (on the desktop also the native
-  // override): the settings, the registration and the SSO start all go there.
+  // override): the settings and the registration both go there.
   const [serverChoice] = createResource(() => resolveSignInServer());
   const serverUrl = () => serverChoice() ?? "";
   const [username, setUsername] = createSignal("");
@@ -70,7 +32,6 @@ const Register: Component = () => {
   /** The server refused a registration for the missing setup code. */
   const [codeAsked, setCodeAsked] = createSignal(false);
   const [localError, setLocalError] = createSignal("");
-  const [oidcLoading, setOidcLoading] = createSignal<string | null>(null);
 
   const [settings] = createResource(serverChoice, async (url) => {
     if (!url.trim()) return null;
@@ -129,8 +90,8 @@ const Register: Component = () => {
       return;
     }
 
-    // Registering is a choice too: a running SSO sign-up is stale now, and
-    // this one is once the user picks SSO or leaves.
+    // Registering is a choice too: any other one is stale now, and this one
+    // is once the user leaves.
     const choice = beginSignInChoice();
     const stale = () => disposed || !choice.isCurrent();
     try {
@@ -171,119 +132,11 @@ const Register: Component = () => {
     }
   };
 
-  const handleOidcRegister = async (provider: OidcProvider) => {
-    setLocalError("");
-    clearError();
-
-    // One choice at a time: the result of an SSO sign-up the user left
-    // (another choice, or this page went away) is never applied, and its
-    // attempt is cancelled.
-    const server = serverUrl();
-    if (!server) {
-      setLocalError(t("auth.register.ssoFailed"));
-      return;
-    }
-    const choice = beginSignInChoice();
-    oidcCtl?.abort();
-    const ctl = new AbortController();
-    oidcCtl = ctl;
-    choice.signal.addEventListener("abort", () => ctl.abort(), { once: true });
-    const stale = () => disposed || ctl.signal.aborted || !choice.isCurrent();
-    const dropStale = (attemptId: string) => {
-      void cancelAttempt(attemptId).catch(() => undefined);
-    };
-
-    // Browser: open the popup inside the click, before any await, or popup
-    // blockers reject it. It is pointed at the provider once the server answers.
-    stopWatching?.();
-    const popup = isTauri() ? null : openBlankSsoPopup("oidc-register");
-    ssoPopup = popup;
-    if (!isTauri() && !popup) {
-      setLocalError(t("auth.register.popupBlocked"));
-      return;
-    }
-    setOidcLoading(provider.slug);
-    ctl.signal.addEventListener(
-      "abort",
-      () => {
-        stopWatching?.();
-        popup?.close();
-        if (oidcLoading() === provider.slug) setOidcLoading(null);
-      },
-      { once: true },
-    );
-
-    try {
-      const result = await oidcAuthorize(server, provider.slug, ctl.signal);
-
-      if (result.mode === "tauri") {
-        if (stale()) {
-          dropStale(result.step.attempt.attempt_id);
-          return;
-        }
-        // Tauri: the SSO sign-in is confirmed on the sign-in page (C27, F3).
-        setFlowServer(server);
-        applyLoginStep(result.step, "oidc", server, choice);
-        setOidcLoading(null);
-        navigate(loginPath(), { replace: true });
-        return;
-      }
-
-      // The view went away while the server answered: start nothing.
-      if (stale()) {
-        popup?.close();
-        return;
-      }
-
-      // Browser: send the popup to the provider and wait for its callback
-      const expectedOrigin = new URL(server).origin;
-      stopWatching = watchSsoPopup({
-        popup: popup!,
-        expectedOrigin,
-        onResult: (data) => {
-          // The callback carries the next sign-in step (C27), never a token.
-          setOidcLoading(null);
-          let step: LoginStep;
-          try {
-            step = decodeLoginStep(data);
-          } catch (err) {
-            setLocalError(errorText(err, "auth.register.ssoFailed", SSO_ERRORS.byCode));
-            return;
-          }
-          if (stale()) {
-            dropStale(step.attempt.attempt_id);
-            return;
-          }
-          setFlowServer(server);
-          applyLoginStep(step, "oidc", server, choice);
-          navigate(loginPath(), { replace: true });
-        },
-        onClosedWithoutResult: () => {
-          // Closed by the user, or the callback lost its opener (IdP with
-          // COOP) after the sign-in already set the refresh cookie.
-          if (!stale()) setPopupClosed(true);
-        },
-      });
-      popup!.location.href = result.authUrl;
-    } catch (err) {
-      stopWatching?.();
-      popup?.close();
-      if (stale()) return;
-      setLocalError(errorText(err, "auth.register.ssoFailed", SSO_ERRORS.byCode));
-      setOidcLoading(null);
-    }
-  };
-
   /** The server has no account yet (its settings say so, or it refused a
    *  registration for the code, also when the settings could not be read):
    *  the first one needs the server setup code, whatever the policy and the
-   *  local-accounts switch (and never comes from SSO). */
+   *  local-accounts switch. */
   const needsSetupCode = () => settings()?.setup_code_required === true || codeAsked();
-
-  const isClosed = () => {
-    const s = settings();
-    return s?.registration_policy === "closed" && !needsSetupCode();
-  };
 
   const showLocalRegister = () => {
     const s = settings();
@@ -292,15 +145,9 @@ const Register: Component = () => {
     );
   };
 
-  const showOidc = () => {
-    const s = settings();
-    return (
-      s?.oidc_enabled &&
-      s.oidc_providers.length > 0 &&
-      s.registration_policy !== "closed" &&
-      !needsSetupCode()
-    );
-  };
+  /** Local accounts are the only way to register: a sign-in through a
+   *  provider creates no account (it is linked under Settings afterwards). */
+  const isClosed = () => !showLocalRegister();
 
   const error = () => localError() || authState.error;
 
@@ -331,61 +178,6 @@ const Register: Component = () => {
               </p>
             </div>
           </div>
-        </Show>
-
-        {/* SSO Buttons */}
-        <Show when={showOidc()}>
-          <div class="space-y-2 mb-4">
-            <For each={settings()!.oidc_providers}>
-              {(provider) => {
-                const Icon = providerIcon(provider.icon_hint);
-                return (
-                  <button
-                    type="button"
-                    class="w-full flex items-center justify-center gap-3 px-4 py-2.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-text-primary text-sm font-medium transition-colors"
-                    disabled={authState.isLoading || !!oidcLoading()}
-                    onClick={() => handleOidcRegister(provider)}
-                  >
-                    <Show
-                      when={oidcLoading() !== provider.slug}
-                      fallback={
-                        <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      }
-                    >
-                      <Icon class="w-4 h-4" />
-                    </Show>
-                    {t("auth.register.signUpWith", { provider: provider.display_name })}
-                  </button>
-                );
-              }}
-            </For>
-          </div>
-            <Show when={popupClosed()}>
-              <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary" role="status">
-                <span>{t("auth.register.popupClosed")}</span>
-                <span class="flex shrink-0 gap-3">
-                  <button type="button" class="underline" onClick={reloadAfterSsoPopup}>
-                    {t("auth.register.reload")}
-                  </button>
-                  <button type="button" class="underline" onClick={dismissPopupClosed}>
-                    {t("common.cancel")}
-                  </button>
-                </span>
-              </div>
-            </Show>
-
-          <Show when={showLocalRegister()}>
-            <div class="relative my-5">
-              <div class="absolute inset-0 flex items-center">
-                <div class="w-full border-t border-white/10" />
-              </div>
-              <div class="relative flex justify-center text-xs">
-                <span class="bg-background-secondary px-3 text-text-muted">
-                  {t("auth.register.or")}
-                </span>
-              </div>
-            </div>
-          </Show>
         </Show>
 
         {/* Local Registration Form */}
@@ -546,17 +338,6 @@ const Register: Component = () => {
               </Show>
             </button>
           </form>
-        </Show>
-
-        {/* Error display when no local form */}
-        <Show when={!showLocalRegister() && !isClosed() && error()}>
-          <div
-            role="alert"
-            class="p-3 rounded-md text-sm"
-            style={{"background-color":"var(--color-error-bg)","border":"1px solid var(--color-error-border)","color":"var(--color-error-text)"}}
-          >
-            {error()}
-          </div>
         </Show>
 
         <p class="flex justify-center gap-1 text-sm text-text-secondary mt-4">

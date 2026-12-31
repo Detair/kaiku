@@ -197,7 +197,7 @@ A self-hosted voice and text chat platform for gaming communities, optimized for
 **Context:** Integration of local users and SSO users.
 
 **Decision:** "Unified Identity with Local Profile"
-- JIT (Just-in-Time) provisioning for SSO users
+- JIT (Just-in-Time) provisioning for SSO users (**superseded in v1.0:** a sign-in through a provider creates no account; the account comes first and the provider is linked to it)
 - All users have local profile in the system
 - Configurable attribute mapping
 - Optional: Identity linking (local ↔ SSO)

@@ -13,17 +13,20 @@ const msg = (source: unknown) =>
 describe("watchSsoPopup", () => {
   let popup: { closed: boolean };
   let onResult: ReturnType<typeof vi.fn<(d: unknown) => void>>;
+  let onError: ReturnType<typeof vi.fn<(code: string) => void>>;
   let onClosed: ReturnType<typeof vi.fn<() => void>>;
   let dispose: () => void;
   beforeEach(() => {
     vi.useFakeTimers();
     popup = { closed: false };
     onResult = vi.fn();
+    onError = vi.fn();
     onClosed = vi.fn();
     dispose = watchSsoPopup({
       popup: popup as unknown as Window,
       expectedOrigin: ORIGIN,
       onResult,
+      onError,
       onClosedWithoutResult: onClosed,
     });
   });
@@ -81,6 +84,25 @@ describe("watchSsoPopup", () => {
     expect(onClosed).toHaveBeenCalledTimes(1);
     window.dispatchEvent(msg(popup));
     expect(onResult).not.toHaveBeenCalled();
+  });
+
+  it("reports the code of a failed sign-in once, only from the popup", () => {
+    const failed = (source: unknown) =>
+      new MessageEvent("message", {
+        origin: ORIGIN,
+        source: source as MessageEventSource,
+        data: { type: "oidc-callback", status: "error", error: "OIDC_ACCOUNT_NOT_FOUND" },
+      });
+    window.dispatchEvent(failed({}));
+    expect(onError).not.toHaveBeenCalled();
+    window.dispatchEvent(failed(popup));
+    window.dispatchEvent(failed(popup));
+    popup.closed = true;
+    vi.advanceTimersByTime(5000);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledWith("OIDC_ACCOUNT_NOT_FOUND");
+    expect(onResult).not.toHaveBeenCalled();
+    expect(onClosed).not.toHaveBeenCalled();
   });
 
   it("stops everything when disposed", () => {
