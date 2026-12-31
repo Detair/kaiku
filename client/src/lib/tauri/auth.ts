@@ -14,6 +14,7 @@ import type {
 import { codeIs, messageHasCode } from "@/lib/errorCode";
 import { decodeLoginStep, type LoginStep, type RegistrationStarted } from "../types/login";
 import {
+  abandonNativeRestore,
   browserState,
   clearBrowserTokens,
   expireNativeSession,
@@ -313,14 +314,12 @@ export function forgetEndedSession(): void {
 }
 
 /**
- * The person signs in instead of waiting for the restore. Desktop: Rust then
- * installs nothing a restore still brings. (In a browser the late answer of a
+ * The person signs in instead of waiting for the restore. Desktop: whatever it
+ * has brought or still brings is dropped. (In a browser the late answer of a
  * refresh gives way by itself.)
  */
 export async function abandonRestore(): Promise<void> {
-  if (!isTauri()) return;
-  const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("abandon_restore");
+  if (isTauri()) await abandonNativeRestore();
 }
 
 export async function getCurrentUser(): Promise<SessionRestoreResult> {

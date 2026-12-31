@@ -33,6 +33,15 @@ describe("stored server URL in browser mode", () => {
     expect(getServerUrl()).toBe("");
   });
 
+  it("the server address never ends in a slash", async () => {
+    expect(await loadServerUrl(`${window.location.origin}/`)).toBe(window.location.origin);
+    tauriMode.on = true;
+    expect(await loadServerUrl("https://chat.example.com/kaiku/")).toBe("https://chat.example.com/kaiku");
+    const { browserState, getServerUrl } = await import("../tauri/common");
+    browserState.serverUrl = "https://chat.example.com/";
+    expect(getServerUrl()).toBe("https://chat.example.com");
+  });
+
   it("ignores a stored URL from another origin", async () => {
     expect(await loadServerUrl("https://old.example.com")).toBe(window.location.origin);
   });

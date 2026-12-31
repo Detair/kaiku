@@ -12,9 +12,11 @@ const LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
 /**
  * The one rule for server addresses in the desktop app: https, or http to this
- * computer. Rust has the same (`normalize_server_url`).
+ * computer; never the app's own address on Windows. Rust has the same
+ * (`is_allowed_server`).
  */
 function mayTalkTo(url: URL): boolean {
+  if (url.hostname.replace(/\.+$/, "") === "tauri.localhost") return false;
   return url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname));
 }
 
@@ -32,22 +34,31 @@ function hasUserInfo(text: string): boolean {
 }
 
 /**
- * `mayTalkTo` for an address that was stored or configured, not typed: no
- * query, fragment or user info either.
+ * The one spelling of an address that was stored or configured, `null` if it
+ * is none the app may talk to: scheme and host in lower case, no default port,
+ * no trailing slash. A path and a trailing dot of the host stay; a query, a
+ * fragment and user info are refused. The same as `normalize_server_url` in
+ * Rust, which names stored logins after it.
  */
-export function isAllowedServerAddress(address: string): boolean {
+export function canonicalServerAddress(address: string): string | null {
   const text = address.trim();
-  if (hasOddCharacters(text) || hasUserInfo(text) || /[?#]/.test(text)) return false;
+  if (hasOddCharacters(text) || hasUserInfo(text) || /[?#]/.test(text)) return null;
   try {
-    return mayTalkTo(new URL(text));
+    const url = new URL(text);
+    return mayTalkTo(url) ? `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}` : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
+export function isAllowedServerAddress(address: string): boolean {
+  return canonicalServerAddress(address) !== null;
+}
+
 /**
- * What a person typed, in the one spelling Rust uses too: scheme and host in
- * lower case, no default port, no trailing slash.
+ * What a person typed or pasted, cut down to the server: unlike a stored
+ * address it loses its path (often that of a page) and a trailing dot. The
+ * result is in the one spelling of `canonicalServerAddress`.
  */
 export function normalizeServerAddress(input: string): ServerAddress {
   const text = input.trim();

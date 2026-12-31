@@ -55,7 +55,11 @@ clipboard.
 - **A sign-in wins over a restore:** `abandon_restore` (the person chose to sign
   in) and every sign-in that has its tokens keep a restore still running from
   installing its session. If its server answers late, that session is ended
-  there and its entry removed.
+  there and its entry removed. A restored session that has no profile yet goes
+  at once with `abandon_restore`: from memory, from the keyring and, in the
+  background, at its server; a renewal under way does not bring it back.
+  Known limit: a sign-in waits up to 10 s for an answer that the old server
+  still owes.
 - **A stored login that was never restored** (its server did not answer at the
   start) ends when another sign-in is stored: its entry goes at once, and its
   own server is asked to end the session in the background. If the keyring
@@ -65,9 +69,11 @@ clipboard.
   `localhost`, `127.0.0.1` and `[::1]`, refuses a query, a fragment, user info
   and control characters, and returns one spelling (lower case, no default port,
   no trailing slash); the webview has the same rule in `lib/serverAddress.ts`.
+  A path and a trailing dot of the host stay; `tauri.localhost` is refused.
   Keyring entries are named after the address, so one that is already spelled
-  that way must stay as it is. A stored login for another address needs a new
-  sign-in.
+  that way must stay as it is. One stored under another spelling (a trailing
+  slash) is found under it, used in the one spelling and moved at the next
+  write. A stored login for a refused address needs a new sign-in.
 - **Keyring failures are said:** a renewed login that cannot be stored removes
   the old entry and emits `auth:not_remembered` once; a restore that cannot read
   the keyring answers `error_reason: "keyring_unavailable"`.

@@ -71,6 +71,57 @@ describe("native auth", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
+  it("nothing of a restore that was given up is taken, a sign-in after it is", async () => {
+    let refreshed!: (event: { payload: unknown }) => void;
+    listenMock.mockImplementation(async (name: string, handler: typeof refreshed) => {
+      if (name === "auth:token_refreshed") refreshed = handler;
+      return () => {};
+    });
+    await common.initNativeAuthEvents();
+    let current: unknown = info("restored");
+    let dropped!: () => void;
+    let release!: () => void;
+    let hold: Promise<void> | null = null;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "abandon_restore") {
+        await new Promise<void>((resolve) => (dropped = resolve));
+        current = null;
+      }
+      if (cmd === "get_auth_info") {
+        const answer = current;
+        await hold;
+        return answer;
+      }
+      return null;
+    });
+    await common.loadNativeAuthInfo();
+    expect(common.getAccessToken()).toBe("restored");
+
+    // Asked before the person gave up, answered after.
+    hold = new Promise((resolve) => (release = resolve));
+    const early = common.loadNativeAuthInfo();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(2));
+    const givenUp = auth.abandonRestore();
+    expect(common.getAccessToken()).toBeNull();
+    release();
+    expect(await early).toBeNull();
+    refreshed({ payload: info("renewed") });
+    expect(common.getAccessToken()).toBeNull();
+
+    // Asked while Rust still drops it.
+    const later = common.loadNativeAuthInfo();
+    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("abandon_restore"));
+    dropped();
+    await givenUp;
+    expect(await later).toBeNull();
+
+    current = info("signed-in");
+    await common.loadNativeAuthInfo();
+    expect(common.getAccessToken()).toBe("signed-in");
+    refreshed({ payload: info("signed-in-2") });
+    expect(common.getAccessToken()).toBe("signed-in-2");
+  });
+
   it("collect in native mode returns AuthResult and caches auth info", async () => {
     const result = {
       user: { id: "u1", username: "alice" },

@@ -260,29 +260,32 @@ impl SessionManager {
         }
     }
 
-    fn request_secret(&self) -> Result<(String, Zeroizing<String>), SessionError> {
+    /// The open request's server, normalized, the spelling its entry is named
+    /// after (the next request is stored under the normalized one) and its
+    /// secret.
+    fn request_secret(&self) -> Result<(String, String, Zeroizing<String>), SessionError> {
         // A keyring failure is a stable code, never the backend's own text.
         let keyring = |e: super::store::StoreError| {
             warn!(error = %e, "Could not read the account-request secret from the OS keyring");
             keyring_unavailable()
         };
-        let base = self
+        let entry = self
             .store
             .load_secret(REQUEST_SERVER_ENTRY)
             .map_err(keyring)?
             .ok_or_else(no_secret)?;
-        if normalize_server_url(&base).is_err() {
+        let Ok(base) = normalize_server_url(&entry) else {
             // Nothing may be sent there, so the request cannot be followed.
             warn!("The stored account request names an unusable server; forgetting it");
-            self.forget_request_secret(&base);
+            self.forget_request_secret(&entry);
             return Err(no_secret());
-        }
+        };
         let secret = self
             .store
-            .load_secret(&request_entry(&base))
+            .load_secret(&request_entry(&entry))
             .map_err(keyring)?
             .ok_or_else(no_secret)?;
-        Ok((base, Zeroizing::new(secret)))
+        Ok((base, entry, Zeroizing::new(secret)))
     }
 
     /// The ticket's server and value: held in memory, or after a restart
@@ -311,11 +314,14 @@ impl SessionManager {
         let Some(raw) = raw.map(Zeroizing::new) else {
             return Ok(None);
         };
-        let usable = serde_json::from_str::<StoredTicket>(&raw).ok().filter(|t| {
-            // The upper bound catches a clock that was set back.
-            let left = t.expires_at_ms.saturating_sub(now_ms());
-            left > 0 && left <= ticket_ttl_ms() && normalize_server_url(&t.server_url).is_ok()
-        });
+        let usable = serde_json::from_str::<StoredTicket>(&raw)
+            .ok()
+            .and_then(|mut t| {
+                // The upper bound catches a clock that was set back.
+                let left = t.expires_at_ms.saturating_sub(now_ms());
+                t.server_url = normalize_server_url(&t.server_url).ok()?;
+                (left > 0 && left <= ticket_ttl_ms()).then_some(t)
+            });
         if usable.is_none() {
             self.clear_stored_ticket();
         }
@@ -532,14 +538,14 @@ impl SessionManager {
         body: Option<Value>,
     ) -> Result<Value, SessionError> {
         let verb = allowed(kind, method, path).ok_or_else(path_not_allowed)?;
-        let (base, secret, header) = match kind {
+        let (base, entry, secret, header) = match kind {
             PreSessionKind::Request => {
-                let (base, secret) = self.request_secret()?;
-                (base, secret, "x-kaiku-request-secret")
+                let (base, entry, secret) = self.request_secret()?;
+                (base, entry, secret, "x-kaiku-request-secret")
             }
             PreSessionKind::Ticket => {
                 let (base, secret) = self.ticket()?;
-                (base, secret, "x-kaiku-ticket")
+                (base, TICKET_ENTRY.to_string(), secret, "x-kaiku-ticket")
             }
         };
         let mut request = self
@@ -565,7 +571,7 @@ impl SessionManager {
             if (gone && is_resource_route(kind, path))
                 || (kind == PreSessionKind::Ticket && ticket_invalid)
             {
-                self.forget(kind, &base);
+                self.forget(kind, &entry);
             }
             return Err(error);
         }
@@ -589,15 +595,16 @@ impl SessionManager {
             }
         };
         if ended {
-            self.forget(kind, &base);
+            self.forget(kind, &entry);
         }
         Ok(answer)
     }
 
-    /// Drop the secret `kind` names (request secret for `base`, or the ticket).
-    fn forget(&self, kind: PreSessionKind, base: &str) {
+    /// Drop the secret `kind` names (the request secret stored for the server
+    /// spelled `entry`, or the ticket).
+    fn forget(&self, kind: PreSessionKind, entry: &str) {
         match kind {
-            PreSessionKind::Request => self.forget_request_secret(base),
+            PreSessionKind::Request => self.forget_request_secret(entry),
             PreSessionKind::Ticket => self.forget_ticket(),
         }
     }
@@ -1254,6 +1261,62 @@ mod tests {
             .unwrap();
         assert!(!m.has_ticket());
         assert!(store.load_secret(TICKET_ENTRY).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn secrets_stored_with_a_trailing_slash_go_to_the_normalized_address() {
+        let server = MockServer::start().await;
+        let spelled = format!("{}/", server.uri());
+        Mock::given(method("GET"))
+            .and(path("/auth/account-requests/current"))
+            .and(header("x-kaiku-request-secret", "s-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(request("completed")))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/auth/registration"))
+            .and(header("x-kaiku-ticket", "t-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"bound": false})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let store = Arc::new(MemoryTokenStore::new());
+        store.save_secret(REQUEST_SERVER_ENTRY, &spelled).unwrap();
+        store.save_secret(&request_entry(&spelled), "s-1").unwrap();
+        let ticket =
+            json!({"server_url": spelled, "ticket": "t-1", "expires_at_ms": now_ms() + 60_000});
+        store
+            .save_secret(TICKET_ENTRY, &ticket.to_string())
+            .unwrap();
+        let m = manager(&store);
+
+        for (kind, route) in [
+            (PreSessionKind::Request, "/auth/account-requests/current"),
+            (PreSessionKind::Ticket, "/auth/registration"),
+        ] {
+            m.pre_session_request(kind, "GET", route, None)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(m.pending_registration(), Some(server.uri()));
+        // The finished request goes under the spelling it was stored with.
+        let entry = store.load_secret(&request_entry(&spelled)).unwrap();
+        assert!(entry.is_none());
+    }
+
+    #[tokio::test]
+    async fn no_request_starts_when_its_secret_could_not_be_removed_again() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryTokenStore::new());
+        store.set_fail_clear(true);
+        let err = manager(&store)
+            .account_request_start(&server.uri(), json!({"username": "alice"}))
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "KEYRING_UNAVAILABLE");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

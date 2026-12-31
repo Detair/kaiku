@@ -10,7 +10,7 @@
 
 import { isTauri as coreIsTauri } from "@tauri-apps/api/core";
 import { codeIs } from "../errorCode";
-import { isAllowedServerAddress } from "../serverAddress";
+import { canonicalServerAddress } from "../serverAddress";
 import type { User } from "../types";
 
 // ============================================================================
@@ -430,7 +430,7 @@ export function isSessionRestoreBlocked(): boolean {
  */
 export function resolveStoredServerUrl(stored: string | null, fallback: string): string {
   if (!stored) return fallback;
-  if (isTauri()) return isAllowedServerAddress(stored) ? stored : fallback;
+  if (isTauri()) return canonicalServerAddress(stored) ?? fallback;
   if (import.meta.env.VITE_SERVER_URL) return stored;
   try {
     if (new URL(stored).origin !== window.location.origin) return fallback;
@@ -501,8 +501,26 @@ let nativeExpiryReason: "expired" | "reused" | null = null;
 /** localStorage: the server the desktop app used last (it survives a sign-out). */
 export const LAST_SERVER_KEY = "kaiku:last-server";
 
+/**
+ * The restore was given up for a sign-in: what Rust still says about its
+ * session is not taken, until a later `get_auth_info` names another one.
+ */
+let restoreGivenUp = false;
+/** Settles once Rust has dropped the session of the given-up restore. */
+let givingUpRestore: Promise<void> = Promise.resolve();
+
+/** Native mode: forget the session of a restore the person gave up, here and in Rust. */
+export function abandonNativeRestore(): Promise<void> {
+  setNativeAuthInfo(null);
+  restoreGivenUp = true;
+  const told = import("@tauri-apps/api/core").then(({ invoke }) => invoke<void>("abandon_restore"));
+  givingUpRestore = told.catch(() => undefined);
+  return told;
+}
+
 /** Cache (or clear) the auth info handed out by the Rust session. */
 export function setNativeAuthInfo(info: NativeAuthInfo | null): void {
+  if (info && restoreGivenUp) return;
   nativeAuthInfo = info;
   if (info) {
     browserState.serverUrl = info.server_url;
@@ -519,7 +537,12 @@ export function setNativeAuthInfo(info: NativeAuthInfo | null): void {
 /** Fetch the current auth info from Rust and cache it. */
 export async function loadNativeAuthInfo(): Promise<NativeAuthInfo | null> {
   const { invoke } = await import("@tauri-apps/api/core");
+  const asked = givingUpRestore;
+  await asked;
   const info = await invoke<NativeAuthInfo | null>("get_auth_info");
+  // The restore was given up while Rust answered: that was its session.
+  if (asked !== givingUpRestore) return nativeAuthInfo;
+  if (info) restoreGivenUp = false;
   setNativeAuthInfo(info);
   return info;
 }
@@ -1242,14 +1265,12 @@ export async function getUploadAuth(): Promise<{
 /**
  * Server base URL. In browser mode this falls back to the page origin; in
  * native mode `window.location.origin` is `tauri://…` and must never be used,
- * nor any other address the server rule refuses.
+ * nor any other address the server rule refuses. Never with a trailing slash.
  */
 export function getServerUrl(): string {
   const stored = browserState.serverUrl;
-  if (isTauri()) {
-    return isAllowedServerAddress(stored) ? stored : "";
-  }
-  return stored || (typeof window !== "undefined" ? window.location.origin : "");
+  if (isTauri()) return canonicalServerAddress(stored) ?? "";
+  return trimBase(stored || (typeof window !== "undefined" ? window.location.origin : ""));
 }
 
 /**

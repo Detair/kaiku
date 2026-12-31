@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isAllowedServerAddress, normalizeServerAddress } from "../serverAddress";
+import { canonicalServerAddress, isAllowedServerAddress, normalizeServerAddress } from "../serverAddress";
 
 describe("normalizeServerAddress", () => {
   it.each([
@@ -32,6 +32,7 @@ describe("normalizeServerAddress", () => {
     ["chat.exa\tmple.com", "malformed"],
     ["chat.example.com\u0000", "malformed"],
     ["https:\\\\chat.example.com", "malformed"],
+    ["https://tauri.localhost", "not_secure"],
   ])("refuses %j as %s", (typed, problem) => {
     expect(normalizeServerAddress(typed)).toEqual({ ok: false, problem });
   });
@@ -68,7 +69,29 @@ describe("isAllowedServerAddress", () => {
     "https://chat.exa\tmple.com",
     "https://chat.example.com/a\nb",
     "https:\\\\chat.example.com",
+    // The app itself on Windows.
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "https://TAURI.localhost./",
   ])("refuses %j", (address) => {
     expect(isAllowedServerAddress(address)).toBe(false);
+    expect(canonicalServerAddress(address)).toBeNull();
+  });
+});
+
+describe("canonicalServerAddress", () => {
+  // The same table as in `session/mod.rs`.
+  it.each([
+    ["https://chat.example", "https://chat.example"],
+    ["https://chat.example/a%20b/c", "https://chat.example/a%20b/c"],
+    ["HTTPS://Chat.Example/", "https://chat.example"],
+    ["https://chat.example:443", "https://chat.example"],
+    [" https://chat.example/Kaiku// ", "https://chat.example/Kaiku"],
+    ["https://chat.example.", "https://chat.example."],
+    ["https://chat.example./kaiku/", "https://chat.example./kaiku"],
+    ["https://chat.example//", "https://chat.example"],
+    ["http://[::1]:8080/", "http://[::1]:8080"],
+  ])("%s is spelled %s", (stored, url) => {
+    expect(canonicalServerAddress(stored)).toBe(url);
   });
 });

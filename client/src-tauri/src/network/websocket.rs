@@ -688,6 +688,8 @@ fn build_ws_url(server_url: &str) -> Option<String> {
     url.set_scheme(scheme).ok()?;
     url.set_query(None);
     url.set_fragment(None);
+    let path = url.path().trim_end_matches('/').to_string();
+    url.set_path(&path);
     url.path_segments_mut().ok()?.pop_if_empty().push("ws");
     Some(url.into())
 }
@@ -863,6 +865,11 @@ mod tests {
         for (server, socket) in [
             ("https://chat.example", "wss://chat.example/ws"),
             ("https://chat.example/", "wss://chat.example/ws"),
+            ("https://chat.example//", "wss://chat.example/ws"),
+            (
+                "https://chat.example/kaiku//",
+                "wss://chat.example/kaiku/ws",
+            ),
             (
                 "https://chat.example:8443/kaiku",
                 "wss://chat.example:8443/kaiku/ws",

@@ -248,6 +248,9 @@ impl TokenStore for MemoryTokenStore {
     }
 
     fn clear_secret(&self, name: &str) -> Result<(), StoreError> {
+        if self.fail_clear.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Backend("keyring locked".into()));
+        }
         self.secrets.lock().unwrap().remove(name);
         Ok(())
     }
