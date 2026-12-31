@@ -19,30 +19,43 @@ enum Destination {
     Nowhere,
 }
 
-/// `dev_server` is the frontend's address in development builds.
-fn destination(url: &Url, dev_server: Option<&Url>) -> Destination {
-    let is_app = match url.scheme() {
-        // Linux and macOS.
-        "tauri" => url.host_str() == Some("localhost"),
-        // Windows serves the app from an http(s) address of its own.
-        "http" | "https" => {
-            (cfg!(windows) && url.host_str() == Some("tauri.localhost") && url.port().is_none())
-                || dev_server.is_some_and(|dev| dev.origin() == url.origin())
+/// The addresses the app itself is served from.
+#[derive(Debug, Default, Clone, Copy)]
+struct AppAddress<'a> {
+    /// The frontend's address in development builds.
+    dev_server: Option<&'a Url>,
+    /// `useHttpsScheme` of the main window: Windows serves the app from
+    /// `https://tauri.localhost` instead of `http://tauri.localhost`.
+    https: bool,
+}
+
+impl AppAddress<'_> {
+    /// Whether `url` is a page of the app.
+    fn owns(self, url: &Url) -> bool {
+        match url.scheme() {
+            // Linux and macOS.
+            "tauri" => url.host_str() == Some("localhost"),
+            "http" | "https" => {
+                let windows_scheme = if self.https { "https" } else { "http" };
+                (cfg!(windows)
+                    && url.scheme() == windows_scheme
+                    && url.host_str() == Some("tauri.localhost")
+                    && url.port().is_none())
+                    || self
+                        .dev_server
+                        .is_some_and(|dev| dev.origin() == url.origin())
+            }
+            _ => false,
         }
+    }
+}
+
+fn destination(url: &Url, app: AppAddress<'_>) -> Destination {
+    let is_app = match url.scheme() {
         "about" => url.path() == "blank",
         // A file the app made itself (a saved recovery key, an export).
-        "blob" => {
-            return match Url::parse(url.path()) {
-                Ok(inner)
-                    if inner.scheme() != "blob"
-                        && destination(&inner, dev_server) == Destination::App =>
-                {
-                    Destination::App
-                }
-                _ => Destination::Nowhere,
-            };
-        }
-        _ => false,
+        "blob" => Url::parse(url.path()).is_ok_and(|inner| app.owns(&inner)),
+        _ => app.owns(url),
     };
     if is_app {
         Destination::App
@@ -61,13 +74,16 @@ pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
                 return true;
             }
             let app = webview.app_handle();
-            let dev_server = app
-                .config()
-                .build
-                .dev_url
-                .as_ref()
-                .filter(|_| tauri::is_dev());
-            match destination(url, dev_server) {
+            let config = app.config();
+            let address = AppAddress {
+                dev_server: config.build.dev_url.as_ref().filter(|_| tauri::is_dev()),
+                https: config
+                    .app
+                    .windows
+                    .iter()
+                    .any(|w| w.label == "main" && w.use_https_scheme),
+            };
+            match destination(url, address) {
                 Destination::App => true,
                 Destination::Outside => {
                     info!("Opening a link outside the app");
@@ -102,7 +118,11 @@ mod tests {
 
     fn of(url: &str, dev: Option<&str>) -> Destination {
         let dev = dev.map(|d| Url::parse(d).unwrap());
-        destination(&Url::parse(url).unwrap(), dev.as_ref())
+        let app = AppAddress {
+            dev_server: dev.as_ref(),
+            https: false,
+        };
+        destination(&Url::parse(url).unwrap(), app)
     }
 
     #[test]
@@ -130,6 +150,9 @@ mod tests {
             "file:///etc/hostname",
             "data:text/html,hello",
             "blob:https://example.org/0b5c",
+            "blob:about:blank",
+            "blob:null/0b5c",
+            "blob:blob:tauri://localhost/0b5c",
             "about:srcdoc",
             "other-app://open",
         ] {
@@ -145,6 +168,18 @@ mod tests {
             Destination::Outside
         };
         assert_eq!(of("http://tauri.localhost/login", None), expected);
+        // Only with the scheme the app is served with.
+        assert_eq!(
+            of("https://tauri.localhost/login", None),
+            Destination::Outside
+        );
+        let https = AppAddress {
+            dev_server: None,
+            https: true,
+        };
+        let at = |url: &str| destination(&Url::parse(url).unwrap(), https);
+        assert_eq!(at("https://tauri.localhost/login"), expected);
+        assert_eq!(at("http://tauri.localhost/login"), Destination::Outside);
         assert_eq!(
             of("http://tauri.localhost:8080/", None),
             Destination::Outside
