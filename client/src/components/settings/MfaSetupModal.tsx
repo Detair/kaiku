@@ -3,16 +3,15 @@
  *
  * Step-by-step wizard for enabling TOTP-based MFA:
  * 1. Show QR code + secret for authenticator app
- * 2. Verify first TOTP code → triggers backup code generation
- * 3. Display backup codes with copy/download
+ * 2. Verify the first code
+ * 3. Done; recovery codes are made under "Recovery codes" in the same settings
  */
 
 import { Component, createSignal, Show, Match, Switch } from "solid-js";
-import { X, ShieldCheck, QrCode, KeyRound } from "lucide-solid";
+import { X, ShieldCheck, QrCode, CircleCheck } from "lucide-solid";
 import { mfaSetup, mfaVerify } from "@/lib/tauri";
 import type { MfaSetupResponse } from "@/lib/tauri";
 import { showToast } from "@/components/ui/Toast";
-import RecoveryCodesDisplay from "@/components/auth/RecoveryCodesDisplay";
 import QRCode from "qrcode";
 import { createDialog } from "@/lib/a11y/dialog";
 import { t } from "@/i18n";
@@ -21,7 +20,7 @@ import { codeIs } from "@/lib/errorCode";
 import { withStepUp } from "@/lib/stepUp";
 import { securityErrorText } from "./security/securityErrors";
 
-type Step = "qr" | "verify" | "backup";
+type Step = "qr" | "verify" | "done";
 
 interface MfaSetupModalProps {
   onClose: () => void;
@@ -34,7 +33,6 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
   const [step, setStep] = createSignal<Step>("qr");
   const [setupData, setSetupData] = createSignal<MfaSetupResponse | null>(null);
   const [verifyCode, setVerifyCode] = createSignal("");
-  const [backupCodes, setBackupCodes] = createSignal<string[]>([]);
   const [isLoading, setIsLoading] = createSignal(false);
   const [error, setError] = createSignal("");
   const [qrDataUrl, setQrDataUrl] = createSignal<string | null>(null);
@@ -66,7 +64,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
   const handleVerify = async (e: Event) => {
     e.preventDefault();
     if (!verifyCode().trim()) {
-      setError("Enter the 6-digit code from your authenticator app");
+      setError(t("security.totp.setup.codeMissing"));
       return;
     }
 
@@ -77,21 +75,16 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
       // spends it. A scan that took longer than the grant (300 s) gets one
       // new step-up and one retry (Argon review 3 #1).
       const verify = () => mfaVerify(verifyCode());
-      let result: Awaited<ReturnType<typeof mfaVerify>>;
       try {
-        result = await verify();
+        await verify();
       } catch (err) {
         if (!(err instanceof HttpError && codeIs(err.code, "STEP_UP_REQUIRED"))) throw err;
-        result = await withStepUp({ action: "totp.set", target: "", targetLabel: "" }, verify);
+        await withStepUp({ action: "totp.set", target: "", targetLabel: "" }, verify);
       }
-      if (result.backup_codes && result.backup_codes.length > 0) {
-        setBackupCodes(result.backup_codes);
-      }
-      setStep("backup");
+      setStep("done");
       showToast({
         type: "success",
-        title: "MFA Enabled",
-        message: "Two-factor authentication has been enabled.",
+        title: t("security.totp.enabledToast"),
         duration: 5000,
       });
     } catch (err) {
@@ -122,7 +115,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
           <div class="flex items-center gap-3">
             <ShieldCheck class="w-5 h-5 text-accent-primary" />
             <h2 id={dialog.titleId} class="text-lg font-semibold text-text-primary">
-              Set Up Two-Factor Authentication
+              {t("security.totp.enable")}
             </h2>
           </div>
           <button
@@ -145,7 +138,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                   <div class="w-6 h-6 rounded-full bg-accent-primary text-on-accent flex items-center justify-center text-xs font-bold">
                     1
                   </div>
-                  <span>Scan the QR code with your authenticator app</span>
+                  <span>{t("security.totp.setup.scan")}</span>
                 </div>
 
                 <Show
@@ -169,7 +162,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                       >
                         <img
                           src={qrDataUrl()!}
-                          alt="MFA QR Code"
+                          alt={t("auth.request.totpQrAlt")}
                           class="w-48 h-48"
                         />
                       </Show>
@@ -177,7 +170,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
 
                     <div class="w-full">
                       <p class="text-xs text-text-secondary mb-1">
-                        Or enter this secret manually:
+                        {t("security.totp.setup.secret")}
                       </p>
                       <div class="flex items-center gap-2">
                         <code class="flex-1 px-3 py-2 bg-white/5 rounded-lg font-mono text-sm text-text-primary select-all break-all">
@@ -190,14 +183,13 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                             );
                             showToast({
                               type: "success",
-                              title: "Copied",
-                              message: "Secret copied to clipboard.",
+                              title: t("security.totp.setup.copied"),
                               duration: 2000,
                             });
                           }}
                           class="px-3 py-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors text-text-secondary text-xs"
                         >
-                          Copy
+                          {t("common.copy")}
                         </button>
                       </div>
                     </div>
@@ -221,7 +213,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                   class="btn-primary w-full"
                   disabled={!setupData() || isLoading()}
                 >
-                  Next
+                  {t("security.totp.setup.next")}
                 </button>
               </div>
             </Match>
@@ -233,23 +225,25 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                   <div class="w-6 h-6 rounded-full bg-accent-primary text-on-accent flex items-center justify-center text-xs font-bold">
                     2
                   </div>
-                  <span>Enter the code from your authenticator app</span>
+                  <span>{t("security.totp.setup.enterCode")}</span>
                 </div>
 
                 <div class="flex items-center gap-3 p-3 bg-accent-primary/10 border border-accent-primary/20 rounded-lg">
                   <QrCode class="w-5 h-5 text-accent-primary flex-shrink-0" />
                   <p class="text-sm text-text-secondary">
-                    Open your authenticator app (Google Authenticator, Authy,
-                    etc.) and enter the 6-digit code shown for Kaiku.
+                    {t("security.totp.setup.codeHint")}
                   </p>
                 </div>
 
                 <div>
-                  <label class="block text-sm font-medium text-text-secondary mb-1">
-                    Verification Code
+                  <label for="mfa-setup-code" class="block text-sm font-medium text-text-secondary mb-1">
+                    {t("security.totp.setup.codeLabel")}
                   </label>
                   <input
+                    id="mfa-setup-code"
                     type="text"
+                    inputmode="numeric"
+                    autocomplete="one-time-code"
                     class="input-field font-mono text-center text-lg tracking-widest"
                     placeholder="000000"
                     value={verifyCode()}
@@ -281,7 +275,7 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                     }}
                     class="flex-1 px-4 py-2 bg-white/10 hover:bg-white/20 rounded-lg transition-colors text-text-primary"
                   >
-                    Back
+                    {t("auth.flow.back")}
                   </button>
                   <button
                     type="submit"
@@ -293,45 +287,30 @@ const MfaSetupModal: Component<MfaSetupModalProps> = (props) => {
                       fallback={
                         <>
                           <span class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                          Verifying...
+                          {t("security.totp.setup.verifying")}
                         </>
                       }
                     >
-                      Verify & Enable
+                      {t("security.totp.setup.verify")}
                     </Show>
                   </button>
                 </div>
               </form>
             </Match>
 
-            {/* Step 3: Backup Codes */}
-            <Match when={step() === "backup"}>
+            {/* Step 3: Done */}
+            <Match when={step() === "done"}>
               <div class="space-y-4">
-                <div class="flex items-center gap-2 text-sm text-text-secondary">
-                  <div class="w-6 h-6 rounded-full bg-green-500 text-white flex items-center justify-center text-xs font-bold">
-                    3
+                <div class="flex items-start gap-3" role="status">
+                  <CircleCheck class="w-5 h-5 text-status-success flex-shrink-0 mt-0.5" aria-hidden="true" />
+                  <div class="space-y-2">
+                    <p class="font-medium text-text-primary">{t("security.totp.setup.done")}</p>
+                    <p class="text-sm text-text-primary">{t("security.totp.setup.doneBody")}</p>
                   </div>
-                  <span>Save your backup codes</span>
                 </div>
-
-                <div class="flex items-center gap-3 p-3 bg-green-500/10 border border-green-500/30 rounded-lg">
-                  <KeyRound class="w-5 h-5 text-green-400 flex-shrink-0" />
-                  <p class="text-sm text-green-200">
-                    MFA is now enabled! Use these backup codes if you lose
-                    access to your authenticator app.
-                  </p>
-                </div>
-
-                <Show
-                  when={backupCodes().length > 0}
-                  fallback={
-                    <button onClick={handleComplete} class="btn-primary w-full min-h-12">
-                      {t("common.close")}
-                    </button>
-                  }
-                >
-                  <RecoveryCodesDisplay codes={backupCodes()} onDone={handleComplete} />
-                </Show>
+                <button onClick={handleComplete} class="btn-primary w-full min-h-12">
+                  {t("common.close")}
+                </button>
               </div>
             </Match>
           </Switch>

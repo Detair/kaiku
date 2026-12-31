@@ -12,6 +12,7 @@ export const I18N_GUARDED_FILES = [
   "src/components/auth/login/*.tsx",
   "src/components/security/*.tsx",
   "src/components/settings/security/*.tsx",
+  "src/components/settings/MfaSetupModal.tsx",
   "src/components/admin/{AdminRequestsPanel,UserSecurityPanel}.tsx",
   "src/components/auth/{AuthGuard,SessionExpiredModal}.tsx",
   "src/stores/auth.ts",

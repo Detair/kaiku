@@ -502,7 +502,6 @@ export interface MfaSetupResponse {
 export interface MfaVerifyResponse {
   success: boolean;
   message: string;
-  backup_codes?: string[];
 }
 
 /** Setup MFA — returns TOTP secret and QR code URL. */
@@ -510,14 +509,14 @@ export async function mfaSetup(): Promise<MfaSetupResponse> {
   return httpRequest<MfaSetupResponse>("POST", "/auth/mfa/setup");
 }
 
-/** Verify MFA code (TOTP or backup). Returns backup codes on first verify. */
+/** Turn TOTP on with its first code. Recovery codes are made separately (`createRecoveryCodes`). */
 export async function mfaVerify(code: string): Promise<MfaVerifyResponse> {
   return httpRequest<MfaVerifyResponse>("POST", "/auth/mfa/verify", { code });
 }
 
-/** Disable MFA (requires valid TOTP or backup code). */
-export async function mfaDisable(code: string): Promise<void> {
-  await httpRequest<unknown>("POST", "/auth/mfa/disable", { code });
+/** Turn TOTP off (grant `totp.remove`; the server asks for no code). */
+export async function mfaDisable(): Promise<void> {
+  await httpRequest<unknown>("POST", "/auth/mfa/disable");
 }
 
 // ============================================================================

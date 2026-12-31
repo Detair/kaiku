@@ -27,7 +27,7 @@ async function toVerify() {
   await waitFor(() => expect(next.disabled).toBe(false));
   fireEvent.click(next);
   fireEvent.input(screen.getByPlaceholderText("000000"), { target: { value: "123456" } });
-  fireEvent.click(screen.getByRole("button", { name: /Verify/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Check and turn on" }));
 }
 
 describe("MfaSetupModal step-up", () => {
@@ -39,6 +39,14 @@ describe("MfaSetupModal step-up", () => {
     await waitFor(() => expect(api.mfaVerify).toHaveBeenCalledTimes(2));
     expect(stepUp.mock.calls[0][0]).toMatchObject({ action: "totp.set" });
     expect(await screen.findByRole("button", { name: "Close" })).toBeTruthy();
+  });
+
+  it("the last step names the place of the recovery codes and shows none", async () => {
+    api.mfaVerify.mockResolvedValue({ success: true, message: "ok" });
+    await toVerify();
+    expect(await screen.findByText("Your authenticator app is set up")).toBeTruthy();
+    expect(document.body.textContent).toContain('under "Recovery codes" in the security settings');
+    expect(document.body.textContent).not.toMatch(/backup codes/i);
   });
 
   it("a refused code shows our text, not the server's", async () => {
