@@ -187,9 +187,18 @@ async fn token(
     Json(answer)
 }
 
-async fn userinfo(State(mock): State<MockState>) -> Json<Value> {
+/// Refuses a request without a `User-Agent`, as some real providers do.
+async fn userinfo(
+    State(mock): State<MockState>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>, axum::http::StatusCode> {
+    if !headers.contains_key(axum::http::header::USER_AGENT) {
+        return Err(axum::http::StatusCode::FORBIDDEN);
+    }
     let next = next_token(&mock);
-    Json(json!({ "sub": next.userinfo_sub.unwrap_or(next.sub) }))
+    Ok(Json(
+        json!({ "sub": next.userinfo_sub.unwrap_or(next.sub) }),
+    ))
 }
 
 pub(super) struct Ctx {

@@ -458,6 +458,8 @@ fn build_oidc_http_client() -> OidcHttpClient {
     let client = reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(PROVIDER_TIMEOUT)
+        // Some providers (GitHub's API) refuse a request without one.
+        .user_agent(concat!("kaiku-server/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("Failed to build OIDC HTTP client");
     OidcHttpClient(client)
