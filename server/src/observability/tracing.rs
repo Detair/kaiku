@@ -145,18 +145,20 @@ pub(crate) fn is_forbidden_attribute_key(key: &str) -> bool {
         "email",
         "ip",
     ];
-    // A request address with its query (`url.query`, `uri`) can carry one-time
-    // values. Matched as whole words of the key, so that `security_…` stays,
-    // as do `http.route` and `url.path`.
-    const FORBIDDEN_WORDS: [&str; 2] = ["query", "uri"];
+    // A request address with its query can carry one-time values. Exact keys:
+    // `query` alone names a database helper in its errors and stays.
+    const FORBIDDEN_KEYS: [&str; 4] = ["url.query", "url.full", "http.target", "http.url"];
+    // Matched as a whole word of the key, so that `security_…` stays.
+    const FORBIDDEN_WORD: &str = "uri";
 
     let lowered = key.to_ascii_lowercase();
     FORBIDDEN_PATTERNS
         .iter()
         .any(|pattern| lowered.contains(pattern))
+        || FORBIDDEN_KEYS.contains(&lowered.as_str())
         || lowered
             .split(['.', '_', '-'])
-            .any(|word| FORBIDDEN_WORDS.contains(&word))
+            .any(|word| word == FORBIDDEN_WORD)
 }
 
 struct OtelGuardInner {
@@ -315,10 +317,25 @@ mod tests {
 
     #[test]
     fn a_request_query_is_not_exported() {
-        for key in ["url.query", "uri", "http.uri", "redirect_uri", "query"] {
+        for key in [
+            "url.query",
+            "url.full",
+            "http.target",
+            "http.url",
+            "uri",
+            "http.uri",
+            "redirect_uri",
+        ] {
             assert!(super::is_forbidden_attribute_key(key), "{key}");
         }
-        for key in ["http.route", "url.path", "url.scheme", "security_event"] {
+        for key in [
+            "http.route",
+            "url.path",
+            "url.scheme",
+            "query",
+            "db.query.summary",
+            "security_event",
+        ] {
             assert!(!super::is_forbidden_attribute_key(key), "{key}");
         }
     }

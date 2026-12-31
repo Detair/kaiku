@@ -434,7 +434,7 @@ pub fn create_router(state: AppState) -> Router {
         .layer(CatchPanicLayer::custom(panic_response))
         .layer(from_fn(security_headers))
         .layer(from_fn(http_metrics))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
         .layer(CompressionLayer::new())
         .layer(cors)
         // Request ID for tracing correlation
@@ -508,6 +508,18 @@ pub(crate) async fn health_check(
             redis: redis_ok,
             rate_limiting: state.rate_limiter.is_some(),
         }),
+    )
+}
+
+/// The span of a request in the server's own log (level `debug`): method and
+/// path, never the query, which can carry one-time values. Name, level and
+/// target are those of `tower_http`'s default, so log filters keep working.
+fn request_span<B>(request: &Request<B>) -> tracing::Span {
+    tracing::debug_span!(
+        target: "tower_http::trace::make_span",
+        "request",
+        method = %request.method(),
+        path = %request.uri().path(),
     )
 }
 
@@ -712,16 +724,13 @@ mod panic_tests {
         Router::new().route("/test/panic", get(panicking))
     }
 
-    #[sqlx::test]
-    async fn panic_in_a_handler_is_answered_as_internal_error(db: PgPool) {
-        let mut config = Config::default_for_test();
-        config.cors_allowed_origins = vec!["https://app.example".to_string()];
+    async fn app(db: PgPool, config: Config) -> Router {
         let redis = crate::db::create_redis_client(&config.redis_url)
             .await
             .expect("test Valkey");
         let sfu =
             crate::voice::SfuServer::new(std::sync::Arc::new(config.clone()), None).expect("SFU");
-        let app = create_router(AppState::new(AppStateConfig {
+        create_router(AppState::new(AppStateConfig {
             db,
             redis,
             config,
@@ -732,7 +741,49 @@ mod panic_tests {
             email: None,
             oidc_manager: None,
             http_client: reqwest::Client::new(),
-        }));
+        }))
+    }
+
+    /// Down to `debug`, the log names a request by its path only.
+    #[sqlx::test]
+    async fn a_request_query_is_not_logged(db: PgPool) {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let app = app(db, Config::default_for_test()).await;
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        let request = Request::get("/auth/oidc/callback?code=one-time&state=one-time")
+            .body(Body::empty())
+            .unwrap();
+        app.oneshot(request).await.unwrap();
+        drop(guard);
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        assert!(log.contains("\"path\":\"/auth/oidc/callback\""), "{log}");
+        assert!(log.contains("\"name\":\"request\""), "{log}");
+        assert!(!log.contains("one-time"), "{log}");
+    }
+
+    #[sqlx::test]
+    async fn panic_in_a_handler_is_answered_as_internal_error(db: PgPool) {
+        let mut config = Config::default_for_test();
+        config.cors_allowed_origins = vec!["https://app.example".to_string()];
+        let app = app(db, config).await;
         let get = |uri: &str| {
             Request::get(uri)
                 .header("origin", "https://app.example")
