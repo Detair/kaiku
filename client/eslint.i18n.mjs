@@ -17,6 +17,7 @@ export const I18N_GUARDED_FILES = [
   "src/components/auth/{AuthGuard,SessionExpiredModal}.tsx",
   "src/stores/auth.ts",
   "src/components/OnboardingWizard.tsx",
+  "src/components/SetupWizard.tsx",
   "src/components/home/{HomeView,HomeSidebar,HomeRightPanel,DMItem,NewMessageModal}.tsx",
   "src/components/home/modules/{UnreadModule,PinsModule,PendingModule,ActiveNowModule}.tsx",
   "src/components/layout/{Sidebar,ServerRail,UserPanel,MobileHeader,FavoritesSection}.tsx",
