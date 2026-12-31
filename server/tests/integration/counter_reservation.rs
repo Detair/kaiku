@@ -57,6 +57,11 @@ async fn send(router: &Router, req: axum::http::Request<Body>) -> Answer {
 /// and request routes' per-IP limits are raised so they cannot mask the
 /// per-account one.
 async fn router_with_ip_limits(app: &TestApp) -> Router {
+    router_with_limits(app, RateLimits::default()).await
+}
+
+/// [`router_with_ip_limits`] on top of `base`.
+async fn router_with_limits(app: &TestApp, base: RateLimits) -> Router {
     let limits = RateLimits {
         auth_flow: LimitConfig {
             requests: 100_000,
@@ -66,7 +71,7 @@ async fn router_with_ip_limits(app: &TestApp) -> Router {
             requests: 100_000,
             window_secs: 60,
         },
-        ..RateLimits::default()
+        ..base
     };
     let peer = std::net::Ipv4Addr::from(TEST_PEER.0).to_string();
     let mut limiter = RateLimiter::new(
@@ -1459,4 +1464,85 @@ async fn recovery_oidc_second_store_down_uses_up_nothing(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(starts, 0, "a start was counted");
+}
+
+// ---------------------------------------------------------------------------
+// The address's count of wrong passwords
+// ---------------------------------------------------------------------------
+
+/// The wrong passwords counted for an address are cleared when a password
+/// sign-in is finished, not by a right password alone.
+#[sqlx::test]
+async fn an_address_is_cleared_by_a_finished_sign_in(pool: PgPool) {
+    use vc_server::ratelimit::FailedAuthConfig;
+    let app = TestApp::with_pool(pool.clone()).await;
+    let (user, name) = password_user(&pool, PASSWORD).await;
+    let totp = enable_totp(&pool, &app.config, user, &name).await;
+    let router = router_with_limits(
+        &app,
+        RateLimits {
+            auth_login: LimitConfig {
+                requests: 100_000,
+                window_secs: 60,
+            },
+            failed_auth: FailedAuthConfig {
+                max_failures: 3,
+                block_duration_secs: 60,
+                window_secs: 60,
+            },
+            ..RateLimits::default()
+        },
+    )
+    .await;
+    // Another name per try, so no account's own delay interferes.
+    let wrong = |ip: String| {
+        let router = router.clone();
+        async move {
+            let nobody = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
+            send(&router, login_request(&nobody, "wrong-password-1", &ip))
+                .await
+                .0
+        }
+    };
+    let native_login = |ip: String| {
+        let (verifier, challenge) = super::login_attempts::verifier_pair();
+        let req = peer_request(Method::POST, "/auth/login")
+            .header("Content-Type", "application/json")
+            .header("X-Kaiku-Client", "desktop")
+            .header("X-Forwarded-For", ip)
+            .body(Body::from(
+                json!({"username": name, "password": PASSWORD, "client_challenge": challenge})
+                    .to_string(),
+            ))
+            .unwrap();
+        let router = router.clone();
+        async move {
+            let (s, step, _) = send(&router, req).await;
+            assert_eq!(s, 202, "{step}");
+            (attempt_id(&step["attempt"]), verifier)
+        }
+    };
+
+    // A right password in between leaves the count: the third wrong one blocks.
+    let ip = client_ip(1);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    native_login(ip.clone()).await;
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip.clone()).await, 429, "blocked");
+
+    // A finished sign-in clears it.
+    let ip = client_ip(2);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    let (id, verifier) = native_login(ip.clone()).await;
+    let mut req = totp_request(&id, &verifier, &totp.generate_current().to_string());
+    req.headers_mut()
+        .insert("X-Forwarded-For", ip.parse().unwrap());
+    let (s, b, _) = send(&router, req).await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip.clone()).await, 401);
+    assert_eq!(wrong(ip).await, 429, "counted from zero");
 }

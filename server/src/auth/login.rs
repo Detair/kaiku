@@ -182,9 +182,8 @@ pub async fn login(
         step,
     )
     .await?;
-    if let (Some(ref rl), Some(Extension(ref nip))) = (&state.rate_limiter, &normalized_ip) {
-        let _ = rl.clear_failed_auth(&nip.0).await;
-    }
+    // The address's count of wrong passwords stays until the attempt becomes
+    // a session (collect or the TOTP step).
     tracing::info!(user_id = %user.id, step = step.status, "Password correct; confirmation pending");
     Ok((status, jar, Json(step)))
 }

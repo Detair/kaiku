@@ -54,6 +54,9 @@ Configure failed auth blocking using the format `max_failures,block_duration_sec
 |----------|---------|-------------|
 | `RATE_LIMIT_FAILED_AUTH` | `10,900,300` | 10 failures within 5 minutes triggers a 15-minute block |
 
+A finished password sign-in (confirmed on the phone or with an authenticator
+code) clears the count of its address. A right password alone does not.
+
 ### Per-account throttling (passwords and codes)
 
 Besides the per-IP limits, every account name has a counter of consecutive

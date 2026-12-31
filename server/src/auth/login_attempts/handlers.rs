@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::Json;
+use axum::{Extension, Json};
 use axum_extra::extract::cookie::{Cookie, SameSite};
 use axum_extra::extract::CookieJar;
 use uuid::Uuid;
@@ -19,6 +19,7 @@ use crate::auth::error::{AuthError, AuthResult};
 use crate::auth::session_issue::SessionClient;
 use crate::auth::types::AuthResponse;
 use crate::config::Config;
+use crate::ratelimit::NormalizedIp;
 
 /// The browser's attempt cookie (C27 common rules).
 pub const ATTEMPT_COOKIE: &str = "__Secure-kaiku_attempt";
@@ -183,6 +184,7 @@ pub async fn poll(
 pub async fn collect(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    normalized_ip: Option<Extension<NormalizedIp>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     jar: CookieJar,
@@ -200,7 +202,24 @@ pub async fn collect(
             break v;
         }
     };
+    clear_address_failures(&state, normalized_ip, collected.kind).await;
     Ok(session_response(&state, &headers, jar, collected))
+}
+
+/// A finished password sign-in clears the wrong passwords counted for its
+/// address (the limit in front of `/auth/login`). A right password alone
+/// does not: it is only the first step.
+async fn clear_address_failures(
+    state: &AppState,
+    ip: Option<Extension<NormalizedIp>>,
+    kind: core::AttemptKind,
+) {
+    if kind != core::AttemptKind::Password {
+        return;
+    }
+    if let (Some(limiter), Some(Extension(ip))) = (&state.rate_limiter, ip) {
+        let _ = limiter.clear_failed_auth(&ip.0).await;
+    }
 }
 
 /// The TOTP step of a `password`/`oidc` attempt (F4, "Phone not at hand?").
@@ -222,6 +241,7 @@ pub async fn collect(
 pub async fn totp(
     State(state): State<AppState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    normalized_ip: Option<Extension<NormalizedIp>>,
     Path(id): Path<Uuid>,
     headers: HeaderMap,
     jar: CookieJar,
@@ -276,6 +296,7 @@ pub async fn totp(
                 )
                 .await;
             }
+            clear_address_failures(&state, normalized_ip, collected.kind).await;
             Ok(session_response(&state, &headers, jar, collected))
         }
         core::TotpOutcome::WrongCode(events, checked, reserved) => {
