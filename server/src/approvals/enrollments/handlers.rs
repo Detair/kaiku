@@ -303,7 +303,10 @@ pub async fn get_issued(
 }
 
 /// `DELETE /auth/enrollments/{id}` → 204 (issuer; any admin for `admin`).
-/// Needs a full session, as issuing does.
+///
+/// Needs a full session, as issuing does. Who may cancel is decided under
+/// the account lock: the session is still live and full and the caller still
+/// the issuer or an admin.
 #[utoipa::path(
     delete,
     path = "/auth/enrollments/{id}",
@@ -327,6 +330,8 @@ pub async fn cancel_issued(
     let mut tx = state.db.begin().await?;
     let seen = issued_by(&mut tx, &auth, id).await?;
     crate::approvals::transition::lock_accounts(&mut tx, &[seen.subject_id, auth.id]).await?;
+    crate::auth::step_up::lock_full_session(&mut tx, &auth).await?;
+    let seen = issued_by(&mut tx, &auth, id).await?;
     let by = if seen.variant == "admin" {
         super::EnrollmentCanceller::Admin(auth.id)
     } else {

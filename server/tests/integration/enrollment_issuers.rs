@@ -416,7 +416,42 @@ async fn any_admin_can_cancel_an_admin_enrolment(pool: PgPool) {
         (403, Some("FULL_SESSION_REQUIRED")),
         "{body}"
     );
+    // Nor from a session that ends, or by an admin who is none any more,
+    // while the cancel waits for the account lock.
+    let (ending, ending_token) = create_session_with_token(&pool, &app.config, b).await;
     let (_, b_token) = create_session_with_token(&pool, &app.config, b).await;
+    let uri = format!("/auth/enrollments/{id}");
+    for (token, change, subject, want) in [
+        (
+            &ending_token,
+            "UPDATE sessions SET ended_at = NOW(), end_reason = 'revoked' WHERE id = $1",
+            ending,
+            401,
+        ),
+        (
+            &b_token,
+            "DELETE FROM system_admins WHERE user_id = $1",
+            b,
+            404,
+        ),
+    ] {
+        let mut holder = pool.begin().await.unwrap();
+        vc_server::approvals::transition::lock_accounts(&mut holder, &[b])
+            .await
+            .unwrap();
+        let ((s, body), ()) =
+            tokio::join!(call(&app, Method::DELETE, &uri, token, json!({})), async {
+                super::helpers::wait_for_lock_waiters(&pool, 1).await;
+                sqlx::query(change)
+                    .bind(subject)
+                    .execute(&mut *holder)
+                    .await
+                    .unwrap();
+                holder.commit().await.unwrap();
+            });
+        assert_eq!(s, want, "{body}");
+    }
+    make_admin(&pool, b).await;
     let (s, body) = call(
         &app,
         Method::DELETE,

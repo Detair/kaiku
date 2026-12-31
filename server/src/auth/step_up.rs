@@ -291,7 +291,7 @@ pub struct ConsumedGrant {
 /// used either before a revocation commits or after it (and then sees the
 /// ended session or the revoked authenticator), and the action's own rows
 /// that reference the account (elevation, audit) never wait in a cycle.
-pub(super) async fn lock_full_session(
+pub(crate) async fn lock_full_session(
     conn: &mut PgConnection,
     auth: &AuthUser,
 ) -> AuthResult<Uuid> {
