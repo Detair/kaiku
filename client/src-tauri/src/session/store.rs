@@ -129,15 +129,18 @@ impl TokenStore for KeyringTokenStore {
 // In-memory store (tests)
 // ============================================================================
 
-/// In-memory token store for tests; `save` can be told to fail to simulate a
-/// machine without a working keyring.
+/// In-memory token store for tests, built like the keyring store: a pointer to
+/// the server signed in to last plus one entry per server. Each operation can
+/// be told to fail, to simulate a missing or locked keyring.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub struct MemoryTokenStore {
-    session: std::sync::Mutex<Option<StoredSession>>,
+    current: std::sync::Mutex<Option<String>>,
+    entries: std::sync::Mutex<std::collections::HashMap<String, String>>,
     secrets: std::sync::Mutex<std::collections::HashMap<String, String>>,
     fail_save: std::sync::atomic::AtomicBool,
     fail_load: std::sync::atomic::AtomicBool,
+    fail_clear: std::sync::atomic::AtomicBool,
     fail_load_secret: std::sync::atomic::AtomicBool,
 }
 
@@ -149,11 +152,16 @@ impl MemoryTokenStore {
 
     pub fn with_session(server_url: &str, refresh_token: &str) -> Self {
         let store = Self::default();
-        *store.session.lock().unwrap() = Some(StoredSession {
-            server_url: server_url.to_string(),
-            refresh_token: refresh_token.to_string(),
-        });
+        store.put(server_url, refresh_token);
         store
+    }
+
+    fn put(&self, server_url: &str, refresh_token: &str) {
+        self.entries
+            .lock()
+            .unwrap()
+            .insert(server_url.to_string(), refresh_token.to_string());
+        *self.current.lock().unwrap() = Some(server_url.to_string());
     }
 
     pub fn set_fail_save(&self, fail: bool) {
@@ -166,13 +174,29 @@ impl MemoryTokenStore {
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
+    pub fn set_fail_clear(&self, fail: bool) {
+        self.fail_clear
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn set_fail_load_secret(&self, fail: bool) {
         self.fail_load_secret
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// What the next start would find.
     pub fn get(&self) -> Option<StoredSession> {
-        self.session.lock().unwrap().clone()
+        let server_url = self.current.lock().unwrap().clone()?;
+        let refresh_token = self.entry(&server_url)?;
+        Some(StoredSession {
+            server_url,
+            refresh_token,
+        })
+    }
+
+    /// The refresh token kept for `server_url`, whichever server is current.
+    pub fn entry(&self, server_url: &str) -> Option<String> {
+        self.entries.lock().unwrap().get(server_url).cloned()
     }
 }
 
@@ -189,15 +213,16 @@ impl TokenStore for MemoryTokenStore {
         if self.fail_save.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(StoreError::Backend("no keyring available".into()));
         }
-        *self.session.lock().unwrap() = Some(s.clone());
+        self.put(&s.server_url, &s.refresh_token);
         Ok(())
     }
 
     fn clear(&self, server_url: &str) -> Result<(), StoreError> {
-        let mut session = self.session.lock().unwrap();
-        if session.as_ref().is_some_and(|s| s.server_url == server_url) {
-            *session = None;
+        if self.fail_clear.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Backend("keyring locked".into()));
         }
+        // The pointer stays, as in the keyring.
+        self.entries.lock().unwrap().remove(server_url);
         Ok(())
     }
 

@@ -38,7 +38,7 @@ Tauri event `ws:server_event` → webview `handleServerEvent()` (same as browser
   refreshed first when they expire within 60 s. HTTP 401/403 on the handshake
   or a server close with 1008 → `refresh()`, then one immediate retry. If the
   fresh token is rejected too, `ws:reconnecting` and then `ws:auth_rejected`
-  are emitted (hook for "show login / password change", C11) and the loop
+  are emitted (C11) and the loop
   parks: no automatic retry until `ws_reconnect_now` (which starts a fresh
   round: one refresh, one retry) or a new `ws_connect`. A connection that
   stays up for `healthy_after` (60 s) ends the rejection streak; shorter ones

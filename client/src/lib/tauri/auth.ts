@@ -312,6 +312,17 @@ export function forgetEndedSession(): void {
   clearBrowserTokens();
 }
 
+/**
+ * The person signs in instead of waiting for the restore. Desktop: Rust then
+ * installs nothing a restore still brings. (In a browser the late answer of a
+ * refresh gives way by itself.)
+ */
+export async function abandonRestore(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("abandon_restore");
+}
+
 export async function getCurrentUser(): Promise<SessionRestoreResult> {
   if (isTauri()) {
     return invokeNativeAuth((invoke) =>
@@ -564,6 +575,7 @@ export async function uploadAvatar(file: File): Promise<User> {
     method: "POST",
     headers,
     body: formData,
+    redirect: "error",
   });
 
   if (!response.ok) {

@@ -157,6 +157,7 @@ pub fn run() {
             commands::auth::login,
             commands::auth::logout,
             commands::auth::get_current_user,
+            commands::auth::abandon_restore,
             commands::auth::get_auth_info,
             commands::auth::refresh_session,
             commands::auth::session_request,

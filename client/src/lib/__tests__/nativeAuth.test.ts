@@ -61,6 +61,16 @@ describe("native auth", () => {
     vi.unstubAllGlobals();
   });
 
+  it("giving up the restore is told to Rust, in a browser there is nobody to tell", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    await auth.abandonRestore();
+    expect(invokeMock).toHaveBeenCalledWith("abandon_restore");
+    invokeMock.mockClear();
+    tauriMode.native = false;
+    await auth.abandonRestore();
+    expect(invokeMock).not.toHaveBeenCalled();
+  });
+
   it("collect in native mode returns AuthResult and caches auth info", async () => {
     const result = {
       user: { id: "u1", username: "alice" },

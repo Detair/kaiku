@@ -4,6 +4,7 @@ import { HttpError } from "@/lib/tauri/common";
 
 vi.mock("@/lib/tauri", () => ({
   getCurrentUser: vi.fn(),
+  abandonRestore: vi.fn(async () => {}),
   passwordLogin: vi.fn(),
   collectAttempt: vi.fn(),
   register: vi.fn(),
@@ -412,8 +413,11 @@ describe("auth store", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(tauri.getCurrentUser).toHaveBeenCalledTimes(2);
 
+        vi.mocked(tauri.abandonRestore).mockClear();
         abandonRestore();
 
+        // Rust hears of it too: a restore it still runs must not win.
+        expect(tauri.abandonRestore).toHaveBeenCalledTimes(1);
         expect(authState.restorePending).toBe(false);
         expect(authState.isInitialized).toBe(true);
         expect(authState.user).toBeNull();

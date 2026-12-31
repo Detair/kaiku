@@ -509,11 +509,15 @@ export function retryRestoreNow(): void {
 
 /**
  * Give up waiting for the server and show the login form. The stored login
- * stays; a successful sign-in replaces it.
+ * stays until a sign-in replaces it, or until its server answers after all:
+ * then Rust ends it instead of signing in over the person's own choice.
  */
 export function abandonRestore(): void {
   if (!authState.restorePending) return;
   stopRestoreRetry();
+  void tauri.abandonRestore().catch((err: unknown) => {
+    console.warn("[Auth] Could not give up the restore:", err instanceof Error ? err.message : err);
+  });
   setAuthState({ restorePending: false, isInitialized: true, isLoading: false });
 }
 
@@ -949,6 +953,7 @@ async function endOldBrowserSession(serverUrl: string, oldToken: string): Promis
       method: "POST",
       headers: { Authorization: `Bearer ${oldToken}` },
       credentials: "omit",
+      redirect: "error",
     });
   } catch (err) {
     console.warn("[Auth] Ending the chat-only session failed:", err instanceof Error ? err.message : err);
