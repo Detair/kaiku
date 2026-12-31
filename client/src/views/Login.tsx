@@ -16,7 +16,7 @@ import PasswordInput from "@/components/ui/PasswordInput";
 import { getThemeImage } from "@/lib/themeImage";
 import { t } from "@/i18n";
 import { HttpError, isTauri } from "@/lib/tauri/common";
-import { openBlankSsoPopup, reloadAfterSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
+import { openBlankSsoPopup, watchSsoPopup } from "@/lib/oidcPopup";
 import { safeReturnUrl } from "@/lib/returnUrl";
 import { chooseServer, initialServer, setSignInServer } from "@/lib/signInServer";
 import { errorText, SSO_ERRORS } from "@/i18n/errors";
@@ -95,13 +95,9 @@ const Login: Component = () => {
   // SSO popup watcher: ends with the view so a late result cannot act on a dead page.
   let stopWatching: (() => void) | undefined;
   let ssoPopup: Window | null = null;
-  // The popup closed without reporting back: offer a reload (see reloadAfterSsoPopup).
-  const [popupClosed, setPopupClosed] = createSignal(false);
+  // The provider whose popup closed without reporting back: offer another try.
+  const [popupClosed, setPopupClosed] = createSignal<OidcProvider | null>(null);
   let disposed = false;
-  const dismissPopupClosed = () => {
-    setPopupClosed(false);
-    setOidcLoading(null);
-  };
   onCleanup(() => {
     disposed = true;
     stopWatching?.();
@@ -420,6 +416,7 @@ const Login: Component = () => {
 
   const handleOidcLogin = async (provider: OidcProvider) => {
     setLocalError("");
+    setPopupClosed(null);
     clearError();
     stopConditional();
     // One choice at a time (Codex review M1): this SSO sign-in makes every
@@ -512,10 +509,11 @@ const Login: Component = () => {
           void startConditional();
         },
         onClosedWithoutResult: () => {
-          // Closed by the user, or the callback lost its opener (IdP with
-          // COOP) after the sign-in already set the refresh cookie.
+          // Closed by the user, or the callback page lost its opener (a
+          // provider with COOP): nobody is signed in, this attempt is over.
           if (stale()) return;
-          setPopupClosed(true);
+          setOidcLoading(null);
+          setPopupClosed(provider);
           void startConditional();
         },
       });
@@ -703,17 +701,19 @@ const Login: Component = () => {
               </For>
             </div>
             <Show when={popupClosed()}>
+              {(provider) => (
               <div class="mb-4 flex items-center justify-between gap-3 text-sm text-text-secondary" role="status">
                 <span>{t("auth.login.popupClosed")}</span>
                 <span class="flex shrink-0 gap-3">
-                  <button type="button" class="underline" onClick={reloadAfterSsoPopup}>
-                    {t("auth.login.reload")}
+                  <button type="button" class="underline" onClick={() => void handleOidcLogin(provider())}>
+                    {t("common.tryAgain")}
                   </button>
-                  <button type="button" class="underline" onClick={dismissPopupClosed}>
+                  <button type="button" class="underline" onClick={() => setPopupClosed(null)}>
                     {t("common.cancel")}
                   </button>
                 </span>
               </div>
+              )}
             </Show>
           </Show>
 

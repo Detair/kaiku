@@ -30,7 +30,6 @@ vi.mock("@/stores/loginFlow", async (importOriginal) => {
   };
 });
 
-import { isSessionRestoreBlocked, setSessionRestoreBlocked } from "@/lib/tauri/common";
 import { leaveFlow } from "@/stores/loginFlow";
 import Login from "../Login";
 
@@ -119,46 +118,37 @@ describe("Login SSO popup", () => {
       },
     });
 
-  it("shows the reload hint when the popup closes without a result", async () => {
-    const { popup, btn } = await openedPopup();
-    popup.closed = true;
+  async function closedPopup() {
+    const opened = await openedPopup();
+    opened.popup.closed = true;
     await vi.advanceTimersByTimeAsync(2000);
-    await waitFor(() => expect(screen.getByText(/Reload this page to continue/)).toBeTruthy());
-    expect(btn.disabled).toBe(true);
+    await waitFor(() => expect(screen.getByText(/window closed before the sign-in was finished/)).toBeTruthy());
+    return opened;
+  }
+
+  it("says so when the popup closes without a result", async () => {
+    const { btn } = await closedPopup();
+    expect(btn.disabled).toBe(false);
     expect(applyStepMock).not.toHaveBeenCalled();
   });
 
-  it("Reload lifts the logout's restore block, then reloads the page", async () => {
-    const { popup } = await openedPopup();
-    popup.closed = true;
-    await vi.advanceTimersByTimeAsync(2000);
-    await waitFor(() => expect(screen.getByText("Reload")).toBeTruthy());
-    setSessionRestoreBlocked(true);
-    const reload = vi.fn(() => expect(isSessionRestoreBlocked()).toBe(false));
-    const original = window.location;
-    Object.defineProperty(window, "location", { configurable: true, value: { ...original, reload } });
-    try {
-      fireEvent.click(screen.getByText("Reload"));
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, value: original });
-      setSessionRestoreBlocked(false);
-    }
-    expect(reload).toHaveBeenCalledTimes(1);
+  it("Try again starts the same provider anew", async () => {
+    await closedPopup();
+    const next = fakePopup();
+    openSpy.mockClear().mockReturnValue(next as unknown as Window);
+    fireEvent.click(screen.getByText("Try again"));
+    await waitFor(() => expect(next.location.href).not.toBe(""));
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/window closed before/)).toBeNull();
+    window.dispatchEvent(callback(next));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(applyStepMock).toHaveBeenCalledTimes(1);
   });
 
-  it("Cancel hides the hint and re-enables the button, flag untouched", async () => {
-    const { popup, btn } = await openedPopup();
-    popup.closed = true;
-    await vi.advanceTimersByTimeAsync(2000);
-    await waitFor(() => expect(screen.getByText("Cancel")).toBeTruthy());
-    setSessionRestoreBlocked(true);
-    try {
-      fireEvent.click(screen.getByText("Cancel"));
-      expect(isSessionRestoreBlocked()).toBe(true);
-    } finally {
-      setSessionRestoreBlocked(false);
-    }
-    expect(screen.queryByText(/Reload this page/)).toBeNull();
+  it("Cancel hides the hint", async () => {
+    const { btn } = await closedPopup();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.queryByText(/window closed before/)).toBeNull();
     expect(btn.disabled).toBe(false);
   });
 
