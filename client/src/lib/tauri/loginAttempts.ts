@@ -16,6 +16,7 @@ import {
 } from "../types/login";
 import {
   browserState,
+  dropUnknownLogout,
   httpRequest,
   isTauri,
   loadNativeAuthInfo,
@@ -96,6 +97,7 @@ export async function collectAttempt(attemptId: string, stillWanted?: StillWante
     );
   }
   const base = browserState.serverUrl;
+  dropUnknownLogout();
   const response = await httpRequest<AuthResponse>("POST", attemptPath(attemptId, "collect"), {});
   return adoptBrowserAuth(response, { base, stillWanted });
 }
@@ -109,6 +111,7 @@ export async function attemptTotp(attemptId: string, code: string, stillWanted?:
     );
   }
   const base = browserState.serverUrl;
+  dropUnknownLogout();
   const response = await httpRequest<AuthResponse>("POST", attemptPath(attemptId, "totp"), { code });
   return adoptBrowserAuth(response, { base, stillWanted });
 }

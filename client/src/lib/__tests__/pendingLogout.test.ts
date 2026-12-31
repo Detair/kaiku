@@ -40,6 +40,11 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (init?.credentials !== "omit") server.alive.delete(server.cookie);
     return answer(200);
   }
+  if (path.endsWith("/collect")) {
+    server.alive.add("s2");
+    server.cookie = "s2";
+    return answer(200, { access_token: tokenOf("s2"), expires_in: 900, setup_required: false });
+  }
   if (path === "/auth/me") {
     if (!server.meUp) return answer(503);
     return sid ? answer(200, { id: "u1", username: "anna" }) : answer(401);
@@ -272,6 +277,127 @@ describe("sign-out while the server is unreachable", () => {
     await vi.advanceTimersByTimeAsync(2_000);
 
     expect(page.common.pendingLogouts()).toEqual(["s2"]);
+  });
+
+  it("a sign-out that does not know its session spares a sign-in finishing in another tab", async () => {
+    // Tab 1 never got a token (the server is away) and signs out.
+    server.up = false;
+    const first = await openPage();
+    await first.auth.getCurrentUser();
+    await expect(first.auth.logout()).rejects.toMatchObject({ name: "LogoutPendingError" });
+    expect(first.common.pendingLogouts()).toEqual(["?"]);
+
+    // Tab 2 signs in; its new cookie is there, its profile is not yet.
+    const second = await openPage();
+    const { collectAttempt } = await import("../tauri/loginAttempts");
+    server.up = true;
+    let profile!: () => void;
+    const loaded = new Promise<void>((resolve) => (profile = resolve));
+    const respond = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url.endsWith("/auth/me")) await loaded;
+      return respond(url, init);
+    });
+    try {
+      const signingIn = collectAttempt("a1");
+      // Tab 1 repeats its sign-out meanwhile.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect([...server.alive]).toContain("s2");
+      profile();
+      expect((await signingIn).user.id).toBe("u1");
+    } finally {
+      fetchMock.mockImplementation(respond);
+    }
+    expect(second.common.browserState.accessToken).toBe(tokenOf("s2"));
+    expect([...server.alive]).toContain("s2");
+  });
+
+  it("starting to finish a sign-in keeps the restore block and known sign-outs", async () => {
+    const { common } = await openPage();
+    common.setSessionRestoreBlocked(true);
+    common.addPendingLogout("s1");
+    common.addPendingLogout("?");
+    common.dropUnknownLogout();
+    expect(common.pendingLogouts()).toEqual(["s1"]);
+    expect(common.isSessionRestoreBlocked()).toBe(true);
+  });
+
+  it("a token that arrives after such a sign-out was dropped ends nothing", async () => {
+    server.up = false;
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    await expect(page.auth.logout()).rejects.toMatchObject({ name: "LogoutPendingError" });
+    server.up = true;
+    fetchMock.mockImplementationOnce(async () => {
+      page.common.dropUnknownLogout(); // another tab finishes a sign-in now
+      return answer(200, { access_token: tokenOf("s1"), expires_in: 900 });
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(server.calls).not.toContain("/auth/logout");
+    expect(server.alive.has("s1")).toBe(true);
+  });
+
+  it("without a token nothing is restored while the browser is signed out", async () => {
+    const page = await openPage();
+    await page.auth.getCurrentUser();
+    await page.auth.logout();
+    server.alive.add("s1"); // say, the server lost the sign-out
+    server.calls = [];
+
+    expect(await page.common.refreshAccessToken()).toBe(false);
+    await expect(page.common.httpRequest("GET", "/auth/me")).rejects.toMatchObject({ status: 401 });
+
+    expect(server.calls).toEqual(["/auth/me"]);
+    expect(page.common.browserState.accessToken).toBeNull();
+  });
+
+  it("an answer that arrives after a sign-out in another tab is thrown away", async () => {
+    fetchMock.mockImplementationOnce(async () => {
+      // The other tab signed out, and the server has confirmed it already.
+      localStorage.setItem("kaiku:skip-session-restore", "1");
+      return answer(200, { access_token: tokenOf("s1"), expires_in: 900 });
+    });
+    const page = await openPage();
+    expect(await page.common.refreshAccessToken()).toBe(false);
+    expect(page.common.browserState.accessToken).toBeNull();
+  });
+
+  it("a late refresh does not replace the session somebody signed in to meanwhile", async () => {
+    let respond!: () => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          respond = () => resolve(answer(200, { access_token: tokenOf("s1"), expires_in: 900 }));
+        }),
+    );
+    const page = await openPage(); // starts the refresh
+    page.common.setBrowserToken("https://kaiku.test", tokenOf("s2"), 900);
+    respond();
+    await page.common.refreshAccessToken();
+    expect(page.common.browserState.accessToken).toBe(tokenOf("s2"));
+  });
+
+  it("another tab's sign-out counts even if the server has confirmed it by now", async () => {
+    for (const values of [
+      { oldValue: null, newValue: '["s1"]' },
+      { oldValue: '["s1"]', newValue: null },
+    ]) {
+      const page = await openPage();
+      page.common.setBrowserToken("https://kaiku.test", tokenOf("s1"), 900);
+      expect(page.common.pendingLogouts()).toEqual([]);
+      window.dispatchEvent(new StorageEvent("storage", { key: "kaiku:logout-pending", ...values }));
+      expect(page.common.browserState.accessToken).toBeNull();
+      expect(page.common.wasSessionRefused()).toBe(true);
+    }
+  });
+
+  it("another session's sign-out leaves this tab alone", async () => {
+    const page = await openPage();
+    page.common.setBrowserToken("https://kaiku.test", tokenOf("s1"), 900);
+    window.dispatchEvent(
+      new StorageEvent("storage", { key: "kaiku:logout-pending", oldValue: '["s2","?"]', newValue: '["s2"]' }),
+    );
+    expect(page.common.browserState.accessToken).toBe(tokenOf("s1"));
   });
 
   it("another open tab stops using the session and ends it", async () => {

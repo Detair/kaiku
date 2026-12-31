@@ -18,20 +18,41 @@ function mayTalkTo(url: URL): boolean {
   return url.protocol === "https:" || (url.protocol === "http:" && LOCAL_HOSTS.includes(url.hostname));
 }
 
-/** `mayTalkTo` for an address that was stored or configured, not typed. */
+/**
+ * What the URL parser drops or repairs without a word (control characters,
+ * whitespace, backslashes) is refused: the address would not be the one shown.
+ */
+function hasOddCharacters(text: string): boolean {
+  return /[\s\\\p{Cc}]/u.test(text);
+}
+
+/** User info, also an empty one (`https://@host`), which the parser hides. */
+function hasUserInfo(text: string): boolean {
+  return (text.split("://")[1] ?? text).split(/[/?#]/)[0].includes("@");
+}
+
+/**
+ * `mayTalkTo` for an address that was stored or configured, not typed: no
+ * query, fragment or user info either.
+ */
 export function isAllowedServerAddress(address: string): boolean {
+  const text = address.trim();
+  if (hasOddCharacters(text) || hasUserInfo(text) || /[?#]/.test(text)) return false;
   try {
-    const url = new URL(address);
-    return mayTalkTo(url) && !url.username && !url.password;
+    return mayTalkTo(new URL(text));
   } catch {
     return false;
   }
 }
 
+/**
+ * What a person typed, in the one spelling Rust uses too: scheme and host in
+ * lower case, no default port, no trailing slash.
+ */
 export function normalizeServerAddress(input: string): ServerAddress {
   const text = input.trim();
   if (!text) return { ok: false, problem: "blank" };
-  if (/\s|\\/.test(text)) return { ok: false, problem: "malformed" };
+  if (hasOddCharacters(text)) return { ok: false, problem: "malformed" };
   let url: URL;
   try {
     url = new URL(text.includes("://") ? text : `https://${text}`);
@@ -41,7 +62,7 @@ export function normalizeServerAddress(input: string): ServerAddress {
   if (!mayTalkTo(url)) {
     return { ok: false, problem: "not_secure" };
   }
-  if (!url.hostname || url.username || url.password) return { ok: false, problem: "malformed" };
+  if (!url.hostname || hasUserInfo(text)) return { ok: false, problem: "malformed" };
   // A trailing dot (fully qualified name) would be another origin.
   const host = url.hostname.replace(/\.$/, "");
   return { ok: true, url: `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}` };

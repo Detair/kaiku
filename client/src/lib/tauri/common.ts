@@ -10,6 +10,7 @@
 
 import { isTauri as coreIsTauri } from "@tauri-apps/api/core";
 import { codeIs } from "../errorCode";
+import { isAllowedServerAddress } from "../serverAddress";
 import type { User } from "../types";
 
 // ============================================================================
@@ -104,7 +105,7 @@ let uploadLimits: UploadLimitsResponse = {
 export async function fetchUploadLimits(): Promise<void> {
   try {
     const serverUrl = getServerUrl();
-    const response = await fetch(`${serverUrl}/api/config/upload-limits`);
+    const response = await fetch(`${serverUrl}/api/config/upload-limits`, { redirect: "error" });
 
     if (!response.ok) {
       console.error(
@@ -333,7 +334,16 @@ export const UNKNOWN_SESSION = "?";
 /** Browser: the sessions the server still has to end (`pendingLogout.ts`). */
 export function pendingLogouts(): string[] {
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(LOGOUT_PENDING_KEY) ?? "[]");
+    return parsePendingLogouts(localStorage.getItem(LOGOUT_PENDING_KEY));
+  } catch {
+    return [];
+  }
+}
+
+/** The session ids in a stored value (also the two values of a `storage` event). */
+export function parsePendingLogouts(stored: string | null): string[] {
+  try {
+    const ids: unknown = JSON.parse(stored ?? "[]");
     return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
@@ -356,6 +366,16 @@ export function addPendingLogout(sessionId: string): void {
 /** Only this one: another tab may have signed out another session meanwhile. */
 export function removePendingLogout(sessionId: string): void {
   storePendingLogouts(pendingLogouts().filter((id) => id !== sessionId));
+}
+
+/**
+ * Before a request that may answer with a new session's cookie: a sign-out
+ * that does not know its session could only find it through the cookie, and
+ * would then end the new one. All tabs share the list. The restore block
+ * stays, so the signed-out account does not come back.
+ */
+export function dropUnknownLogout(): void {
+  if (isLogoutPending(UNKNOWN_SESSION)) removePendingLogout(UNKNOWN_SESSION);
 }
 
 /** Whether any sign-out, or that of `sessionId`, is still to be confirmed. */
@@ -405,11 +425,13 @@ export function isSessionRestoreBlocked(): boolean {
  * own origin, so a stored URL for another origin (an earlier visit on another
  * host) is stale and ignored. `VITE_SERVER_URL` (dev/test) and Tauri keep
  * using the stored value. The web image builds with `VITE_SERVER_URL` empty,
- * so the guard is active there.
+ * so the guard is active there. The desktop app only takes an address its
+ * server rule allows.
  */
 export function resolveStoredServerUrl(stored: string | null, fallback: string): string {
   if (!stored) return fallback;
-  if (isTauri() || import.meta.env.VITE_SERVER_URL) return stored;
+  if (isTauri()) return isAllowedServerAddress(stored) ? stored : fallback;
+  if (import.meta.env.VITE_SERVER_URL) return stored;
   try {
     if (new URL(stored).origin !== window.location.origin) return fallback;
   } catch {
@@ -758,16 +780,18 @@ async function doRefreshNative(): Promise<boolean> {
 async function doRefreshAccessToken(): Promise<boolean> {
   if (isTauri()) return doRefreshNative();
   refreshUnanswered = false;
-  // Signed out here: the cookie only waits for the server to end its session.
+  // Without a token there is only the cookie, and after a sign-out (here or in
+  // another tab) it restores nothing.
   const before = browserState.accessToken;
-  if (before === null && isLogoutPending()) return false;
+  const signedOut = () => before === null && (isLogoutPending() || isSessionRestoreBlocked());
+  if (signedOut()) return false;
   // Signed out in another tab, which could not reach the server.
   if (before !== null && isLogoutPending(sessionIdOf(before) ?? UNKNOWN_SESSION)) {
     endBrowserSession("revoked");
     return false;
   }
   // Signed out or in while the request ran: its answer is not this tab's any more.
-  const overtaken = () => before !== null && browserState.accessToken !== before;
+  const overtaken = () => browserState.accessToken !== before;
   try {
     console.log("[Auth] Refreshing access token...");
 
@@ -778,10 +802,12 @@ async function doRefreshAccessToken(): Promise<boolean> {
     const response = await fetch(`${baseUrl}/auth/refresh`, {
       method: "POST",
       credentials: "include",
+      redirect: "error",
       signal: AbortSignal.timeout(REFRESH_TIMEOUT_MS),
     });
 
     if (overtaken()) return browserState.accessToken !== null;
+    if (signedOut()) return false;
     if (!response.ok) {
       console.error("[Auth] Token refresh failed:", response.status);
       // Only an explicit rejection ends the session. Other statuses (e.g. a
@@ -822,6 +848,7 @@ async function doRefreshAccessToken(): Promise<boolean> {
     }
 
     if (overtaken()) return browserState.accessToken !== null;
+    if (signedOut()) return false;
     if (isLogoutPending(sessionIdOf(data.access_token) ?? UNKNOWN_SESSION)) return false;
 
     // Store access token in memory; browser mode relies on HttpOnly cookie
@@ -1169,12 +1196,13 @@ export async function getUploadAuth(): Promise<{
 
 /**
  * Server base URL. In browser mode this falls back to the page origin; in
- * native mode `window.location.origin` is `tauri://…` and must never be used.
+ * native mode `window.location.origin` is `tauri://…` and must never be used,
+ * nor any other address the server rule refuses.
  */
 export function getServerUrl(): string {
   const stored = browserState.serverUrl;
   if (isTauri()) {
-    return /^https?:\/\//i.test(stored) ? stored : "";
+    return isAllowedServerAddress(stored) ? stored : "";
   }
   return stored || (typeof window !== "undefined" ? window.location.origin : "");
 }
