@@ -13,18 +13,21 @@ use super::error::{AuthError, AuthResult};
 use super::queries;
 use super::types::{RegisterRequest, RegisterResponse};
 use crate::api::AppState;
-use crate::db::{self, email_exists, get_auth_methods_allowed, username_exists};
+use crate::db::{self, email_exists, get_auth_methods_allowed_shared, username_exists};
 use crate::setup::code as setup_code;
 
 /// Fail closed unless local accounts are allowed and the registration policy
-/// is `open` (a database error denies registration). Reads through `conn`:
-/// under the setup lock that is the registration's own transaction, so the
-/// check never waits for a second connection from the pool.
+/// is `open` (a database error denies registration).
+///
+/// Reads the rows `FOR SHARE`: in the registration's transaction (under the
+/// setup lock) a change of the switch or the policy commits either before
+/// this check, which then sees it, or after the registration. In the cheap
+/// check before the password hashing the locks end with the statement.
 async fn require_local_and_open(conn: &mut PgConnection) -> AuthResult<()> {
-    if !get_auth_methods_allowed(&mut *conn).await?.local {
+    if !get_auth_methods_allowed_shared(&mut *conn).await?.local {
         return Err(AuthError::AuthMethodDisabled);
     }
-    let reg_policy_value = db::get_config_value(&mut *conn, "registration_policy")
+    let reg_policy_value = db::get_config_value_shared(&mut *conn, "registration_policy")
         .await
         .map_err(|e| {
             tracing::error!(
@@ -190,8 +193,9 @@ pub async fn register(
             return Err(AuthError::SetupCodeRequired);
         }
         setup_code::clear(&mut tx).await?;
-    } else if fresh {
-        // Another registration became the first account meanwhile.
+    } else {
+        // Decided here for good: an admin may have closed registration, or
+        // another registration become the first account, since the check above.
         require_local_and_open(&mut tx).await?;
     }
 

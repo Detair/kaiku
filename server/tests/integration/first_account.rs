@@ -843,6 +843,45 @@ async fn local_accounts_off_with_accounts_refuse_as_before(pool: PgPool) {
     );
 }
 
+/// An admin closes registration, or switches local accounts off, while a
+/// registration is on its way: the registration reads both again in its own
+/// transaction and creates nothing.
+#[sqlx::test]
+async fn a_registration_sees_switches_changed_meanwhile(pool: PgPool) {
+    let app = TestApp::with_pool(pool.clone()).await;
+    create_test_user(&pool).await;
+    for (switch, answer) in [
+        ("policy", "REGISTRATION_DISABLED"),
+        ("local", "AUTH_METHOD_DISABLED"),
+    ] {
+        set_policy(&pool, "open").await;
+        local_accounts(&pool, true).await;
+        // The registration passes its first check and then waits here.
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT value FROM server_config WHERE key = 'setup_complete' FOR UPDATE")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let username = format!("spaet_{switch}");
+        let ((s, body), ()) = tokio::join!(register(&app, json!({"username": username})), async {
+            super::helpers::wait_for_lock_waiters(&pool, 1).await;
+            if switch == "policy" {
+                set_policy(&pool, "closed").await;
+            } else {
+                local_accounts(&pool, false).await;
+            }
+            holder.commit().await.unwrap();
+        });
+        assert_eq!(refused(s, &body), (403, Some(answer)), "{body}");
+        let made: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = $1")
+            .bind(&username)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(made, 0, "{switch}");
+    }
+}
+
 /// A writer that, at the moment of the write, asks a second connection
 /// whether the stored code has already changed from `before`: a printed code
 /// must already be committed.

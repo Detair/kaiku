@@ -1797,7 +1797,29 @@ pub async fn get_config_value(
     exec: impl sqlx::PgExecutor<'_>,
     key: &str,
 ) -> sqlx::Result<serde_json::Value> {
-    let row = sqlx::query("SELECT value FROM server_config WHERE key = $1")
+    config_value(exec, "SELECT value FROM server_config WHERE key = $1", key).await
+}
+
+/// [`get_config_value`] that also keeps the row as it is until the caller's
+/// transaction ends (`FOR SHARE`).
+pub async fn get_config_value_shared(
+    conn: &mut sqlx::PgConnection,
+    key: &str,
+) -> sqlx::Result<serde_json::Value> {
+    config_value(
+        conn,
+        "SELECT value FROM server_config WHERE key = $1 FOR SHARE",
+        key,
+    )
+    .await
+}
+
+async fn config_value(
+    exec: impl sqlx::PgExecutor<'_>,
+    sql: &'static str,
+    key: &str,
+) -> sqlx::Result<serde_json::Value> {
+    let row = sqlx::query(sql)
         .bind(key)
         .fetch_one(exec)
         .await
@@ -2261,7 +2283,19 @@ pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
 pub async fn get_auth_methods_allowed(
     exec: impl sqlx::PgExecutor<'_>,
 ) -> sqlx::Result<AuthMethodsConfig> {
-    match get_config_value(exec, "auth_methods_allowed").await {
+    auth_methods_from(get_config_value(exec, "auth_methods_allowed").await)
+}
+
+/// [`get_auth_methods_allowed`] that also keeps the configuration as it is
+/// until the caller's transaction ends (`FOR SHARE`).
+pub async fn get_auth_methods_allowed_shared(
+    conn: &mut sqlx::PgConnection,
+) -> sqlx::Result<AuthMethodsConfig> {
+    auth_methods_from(get_config_value_shared(conn, "auth_methods_allowed").await)
+}
+
+fn auth_methods_from(value: sqlx::Result<serde_json::Value>) -> sqlx::Result<AuthMethodsConfig> {
+    match value {
         Ok(value) => match serde_json::from_value::<AuthMethodsConfig>(value.clone()) {
             Ok(config) => Ok(config),
             Err(e) => {

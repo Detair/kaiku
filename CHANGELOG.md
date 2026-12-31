@@ -339,6 +339,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Closing registration, or switching off local accounts, now also stops a registration that was already on its way at that moment.
 - Linux AppImage: microphone and speaker work on newer distributions such as Arch, where both stopped as soon as you joined a voice channel. The app now uses the system's PipeWire library when it is new enough.
 - An incoming direct call shows wherever you are in the app, with Accept and Decline, and as a system notification while Kaiku is in the background. Before, only the ring told you unless its conversation was open. A running call stays in view the same way.
 - System notifications for messages and calls show again in the desktop app, and the browser plays its message sound. Neither had been switched on at start.
