@@ -596,7 +596,7 @@ pub async fn create_oidc_provider(
     .await?;
 
     // Reload providers in the manager
-    if let Err(e) = oidc_manager.load_providers(&state.db).await {
+    if let Err(e) = oidc_manager.reload_changed(&state.db, &row.slug).await {
         warn!(error = %e, "Failed to reload OIDC providers after creation");
     }
 
@@ -656,7 +656,7 @@ pub async fn update_oidc_provider(
     .await?;
 
     // Reload providers
-    if let Err(e) = oidc_manager.load_providers(&state.db).await {
+    if let Err(e) = oidc_manager.reload_changed(&state.db, &row.slug).await {
         warn!(error = %e, "Failed to reload OIDC providers after update");
     }
 
@@ -685,11 +685,11 @@ pub async fn delete_oidc_provider(
         .as_ref()
         .ok_or_else(|| AdminError::Internal("OIDC manager not configured".into()))?;
 
-    crate::db::delete_oidc_provider(&state.db, id).await?;
-
     // Reload providers
-    if let Err(e) = oidc_manager.load_providers(&state.db).await {
-        warn!(error = %e, "Failed to reload OIDC providers after deletion");
+    if let Some(slug) = crate::db::delete_oidc_provider(&state.db, id).await? {
+        if let Err(e) = oidc_manager.reload_changed(&state.db, &slug).await {
+            warn!(error = %e, "Failed to reload OIDC providers after deletion");
+        }
     }
 
     Ok(Json(serde_json::json!({ "success": true })))

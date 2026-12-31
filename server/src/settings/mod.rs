@@ -81,6 +81,7 @@ pub async fn get_server_settings(State(state): State<AppState>) -> Json<ServerSe
 
     let oidc_providers = if auth_methods.oidc {
         if let Some(ref manager) = state.oidc_manager {
+            manager.retry_missing(&state.db);
             manager.list_public().await
         } else {
             vec![]

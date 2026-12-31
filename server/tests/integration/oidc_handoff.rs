@@ -498,6 +498,34 @@ async fn the_identity_comes_from_the_verified_id_token(pool: PgPool) {
 }
 
 /// Whether each of `user`'s listed links is said to sign in.
+/// A provider with an issuer address is asked for the user info only where
+/// its discovery says, whatever address is entered next to it.
+#[sqlx::test]
+async fn an_entered_user_info_address_is_not_used_with_an_issuer(pool: PgPool) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ctx = setup(&pool).await;
+    linked_user(&ctx, "sub-info").await;
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    let counter = asked.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = format!("http://{}/userinfo", listener.local_addr().unwrap());
+    let router = axum::Router::new().fallback(move || async move {
+        counter.fetch_add(1, Ordering::SeqCst);
+        axum::Json(json!({ "sub": "sub-info" }))
+    });
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for entered in [other.as_str(), ""] {
+        change_provider(
+            &ctx,
+            json!({ "issuer_url": ctx.issuer, "userinfo_url": entered }),
+        )
+        .await;
+        let (_, fields) = handoff(&ctx, "sub-info").await;
+        assert!(fields.contains_key("code"), "{entered:?}: {fields:?}");
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 0);
+}
+
 async fn active_links(ctx: &Ctx, user: Uuid) -> Vec<bool> {
     let (_, token) = super::helpers::create_session_with_token(&ctx.pool, &ctx.config, user).await;
     let list: Value = client()
@@ -677,6 +705,63 @@ async fn an_issuer_without_discovery_is_not_available(pool: PgPool) {
 }
 
 /// The switch and the provider are read after the wait for the account lock,
+/// A provider whose discovery failed when it was loaded becomes available
+/// without another load: a start tries it again after a pause, and so does
+/// listing the providers, which is what the sign-in page asks for.
+#[sqlx::test]
+async fn a_missing_provider_comes_back_by_itself(pool: PgPool) {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    let pause = Duration::from_secs(3);
+    let ctx = setup_with(&pool, false, Some(pause)).await;
+    let user = linked_user(&ctx, "sub-back").await;
+    let asked = || ctx.discovery.asked.load(Ordering::SeqCst);
+    let load_while_down = || async {
+        ctx.discovery.down.store(true, Ordering::SeqCst);
+        change_issuer(&ctx, &ctx.issuer).await;
+        ctx.discovery.down.store(false, Ordering::SeqCst);
+    };
+
+    load_while_down().await;
+    let before = asked();
+    for _ in 0..2 {
+        let (status, body) = start_desktop_login(&ctx, Some(CHALLENGE)).await;
+        assert_eq!(status, 404, "{body}");
+    }
+    assert_eq!(asked(), before, "not tried again within the pause");
+    tokio::time::sleep(pause).await;
+    let (_, fields) = handoff(&ctx, "sub-back").await;
+    assert!(fields.contains_key("code"), "{fields:?}");
+    assert_eq!(asked(), before + 1);
+
+    load_while_down().await;
+    let before = asked();
+    let listed = || async {
+        let list: Value = client()
+            .get(format!("{}/auth/oidc/providers", ctx.server.url))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["providers"].as_array().unwrap().len()
+    };
+    assert_eq!(listed().await, 0);
+    tokio::time::sleep(pause).await;
+    let mut found = 0;
+    for _ in 0..100 {
+        found = listed().await;
+        if found > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(found, 1);
+    assert_eq!(asked(), before + 1);
+    assert_eq!(active_links(&ctx, user).await, vec![true]);
+}
+
 /// from the database: what changed meanwhile keeps the sign-in from starting.
 #[sqlx::test]
 async fn a_sign_in_is_decided_after_the_lock_wait(pool: PgPool) {
@@ -831,7 +916,7 @@ async fn unlinking_ends_what_signed_in_through_the_provider(pool: PgPool) {
 /// The exchange is rate limited like the other OIDC routes.
 #[sqlx::test]
 async fn test_exchange_is_rate_limited(pool: PgPool) {
-    let ctx = setup_with(&pool, true).await;
+    let ctx = setup_with(&pool, true, None).await;
     let mut limited = false;
     // AuthOther allows 40 requests per minute and IP.
     for _ in 0..60 {

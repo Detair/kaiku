@@ -575,6 +575,66 @@ async fn test_manual_provider_calls_follow_no_redirect(pool: PgPool) {
     );
 }
 
+/// When the providers cannot be read again after a change, the changed one is
+/// not used as it was; the others stay. The next flow that asks for it loads
+/// it as it is now. A switched-off or unknown one is never loaded.
+#[sqlx::test]
+async fn test_a_failed_reload_drops_the_changed_provider(pool: PgPool) {
+    let manager =
+        OidcProviderManager::new(test_encryption_key()).with_retry_pause(std::time::Duration::ZERO);
+    let secret = manager.encrypt_secret("client-secret").unwrap();
+    for slug in ["changed", "other"] {
+        vc_server::db::create_oidc_provider(
+            &pool,
+            vc_server::db::CreateOidcProviderParams {
+                slug,
+                display_name: "Before",
+                icon_hint: None,
+                provider_type: "custom",
+                issuer_url: None,
+                authorization_url: Some("https://idp.example.com/auth"),
+                token_url: Some("https://idp.example.com/token"),
+                userinfo_url: Some("https://idp.example.com/user"),
+                client_id: "client-id",
+                client_secret_encrypted: &secret,
+                scopes: "openid",
+                created_by: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    manager.load_providers(&pool).await.unwrap();
+    let name_of = |slug: &'static str| {
+        let manager = &manager;
+        async move { manager.get_provider_row(slug).await.map(|p| p.display_name) }
+    };
+    let set = |change: &'static str| sqlx::query(change).execute(&pool);
+
+    set("UPDATE oidc_providers SET display_name = 'After'")
+        .await
+        .unwrap();
+    let closed = sqlx::postgres::PgPoolOptions::new()
+        .connect_lazy_with(pool.connect_options().as_ref().clone());
+    closed.close().await;
+    assert!(manager.reload_changed(&closed, "changed").await.is_err());
+    assert_eq!(name_of("changed").await, None);
+    assert_eq!(name_of("other").await.as_deref(), Some("Before"));
+
+    set("UPDATE oidc_providers SET enabled = false")
+        .await
+        .unwrap();
+    for slug in ["changed", "unknown"] {
+        manager.ensure_loaded(&pool, slug).await;
+        assert!(manager.get_provider_row(slug).await.is_none(), "{slug}");
+    }
+    set("UPDATE oidc_providers SET enabled = true")
+        .await
+        .unwrap();
+    manager.ensure_loaded(&pool, "changed").await;
+    assert_eq!(name_of("changed").await.as_deref(), Some("After"));
+}
+
 // ============================================================================
 // Redirect URI Validation Tests (Unit tests - no database required)
 // ============================================================================

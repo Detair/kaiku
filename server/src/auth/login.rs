@@ -592,6 +592,7 @@ pub async fn oidc_providers(State(state): State<AppState>) -> AuthResult<Json<se
     params(
         ("provider" = String, Path, description = "OIDC provider name"),
         ("redirect_uri" = Option<String>, Query, description = "Optional desktop loopback return address (Tauri): `http://{127.0.0.1|localhost}[:port]/callback`, optionally with one per-flow value `?flow=<base64url, 22-128 chars>` that is handed back unchanged; the provider always returns to the server callback"),
+    oidc_manager.retry_missing(&state.db);
         ("client_challenge" = Option<String>, Query, description = "Required with `redirect_uri`, refused without it: S256 challenge (unpadded base64url SHA-256, 43 chars) of the desktop's verifier. The loopback then receives `?code=` (one-time, 60 s), redeemed at `POST /auth/oidc/desktop/exchange`"),
         ("response" = Option<String>, Query, description = "`json` returns `{\"url\": ...}` instead of a 307 (always JSON for a desktop start)"),
         ("X-Kaiku-Client" = Option<String>, Header, description = "Must be `desktop` for a desktop start (`redirect_uri` or `client_challenge` given); otherwise 400 `OIDC_CLIENT_OUTDATED`"),
@@ -756,6 +757,7 @@ pub async fn start_oidc_flow_with(
                 )
             }
             FlowRedirectError::MissingPublicUrl => {
+    oidc_manager.ensure_loaded(&state.db, provider).await;
                 tracing::error!("PUBLIC_URL env var is not set; required for OIDC");
                 AuthError::Internal("Server misconfiguration: PUBLIC_URL is not set".to_string())
             }
@@ -950,6 +952,10 @@ pub async fn oidc_callback(
         )
         .await
     {
+    oidc_manager
+        .ensure_loaded(&state.db, &flow_state.slug)
+        .await;
+
         Ok(user_info) => user_info,
         Err(e) => {
             tracing::warn!(error = %e, provider = %flow_state.slug, "OIDC code exchange failed");

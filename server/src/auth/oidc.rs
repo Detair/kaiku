@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
@@ -405,9 +406,23 @@ impl CachedProvider {
     }
 }
 
+/// A provider that is enabled but not loaded is tried again at most once in
+/// this time.
+const PROVIDER_RETRY_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long a provider may take to answer one request.
+const PROVIDER_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Manages OIDC/OAuth2 providers loaded from the database.
 pub struct OidcProviderManager {
     providers: RwLock<HashMap<String, Arc<CachedProvider>>>,
+    /// Enabled providers that could not be loaded, with the last try (`None`:
+    /// not tried yet).
+    missing: Mutex<HashMap<String, Option<Instant>>>,
+    /// Held while providers are read from the database and put into
+    /// `providers`, so that an older reading never replaces a newer one.
+    loading: tokio::sync::Mutex<()>,
+    retry_pause: Duration,
     encryption_key: Vec<u8>,
     http_client: OidcHttpClient,
 }
@@ -442,6 +457,7 @@ impl<'c> AsyncHttpClient<'c> for OidcHttpClient {
 fn build_oidc_http_client() -> OidcHttpClient {
     let client = reqwest::ClientBuilder::new()
         .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROVIDER_TIMEOUT)
         .build()
         .expect("Failed to build OIDC HTTP client");
     OidcHttpClient(client)
@@ -452,18 +468,141 @@ impl OidcProviderManager {
     pub fn new(encryption_key: Vec<u8>) -> Self {
         Self {
             providers: RwLock::new(HashMap::new()),
+            missing: Mutex::new(HashMap::new()),
+            loading: tokio::sync::Mutex::new(()),
+            retry_pause: PROVIDER_RETRY_PAUSE,
             encryption_key,
             http_client: build_oidc_http_client(),
         }
     }
 
+    /// Another pause between two tries to load a missing provider (tests).
+    #[must_use]
+    pub const fn with_retry_pause(mut self, pause: Duration) -> Self {
+        self.retry_pause = pause;
+        self
+    }
+
     /// Load (or reload) all enabled providers from the database.
     ///
     /// A provider with an issuer address whose discovery fails is not
-    /// available until a later reload discovers it.
+    /// available until a later try discovers it ([`Self::ensure_loaded`]).
     pub async fn load_providers(&self, pool: &PgPool) -> anyhow::Result<()> {
+        let _loading = self.loading.lock().await;
+        self.load_all(pool).await
+    }
+
+    /// [`Self::load_providers`] after the provider `slug` was changed. When
+    /// that fails, `slug` is not available any more instead of being used as
+    /// it was; the next flow that asks for it loads it.
+    pub async fn reload_changed(&self, pool: &PgPool, slug: &str) -> anyhow::Result<()> {
+        let _loading = self.loading.lock().await;
+        let loaded = self.load_all(pool).await;
+        if loaded.is_err() {
+            self.providers.write().await.remove(slug);
+            self.missing().insert(slug.to_string(), None);
+        }
+        loaded
+    }
+
+    /// Load the provider `slug` if it is enabled in the database but not
+    /// loaded, for example because its discovery failed at the start. Tried
+    /// at most once per pause (30 s); between two tries the provider stays
+    /// missing.
+    pub async fn ensure_loaded(&self, pool: &PgPool, slug: &str) {
+        if self.is_loaded(slug).await {
+            return;
+        }
+        // Only names of configured providers are remembered.
+        if self.enabled_row(pool, slug).await.is_none() || !self.claim_try(slug) {
+            return;
+        }
+        let _loading = self.loading.lock().await;
+        if self.is_loaded(slug).await {
+            return;
+        }
+        // Read again: the provider may have changed during the wait.
+        let Some(row) = self.enabled_row(pool, slug).await else {
+            return;
+        };
+        match self.build_cached_provider(row).await {
+            Ok(cached) => {
+                info!(slug = %slug, "Loaded OIDC provider");
+                self.providers
+                    .write()
+                    .await
+                    .insert(slug.to_string(), Arc::new(cached));
+                self.missing().remove(slug);
+            }
+            Err(e) => {
+                warn!(slug = %slug, error = %e, "Failed to load OIDC provider; it is tried again when someone asks for it");
+            }
+        }
+    }
+
+    /// Try the providers that could not be loaded again, in the background.
+    ///
+    /// Called when the providers are listed: a missing one is not offered on
+    /// the sign-in page, so no flow would ask for it.
+    pub fn retry_missing(self: &Arc<Self>, pool: &PgPool) {
+        let due: Vec<String> = self
+            .missing()
+            .iter()
+            .filter(|(_, last)| self.is_due(**last))
+            .map(|(slug, _)| slug.clone())
+            .collect();
+        if due.is_empty() {
+            return;
+        }
+        let (manager, pool) = (Arc::clone(self), pool.clone());
+        tokio::spawn(async move {
+            for slug in due {
+                manager.ensure_loaded(&pool, &slug).await;
+            }
+        });
+    }
+
+    fn missing(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<Instant>>> {
+        self.missing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_due(&self, last: Option<Instant>) -> bool {
+        last.is_none_or(|last| last.elapsed() >= self.retry_pause)
+    }
+
+    /// Whether `slug` may be tried now; if so, this is its latest try.
+    fn claim_try(&self, slug: &str) -> bool {
+        let mut missing = self.missing();
+        let due = self.is_due(missing.get(slug).copied().flatten());
+        if due {
+            missing.insert(slug.to_string(), Some(Instant::now()));
+        }
+        due
+    }
+
+    async fn is_loaded(&self, slug: &str) -> bool {
+        self.providers.read().await.contains_key(slug)
+    }
+
+    /// The enabled provider `slug` from the database. One that is gone or
+    /// switched off is not missing any more.
+    async fn enabled_row(&self, pool: &PgPool, slug: &str) -> Option<OidcProviderRow> {
+        match db::get_oidc_provider_by_slug(pool, slug).await {
+            Ok(row) if row.enabled => Some(row),
+            Ok(_) | Err(sqlx::Error::RowNotFound) => {
+                self.missing().remove(slug);
+                None
+            }
+            // Logged by the query.
+            Err(_) => None,
+        }
+    }
+
+    /// Read and build all enabled providers; the caller holds `loading`.
+    async fn load_all(&self, pool: &PgPool) -> anyhow::Result<()> {
         let rows = db::list_oidc_providers(pool).await?;
         let mut map = HashMap::new();
+        let mut missing = HashMap::new();
 
         for row in rows {
             let slug = row.slug.clone();
@@ -473,12 +612,14 @@ impl OidcProviderManager {
                     map.insert(cached.row.slug.clone(), Arc::new(cached));
                 }
                 Err(e) => {
-                    warn!(slug = %slug, error = %e, "Failed to load OIDC provider; it is not available until the providers are reloaded");
+                    warn!(slug = %slug, error = %e, "Failed to load OIDC provider; it is tried again when someone asks for it");
+                    missing.insert(slug, Some(Instant::now()));
                 }
             }
         }
 
         *self.providers.write().await = map;
+        *self.missing() = missing;
         Ok(())
     }
 
@@ -775,21 +916,24 @@ impl OidcProviderManager {
         cached: &CachedProvider,
         access_token: &str,
     ) -> anyhow::Result<OidcUserInfo> {
-        let slug = &cached.row.slug;
-        // Determine userinfo URL
-        let userinfo_url = if let Some(ref url) = cached.row.userinfo_url {
-            url.clone()
-        } else if cached.discovered()?.is_some() {
-            // Use OIDC userinfo endpoint via the client
-            return self.extract_from_oidc_client(cached, access_token).await;
-        } else {
-            anyhow::bail!("No userinfo URL for provider {slug}");
-        };
+        // A provider with an issuer uses only what its discovery named,
+        // whatever addresses are entered next to it.
+        if let Some(client) = cached.discovered()? {
+            return self
+                .discovered_user_info(cached, client, access_token)
+                .await;
+        }
+        let userinfo_url = cached
+            .row
+            .userinfo_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("No userinfo URL for provider {}", cached.row.slug))?;
 
         let resp = self
             .http_client
             .0
-            .get(&userinfo_url)
+            .get(userinfo_url)
             .header("Authorization", format!("Bearer {access_token}"))
             .header("Accept", "application/json")
             .send()
@@ -814,17 +958,13 @@ impl OidcProviderManager {
         })
     }
 
-    /// Extract user info from an OIDC provider using the openidconnect client.
-    async fn extract_from_oidc_client(
+    /// The user info from the endpoint the provider's discovery named.
+    async fn discovered_user_info(
         &self,
         cached: &CachedProvider,
+        client: &DiscoveredClient,
         access_token: &str,
     ) -> anyhow::Result<OidcUserInfo> {
-        let client = cached
-            .oidc_client
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("No OIDC client"))?;
-
         // user_info returns Result because UserInfoUrl is MaybeSet; the
         // subject is compared with the ID token's in `identify`.
         let userinfo_endpoint = client

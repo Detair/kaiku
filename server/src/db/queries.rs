@@ -2299,17 +2299,16 @@ pub async fn update_oidc_provider(
     })
 }
 
-/// Delete an OIDC provider.
-pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM oidc_providers WHERE id = $1")
+/// Delete an OIDC provider; returns its slug, `None` if there is none.
+pub async fn delete_oidc_provider(pool: &PgPool, id: Uuid) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar("DELETE FROM oidc_providers WHERE id = $1 RETURNING slug")
         .bind(id)
-        .execute(pool)
+        .fetch_optional(pool)
         .await
         .map_err(|e| {
             error!(error = %e, id = %id, "Failed to delete OIDC provider");
             e
-        })?;
-    Ok(())
+        })
 }
 
 /// Get auth methods configuration (through the pool, a connection or an
