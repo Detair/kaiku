@@ -8,7 +8,9 @@ import io.wolftown.kaiku.data.keydevice.KeyDeviceRepository
 import io.wolftown.kaiku.data.keydevice.KeyDeviceStore
 import io.wolftown.kaiku.data.keydevice.KeyStorage
 import io.wolftown.kaiku.data.keydevice.KeyStorageCheck
+import io.wolftown.kaiku.data.local.StoredSession
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
 import io.wolftown.kaiku.di.AuthCoroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -38,6 +40,9 @@ class LegacyRemovalSession @Inject constructor(
         const val SERVER_LOGOUT_TIMEOUT_MS = 10_000L
     }
 
+    /** The left-over session, kept until it was taken out of storage and is ended at the server. */
+    private var leftOver: StoredSession? = null
+
     /**
      * True when what an earlier version may have left is settled: nothing was left, or the
      * left-over session and then its flag are durably gone. False when anything about it cannot be
@@ -55,10 +60,16 @@ class LegacyRemovalSession @Inject constructor(
         // Not readable now: nothing is decided; the storage gate runs this again once it is.
         if (store.load() is KeyStorage.Unreadable) return LeftOver.UNREADABLE
         val mark = store.legacyRemovalMark() ?: return LeftOver.UNREADABLE
-        if (!mark) return LeftOver.SETTLED
-        val serverUrl = tokenStorage.getServerUrl()
-        val access = tokenStorage.getAccessToken()
-        val refresh = tokenStorage.getRefreshToken()
+        val stored = tokenStorage.sessionNow()
+        if (!mark) {
+            // A sign-out of an earlier process that could not take its session off the disk: that
+            // was done just now, before anything could restore it.
+            tokenStorage.takeUnremoved()?.let(::endAtServer)
+            return LeftOver.SETTLED
+        }
+        // Unreadable now is not "nothing stored": it could not be ended at the server later.
+        if (tokenStorage.sessionUnreadable()) return LeftOver.UNREADABLE
+        if (stored.accessToken != null || stored.refreshToken != null) leftOver = stored
         if (!(tokenStorage.clear() || tokenStorage.clear())) {
             logger.warning("Left-over removal session not cleared; the next start tries again")
             return LeftOver.NOT_WRITTEN
@@ -67,16 +78,22 @@ class LegacyRemovalSession @Inject constructor(
             logger.warning("Left-over removal flag not cleared; the next start tries again")
             return LeftOver.NOT_WRITTEN
         }
-        if (serverUrl != null && (access != null || refresh != null)) {
-            scope.launch {
-                try {
-                    withTimeoutOrNull(SERVER_LOGOUT_TIMEOUT_MS) { authApi.logoutSession(serverUrl, access, refresh) }
-                } catch (e: Exception) {
-                    logger.warning("Server sign-out of a left-over removal session failed (best effort): ${e.javaClass.simpleName}")
-                }
+        // An earlier try (also of an earlier process) may have ended it here and failed to write that.
+        val unremoved = tokenStorage.takeUnremoved()
+        (leftOver ?: unremoved)?.let(::endAtServer)
+        leftOver = null
+        return LeftOver.SETTLED
+    }
+
+    private fun endAtServer(left: StoredSession) {
+        val serverUrl = left.serverUrl ?: return
+        scope.launch {
+            try {
+                withTimeoutOrNull(SERVER_LOGOUT_TIMEOUT_MS) { authApi.logoutSession(serverUrl, left.accessToken, left.refreshToken) }
+            } catch (e: Exception) {
+                logger.warning("Server sign-out of a left-over session failed (best effort): ${e.javaClass.simpleName}")
             }
         }
-        return LeftOver.SETTLED
     }
 }
 
@@ -126,23 +143,14 @@ class KeyStorageGate @Inject constructor(
         else -> KeyStorageProblem.SESSION_CANNOT_READ
     }
 
-    override fun unreadable(): Boolean = keyDevices.unreadable() || !settled || sessionUnreadable()
-
     /**
-     * The getters try a failing read again and settle a session whose data is gone (it is reset,
-     * and the person signs in again); what is still unreadable after that is only out of reach now.
+     * Reading the stored session settles one whose data is damaged (it is reset, and the person
+     * signs in again); what is still unreadable after that is only out of reach now.
      */
-    private fun sessionUnreadable(): Boolean {
-        if (!tokenStorage.sessionUnreadable()) return false
-        tokenStorage.getServerUrl()
-        tokenStorage.getAccessToken()
-        tokenStorage.getRefreshToken()
-        tokenStorage.getUserId()
-        tokenStorage.getAccessTokenExpiresAtMillis()
-        return tokenStorage.sessionUnreadable()
-    }
+    override fun unreadable(): Boolean = keyDevices.unreadable() || !settled || tokenStorage.sessionUnreadable()
 
     /** At the start of every process, before anything reads the stored session. True when readable. */
+    @Synchronized
     fun start(): Boolean {
         val left = legacy.outcome()
         // Here, where every process starts and before anything (push) can make an install id. A
@@ -171,8 +179,11 @@ class KeyStorageGate @Inject constructor(
         return false
     }
 
-    private companion object {
-        val logger: Logger = Logger.getLogger("KeyStorageGate")
+    companion object {
+        private val logger: Logger = Logger.getLogger("KeyStorageGate")
+
+        /** A Keystore that is only busy answers again within moments: the closed gate's screen tries by itself after these pauses. */
+        val RETRY_AFTER_MS = longArrayOf(200L, 500L, 1_500L)
     }
 
     /**
@@ -180,6 +191,7 @@ class KeyStorageGate @Inject constructor(
      * binding, the clear of an earlier version's flag) may still show in this process as if it
      * had been made: the store is first written through, and nothing opens until that succeeded.
      */
+    @Synchronized
     fun retry(): Boolean {
         if (!keyDevices.flush()) {
             notWritten = true

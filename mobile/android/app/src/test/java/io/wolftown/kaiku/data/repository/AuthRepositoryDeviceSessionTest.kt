@@ -40,7 +40,7 @@ class AuthRepositoryDeviceSessionTest {
     private val authApi: AuthApi = mockk(relaxed = true)
     private val tokenStorage: TokenStorage = mockk(relaxed = true) {
         every { getServerUrl() } answers { serverUrl }
-        every { saveServerUrl(any()) } answers { serverUrl = firstArg() }
+        every { saveServerUrl(any()) } answers { serverUrl = firstArg(); true }
         every { saveSession(any(), any(), any(), any(), any()) } answers {
             if (saveFails) return@answers false
             firstArg<String?>()?.let { serverUrl = it }
@@ -72,7 +72,7 @@ class AuthRepositoryDeviceSessionTest {
         coEvery { authApi.authenticatedGetMe("device-access", origin) } returns alice
         val start = repository.beginDeviceSignIn(origin)!!
 
-        assertTrue(repository.installDeviceSession(auth, "u1", start).isFailure)
+        assertTrue(repository.installDeviceSession(auth, "u1", start).exceptionOrNull() is SessionNotStoredException)
 
         assertEquals(AuthSession.LoggedOut, authState.session.value)
         assertNull(serverUrl)

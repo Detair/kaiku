@@ -108,7 +108,10 @@ class ServerUrlViewModel @Inject constructor(
                     // flight and any stored session, then save.
                     authRepository.cancelSignIn()
                     tokenStorage.clear()
-                    tokenStorage.saveServerUrl(address)
+                    if (!tokenStorage.saveServerUrl(address)) {
+                        _uiState.update { it.copy(isChecking = false, error = R.string.auth_server_not_saved) }
+                        return@launch
+                    }
                     _uiState.update { it.copy(isChecking = false, connectSuccess = true) }
                 }
                 ProbeResult.NotKaiku -> _uiState.update {

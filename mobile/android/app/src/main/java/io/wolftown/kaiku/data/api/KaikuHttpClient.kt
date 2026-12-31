@@ -18,6 +18,7 @@ import io.wolftown.kaiku.data.auth.TokenRefresher
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
 import io.wolftown.kaiku.domain.model.AuthResponse
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withTimeoutOrNull
@@ -160,17 +161,20 @@ class KaikuHttpClient @Inject constructor(
                 return@intercept execute(request)
             }
 
-            // Capture the session this request belongs to. Read the generation
-            // before the token: a login landing in between makes the generation
-            // look stale (safe: no retry), never the other way round.
-            val generationAtRequest = tokenStorage.getSessionGeneration()
-            val serverUrlAtRequest = tokenStorage.getServerUrl()
+            // Capture the session this request belongs to: its generation, server and token as
+            // they were at one moment.
+            val stored = tokenStorage.sessionNow()
+            val generationAtRequest = stored.generation
+            val serverUrlAtRequest = stored.serverUrl
 
             val requiredSession = request.attributes.getOrNull(RequiredSessionId)
             if (requiredSession != null && currentSessionId() != requiredSession) throw SessionChangedException()
 
             // Attach Bearer token if available
-            tokenStorage.getAccessToken()?.let { token ->
+            stored.accessToken?.let { token ->
+                // The address was filled in a moment earlier. If the server changed since, the
+                // request is not sent: this token is not for that address.
+                if (serverUrlAtRequest != null && !request.goesTo(serverUrlAtRequest)) throw SessionChangedException()
                 request.headers[HttpHeaders.Authorization] = "Bearer $token"
             }
             // Checked again after reading the token: it belongs to the bound session
@@ -223,9 +227,19 @@ class KaikuHttpClient @Inject constructor(
         return client
     }
 
+    /** Whether this request goes to the server at [serverUrl] (scheme, host and port). */
+    private fun HttpRequestBuilder.goesTo(serverUrl: String): Boolean {
+        // Both as finished URLs: only there does an address without a port have its default one.
+        val own = url.build()
+        val server = Url(serverUrl)
+        return own.protocol == server.protocol && own.host.equals(server.host, ignoreCase = true) && own.port == server.port
+    }
+
     private fun currentSessionId(): Long? = (authState.session.value as? AuthSession.LoggedIn)?.sessionId
 
     override suspend fun ensureFresh(minValidityMs: Long): RefreshResult {
+        // Tokens of an earlier refresh that could not be written then.
+        tokenStorage.saveOwed()
         if (isValidFor(minValidityMs)) return RefreshResult.SUCCESS
         return refreshMutex.withLock {
             // Double-check: another caller may have refreshed while we waited

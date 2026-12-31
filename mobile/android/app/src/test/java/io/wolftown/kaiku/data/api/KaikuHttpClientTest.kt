@@ -844,6 +844,23 @@ class KaikuHttpClientTest {
         verify(exactly = 0) { authState.setLoggedOut() }
     }
 
+    /** The server changes after the request got its address and before it goes out: it is not sent with the new token. */
+    @Test
+    fun `a request built for one server never carries the token of another`() = runTest {
+        val storage = realStorage()
+        var sent = 0
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { sent++; unauthorized() }).activeClient()
+        client.requestPipeline.intercept(io.ktor.client.request.HttpRequestPipeline.State) {
+            storage.saveSession("https://other.example.com", "login-access-token", "login-refresh-token", 900, "user-456")
+        }
+
+        val failure = runCatching { client.get("/api/test") }.exceptionOrNull()
+
+        assertTrue("$failure", failure is SessionChangedException)
+        assertEquals(0, sent)
+        assertEquals("login-refresh-token", storage.getRefreshToken())
+    }
+
     @Test
     fun `401 retry happens after the same session rotated`() = runTest {
         val storage = realStorage()

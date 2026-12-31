@@ -6,7 +6,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.wolftown.kaiku.data.call.CallController
 import io.wolftown.kaiku.data.call.CallState
 import io.wolftown.kaiku.ui.call.CallIntents
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 import android.content.Intent
 import android.os.Bundle
@@ -21,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +114,16 @@ class MainActivity : FragmentActivity() {
             setContent {
                 // Why it is closed can change at "Try again" (read again, or a write still fails).
                 var problem by remember { mutableStateOf(keyStorage.problem()) }
+                LaunchedEffect(Unit) {
+                    for (ms in KeyStorageGate.RETRY_AFTER_MS) {
+                        delay(ms)
+                        if (withContext(Dispatchers.IO) { keyStorage.retry() }) {
+                            recreate()
+                            break
+                        }
+                        problem = keyStorage.problem()
+                    }
+                }
                 KeyStorageUnreadable(problem, onRetry = { if (keyStorage.retry()) recreate() else problem = keyStorage.problem() })
             }
             return
@@ -208,7 +222,8 @@ class MainActivity : FragmentActivity() {
     /**
      * Routes a deep link. An OIDC callback (`kaiku://auth/callback`) goes, in
      * memory only, to the sign-in screen that started the flow and holds its
-     * verifier ([PendingOidcCallback]); it never carries tokens (C27).
+     * verifier ([PendingOidcCallback]); it never carries tokens (C27). While no provider sign-in
+     * waits it is dropped.
      */
     private fun handleIntent(intent: Intent?) {
         // Recorded before the consumed link is stripped below: no renewal prompt after a notification tap.
@@ -259,7 +274,12 @@ class MainActivity : FragmentActivity() {
         val saved = tokenStorage.getServerUrl()
         val default = normalizeServerAddress(BuildConfig.DEFAULT_SERVER_URL).getOrNull()
         val entry = keyDevices.entry(hasServer = saved != null || default != null)
-        if (entry == AppEntry.SIGN_IN && saved == null && default != null) tokenStorage.saveServerUrl(default)
+        if (entry == AppEntry.SIGN_IN && saved == null && default != null && !tokenStorage.saveServerUrl(default)) {
+            // Nothing can be signed in to without an address: the address screen (with the default
+            // filled in) saves it again.
+            Toast.makeText(this, R.string.auth_server_not_saved, Toast.LENGTH_LONG).show()
+            return "server_url"
+        }
         return entryRoute(entry) ?: "login"
     }
 }

@@ -20,6 +20,8 @@ class AuthHeaderInterceptorTest {
     ): TokenStorage = mockk {
         every { getServerUrl() } returns serverUrl
         every { getAccessToken() } returns token
+        every { getRefreshToken() } returns null
+        every { getSessionGeneration() } returns 1L
     }
 
     /** Runs the interceptor on a fake chain and returns the request it forwarded. */

@@ -4,6 +4,14 @@ import android.content.SharedPreferences
 import java.nio.ByteBuffer
 import java.util.Base64
 
+/** Preferences that can hand out and take back values as they are stored, without the key that reads them. */
+interface StoredForm {
+    fun storedForm(): Map<String, Any?>
+
+    /** Puts [keys] back to what [values] (an earlier [storedForm]) says; a key it does not name is removed. */
+    fun putStoredForm(values: Map<String, Any?>, keys: Collection<String>): Boolean
+}
+
 /**
  * [SharedPreferences] whose values are encrypted by [cipher] before they reach
  * the plain [backing] file: each value is stored as base64(blob) with the key
@@ -15,7 +23,12 @@ import java.util.Base64
 class KeystoreWrappedPreferences(
     private val backing: SharedPreferences,
     private val cipher: ValueCipher,
-) : SharedPreferences {
+) : SharedPreferences, StoredForm {
+
+    override fun storedForm(): Map<String, Any?> = HashMap(backing.all)
+
+    override fun putStoredForm(values: Map<String, Any?>, keys: Collection<String>): Boolean =
+        backing.edit().apply { keys.forEach { putString(it, values[it] as? String) } }.commit()
 
     private companion object {
         const val T_STRING: Byte = 1

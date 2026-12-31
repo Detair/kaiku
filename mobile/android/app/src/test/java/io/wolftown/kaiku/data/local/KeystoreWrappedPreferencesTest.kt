@@ -57,19 +57,24 @@ class KeystoreWrappedPreferencesTest {
         assertFalse(storage.consumeStorageResetNotice())
     }
 
-    /** Reading never makes a key: without one the value is out of reach, and gone only if that stays so. */
-    @Test fun `a storage key that is missing for a moment keeps the session, one that stays missing resets it`() {
-        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+    /** Reading never makes a key: without one the value is out of reach, which never proves that it is gone. */
+    @Test fun `a storage key that is missing keeps the session, a key that does not fit resets it`() {
+        fun newKey() = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        var key = newKey()
         var missing = false
         val cipher = AesGcmValueCipher({ key }, decryptKey = { if (missing) throw StorageKeyMissingException() else key })
         val wrapped = KeystoreWrappedPreferences(backing, cipher)
         TokenStorage(wrapped).saveSession("https://chat.example.com", "access-1", "refresh-1", 900, "user-1")
 
         missing = true
-        assertEquals("access-1", TokenStorage(wrapped, null, pause = { missing = false }).getAccessToken())
+        val waiting = TokenStorage(wrapped)
+        assertNull(waiting.getAccessToken())
+        assertTrue(waiting.sessionUnreadable())
+        missing = false
+        assertEquals("access-1", waiting.getAccessToken())
 
-        missing = true
-        val lost = TokenStorage(wrapped, null, pause = {})
+        key = newKey()
+        val lost = TokenStorage(wrapped)
         assertNull(lost.getAccessToken())
         assertNull(lost.getServerUrl())
         assertTrue(lost.consumeStorageResetNotice())

@@ -20,18 +20,19 @@ import javax.crypto.spec.GCMParameterSpec
 open class DamagedValueException(message: String) : GeneralSecurityException(message)
 
 /**
- * There are stored values, but the Keystore shows no key for them. Android also gives this answer
- * while its Keystore service cannot be reached, so only the same answer again after a pause counts.
+ * There are stored values, but the Keystore shows no key for them. Android gives the same answer
+ * while its Keystore service cannot be reached, for however long that takes, so it never proves
+ * that the values are lost.
  */
 class StorageKeyMissingException : GeneralSecurityException("storage key not found")
 
 /**
- * Whether a failed read says that the stored data itself is gone (damaged, or without its key).
- * Every other failure (a busy Keystore, a provider error) says nothing about the data: it may be
- * readable again a moment later.
+ * Whether a failed read says that the stored data itself is gone: the value is damaged, or the key
+ * that was used on it does not open it (any more). Every other failure (a busy Keystore, a provider
+ * error, no key to be found) says nothing about the data: it may be readable again later.
  */
 internal fun saysDataIsGone(e: Throwable): Boolean = generateSequence(e) { it.cause }.take(16).any {
-    it is DamagedValueException || it is StorageKeyMissingException || it is AEADBadTagException ||
+    it is DamagedValueException || it is AEADBadTagException ||
         it is KeyPermanentlyInvalidatedException || it is ClassCastException
 }
 

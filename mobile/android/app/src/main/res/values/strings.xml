@@ -29,6 +29,7 @@
     <string name="auth_sso_account_not_found">No Kaiku account is linked to this sign-in. Ask your admin for an account, then link it under Settings.</string>
     <string name="auth_login_server">Signing in to %1$s</string>
     <string name="auth_register_check_retry">Couldn\'t check if you can register. Try again</string>
+    <string name="auth_login_sso_unfinished">The sign-in at the provider did not finish. Try again.</string>
     <string name="auth_storage_reset">Please sign in again.</string>
     <string name="auth_storage_unreadable">Kaiku could not read your saved sign-in just now. Nothing was changed. Try again. If this stays, restart the phone and open Kaiku again.</string>
     <string name="auth_change_server">Change server</string>
@@ -117,8 +118,7 @@
     <string name="auth_server_not_secure">Only secure addresses (https) are allowed.</string>
     <string name="auth_server_not_kaiku">That address doesn\'t seem to be a Kaiku server.</string>
     <string name="auth_server_unreachable">Couldn\'t reach that server. Check the address and your connection.</string>
-
-    <!-- Forced password change (first sign-in) -->
+    <string name="auth_server_not_saved">Kaiku could not save the server address on this phone. If the storage is full, free up some space, then tap Connect again. If this stays, restart the phone.</string>
     <string name="auth_back_to_sign_in">Back to sign in</string>
 
     <!-- Chat -->
@@ -382,6 +382,12 @@
     <string name="security_key_invalidated">This phone is no longer your key because its screen lock changed. Ask your admin to set it up again.</string>
     <string name="security_network_error">No connection to the server. Check the internet connection and try again.</string>
     <string name="security_key_missing">Android could not find this phone\'s Kaiku key just now. Nothing was changed. Restart the phone and try again. If this stays, have this phone removed from your account (on another device, or by an admin) and set it up again.</string>
+    <string name="security_set_up_again">Set this phone up again</string>
+    <string name="security_set_up_again_title">Set this phone up again?</string>
+    <string name="security_set_up_again_explain">Kaiku removes this phone from your account, deletes its key and signs you out here. Then the setup starts. For it you need a setup code from another phone of yours or from an admin. If this phone is your only key, ask your admin first. This cannot be undone.</string>
+    <string name="security_set_up_again_confirm">Remove and set up again</string>
+    <string name="security_set_up_again_key_found">Android found this phone\'s key again. Nothing was changed. Go back and try again.</string>
+    <string name="security_set_up_again_not_removed">The server did not confirm that this phone was removed. The phone keeps its key. Check the internet connection and try again.</string>
     <string name="security_check_clock">Check the date and time of this phone, then try again. They don\'t match the server\'s.</string>
     <string name="security_locked_out">Too many tries. Unlock your phone first, then try again.</string>
     <string name="security_sign_in_failed">That didn\'t work. Try again.</string>

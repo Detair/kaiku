@@ -44,6 +44,7 @@ class ServerUrlViewModelTest {
         Dispatchers.setMain(StandardTestDispatcher())
         tokenStorage = mockk(relaxed = true)
         every { tokenStorage.getServerUrl() } returns null
+        every { tokenStorage.saveServerUrl(any()) } returns true
         authRepository = mockk(relaxed = true)
         serverProbe = mockk()
         keyDevices = io.wolftown.kaiku.data.keydevice.KeyDeviceRepository(
@@ -95,6 +96,20 @@ class ServerUrlViewModelTest {
             tokenStorage.saveServerUrl("https://kaiku.example.com")
         }
         assertTrue(viewModel.uiState.value.connectSuccess)
+        assertFalse(viewModel.uiState.value.isChecking)
+    }
+
+    @Test
+    fun `an address that cannot be saved is said, and the screen stays`() = runTest {
+        coEvery { serverProbe.probe(any()) } returns ProbeResult.Ok(true)
+        every { tokenStorage.saveServerUrl(any()) } returns false
+
+        viewModel.onUrlChanged("kaiku.example.com")
+        viewModel.onConnectClicked()
+        advanceUntilIdle()
+
+        assertEquals(R.string.auth_server_not_saved, viewModel.uiState.value.error)
+        assertFalse(viewModel.uiState.value.connectSuccess)
         assertFalse(viewModel.uiState.value.isChecking)
     }
 

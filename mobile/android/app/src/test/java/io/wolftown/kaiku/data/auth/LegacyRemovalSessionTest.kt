@@ -88,7 +88,7 @@ class LegacyRemovalSessionTest {
     @Test fun `the gate stays closed while the stored session cannot be read`() = runTest {
         val prefs = io.wolftown.kaiku.testutil.ThrowingReadPreferences(InMemorySharedPreferences())
         TokenStorage(prefs).saveTokens("own-access", "own-refresh", 900, "u1")
-        val tokens = TokenStorage(prefs, null, pause = {})
+        val tokens = TokenStorage(prefs)
         val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
         val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokens, authApi, backgroundScope), tokens) { "install-1" }
         prefs.failure = java.security.ProviderException("busy")
@@ -117,6 +117,31 @@ class LegacyRemovalSessionTest {
         LegacyRemovalSession(store, tokens, authApi, backgroundScope).endIfLeft()
         assertNull(tokens.getAccessToken())
         assertEquals(false, store.legacyRemovalMark())
+    }
+
+    /** "Try again" in the same process, and a new process: the left-over session still ends at the server. */
+    @Test fun `a session whose removal failed is still ended at the server once it is gone`() = runTest {
+        for (sameProcess in listOf(true, false)) {
+            ended.clear()
+            store.legacyMark = true
+            val disk = InMemorySharedPreferences()
+            val notes = InMemorySharedPreferences()
+            val tokens = TokenStorage(disk, notes).apply { saveServerUrl("https://chat.example.com") }
+            tokens.saveTokens("left-access", "left-refresh", 900, "u1")
+            val legacy = LegacyRemovalSession(store, tokens, authApi, backgroundScope)
+            disk.failingCommits = 2
+            assertFalse(legacy.endIfLeft())
+            testScheduler.runCurrent()
+            assertTrue(ended.isEmpty())
+            if (sameProcess) {
+                assertTrue(legacy.endIfLeft())
+            } else {
+                disk.restart()
+                assertTrue(LegacyRemovalSession(store, TokenStorage(disk, notes), authApi, backgroundScope).endIfLeft())
+            }
+            testScheduler.runCurrent()
+            assertEquals(listOf(Triple("https://chat.example.com", "left-access" as String?, "left-refresh" as String?)), ended)
+        }
     }
 
     /** Preferences whose commits can be made to fail (a full disk). */

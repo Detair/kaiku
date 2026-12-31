@@ -5,6 +5,7 @@ import io.wolftown.kaiku.data.keydevice.KeyDevicePolicy
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
 import io.wolftown.kaiku.data.local.TokenStorage
+import io.wolftown.kaiku.data.local.sessionNow
 import io.wolftown.kaiku.data.session.SessionTeardownRunner
 import io.wolftown.kaiku.domain.KaikuPayloads
 import io.wolftown.kaiku.domain.model.AuthResponse
@@ -336,10 +337,9 @@ class AuthRepository @Inject constructor(
         if (only != null && authState.session.value != only) return
         invalidateLogin()
         val session = authState.session.value as? AuthSession.LoggedIn
-        val generation = tokenStorage.getSessionGeneration()
-        val serverUrl = tokenStorage.getServerUrl()
-        val capturedAccess = tokenStorage.getAccessToken()
-        val capturedRefresh = tokenStorage.getRefreshToken()
+        val captured = tokenStorage.sessionNow()
+        val generation = captured.generation
+        val serverUrl = captured.serverUrl
 
         // First step, while the captured session's tokens still authenticate the DELETE.
         // A key device keeps its subscription (C19 amendment 3).
@@ -348,18 +348,10 @@ class AuthRepository @Inject constructor(
         sessionTeardown.tearDown(session?.sessionId).join()
 
         // The captured session's tokens, rotated if a refresh ran meanwhile.
-        // Read between two generation checks: a login landing in between
-        // changes the generation, and then the captured tokens are kept.
-        var access = capturedAccess
-        var refresh = capturedRefresh
-        if (tokenStorage.getSessionGeneration() == generation) {
-            val rotatedAccess = tokenStorage.getAccessToken()
-            val rotatedRefresh = tokenStorage.getRefreshToken()
-            if (tokenStorage.getSessionGeneration() == generation) {
-                access = rotatedAccess ?: capturedAccess
-                refresh = rotatedRefresh ?: capturedRefresh
-            }
-        }
+        // A login landing in between changes the generation, and then the captured tokens are kept.
+        val rotated = tokenStorage.sessionNow().takeIf { it.generation == generation }
+        val access = rotated?.accessToken ?: captured.accessToken
+        val refresh = rotated?.refreshToken ?: captured.refreshToken
 
         try {
             val finished = withTimeoutOrNull(SERVER_LOGOUT_TIMEOUT_MS) {
@@ -489,7 +481,7 @@ class AuthRepository @Inject constructor(
             settled = true
             if (!installed) {
                 endUnused(serverUrl, auth)
-                return Result.failure(IllegalStateException(if (stored) "Device sign-in was cancelled or superseded" else "Device session not stored"))
+                return Result.failure(if (stored) IllegalStateException("Device sign-in was cancelled or superseded") else SessionNotStoredException())
             }
             // The new session is installed: ending the replaced one runs to the end even if the
             // caller is cancelled now, and never turns the installed sign-in into a failure.

@@ -21,7 +21,7 @@ class TokenStorageTest {
     /** Storage of a new process over [prefs], which hold a session: nothing of it is in memory yet. */
     private fun restarted(prefs: android.content.SharedPreferences, notice: android.content.SharedPreferences? = null): TokenStorage {
         TokenStorage(prefs).saveTokens("access-1", "refresh-1", 900, "user-1")
-        return TokenStorage(prefs, notice, pause = {})
+        return TokenStorage(prefs, notice)
     }
 
     @After
@@ -151,7 +151,6 @@ class TokenStorageTest {
         val store = TokenStorage(prefs)
         store.saveTokens("access-1", "refresh-1", 900, "user-1")
         prefs.failure = ThrowingReadPreferences.decryptFailure()
-        prefs.failures = 5 // the old values; reads work again afterwards
 
         assertTrue(store.saveSession("https://chat.example.com", "access-2", "refresh-2", 900, "user-2"))
 
@@ -342,15 +341,16 @@ class TokenStorageTest {
     }
 
     @Test
-    fun `one failure of another kind among the tries keeps the data`() {
+    fun `a damaged value that reads differently the second time keeps the data`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
-        TokenStorage(prefs).saveTokens("access-1", "refresh-1", 900, "user-1")
-        var tries = 0
-        val s = TokenStorage(prefs, null, pause = { if (++tries == 2) prefs.failure = java.security.ProviderException("busy") })
+        val s = restarted(prefs)
         prefs.failure = ThrowingReadPreferences.decryptFailure()
+        prefs.onFailure = { prefs.failure = java.security.ProviderException("busy") }
         assertNull(s.getAccessToken())
         prefs.failure = null
+        prefs.onFailure = null
         assertEquals("access-1", s.getAccessToken())
+        assertFalse(s.consumeStorageResetNotice())
     }
 
     @Test
@@ -401,18 +401,21 @@ class TokenStorageTest {
     }
 
     @Test
-    fun `reset is skipped when the session changed while the failure was pending`() {
+    fun `a sign-in on another thread waits for a failing read and then stands`() {
         val prefs = ThrowingReadPreferences(InMemorySharedPreferences())
         val s = restarted(prefs)
         prefs.failure = ThrowingReadPreferences.decryptFailure()
-        prefs.failures = 1
-        prefs.onFailure = { s.saveTokens("new", "new-r", 900, "user-2") }
+        var signIn: Thread? = null
+        prefs.onFailure = {
+            if (signIn == null) signIn = kotlin.concurrent.thread { s.saveTokens("new", "new-r", 900, "user-2") }
+        }
 
         assertNull(s.getAccessToken())
+        prefs.failure = null
+        signIn!!.join(5_000)
 
         assertEquals("new", s.getAccessToken())
         assertEquals("user-2", s.getUserId())
-        assertFalse(s.consumeStorageResetNotice())
     }
 
     @Test
@@ -421,10 +424,10 @@ class TokenStorageTest {
         val s = TokenStorage(prefs)
         s.saveServerUrl("https://kaiku.example.com")
         s.saveTokens("a", "r", 900, "user-1")
-        val next = TokenStorage(prefs, null, pause = {})
+        val next = TokenStorage(prefs, null)
 
         prefs.failure = ThrowingReadPreferences.decryptFailure()
-        prefs.failures = 3 // the failed read and its two retries; later reads work
+        prefs.failures = 2 // the access token, looked at twice; later reads work
         assertNull(next.getAccessToken())
 
         assertEquals("https://kaiku.example.com", next.getServerUrl())
@@ -464,5 +467,216 @@ class TokenStorageTest {
         pool.shutdown()
         // Every clear and every sign-in starts exactly one new generation.
         assertEquals(start + threads * rounds, s.getSessionGeneration())
+    }
+
+    // -- Writes that fail ---------------------------------------------------------------------------
+
+    /** The app's store (encrypted values over a plain file) with a Keystore that fails on demand. */
+    private class Phone {
+        val file = InMemorySharedPreferences()
+        val notes = InMemorySharedPreferences()
+        private val key = javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES")
+        var writeFailure: Exception? = null
+        var readFailure: Exception? = null
+        private val cipher = AesGcmValueCipher({ writeFailure?.let { throw it }; key }, decryptKey = { readFailure?.let { throw it }; key })
+
+        /** A new process. */
+        fun start() = TokenStorage(KeystoreWrappedPreferences(file, cipher), notes)
+
+        fun keystoreFails(e: Exception?) {
+            writeFailure = e
+            readFailure = e
+        }
+    }
+
+    private val keystoreFailures = listOf(
+        java.security.ProviderException("busy"), java.security.GeneralSecurityException("busy"), StorageKeyMissingException(),
+    )
+
+    private fun signedInPhone() = Phone().apply {
+        assertTrue(start().saveSession("https://a.example.com", "access-1", "refresh-1", 900, "user-1"))
+    }
+
+    private fun assertSessionOne(s: TokenStorage) {
+        assertEquals("https://a.example.com", s.getServerUrl())
+        assertEquals("access-1", s.getAccessToken())
+        assertEquals("refresh-1", s.getRefreshToken())
+        assertEquals("user-1", s.getUserId())
+        assertTrue(s.getAccessTokenExpiresAtMillis() > 0)
+    }
+
+    @Test
+    fun `a server address that cannot be written is reported and changes nothing`() {
+        for (failure in keystoreFailures) {
+            val phone = signedInPhone()
+            val s = phone.start()
+            assertSessionOne(s)
+            val generation = s.getSessionGeneration()
+            phone.keystoreFails(failure)
+            assertFalse(s.saveServerUrl("https://b.example.com"))
+            assertEquals(generation, s.getSessionGeneration())
+            assertSessionOne(s)
+            phone.keystoreFails(null)
+            assertSessionOne(phone.start())
+        }
+        // The same for a full disk.
+        val phone = signedInPhone()
+        val s = phone.start()
+        phone.file.failingCommits = 1
+        assertFalse(s.saveServerUrl("https://b.example.com"))
+        assertEquals(0L, s.getSessionGeneration())
+        assertSessionOne(s)
+        phone.file.failingCommits = 1
+        assertFalse(s.clearServerUrl())
+        assertSessionOne(s)
+    }
+
+    /** What cannot be read at that moment is not "nothing stored": a failed sign-in leaves it alone. */
+    @Test
+    fun `a failed session write never takes away what was only unreadable`() {
+        for (failure in keystoreFailures) {
+            val phone = signedInPhone()
+            val s = phone.start()
+            phone.keystoreFails(failure)
+            assertFalse(s.saveSession("https://b.example.com", "access-2", "refresh-2", 900, "user-2"))
+            assertTrue(s.sessionUnreadable())
+            phone.keystoreFails(null)
+            assertSessionOne(s)
+            assertSessionOne(phone.start())
+        }
+        // Encrypting works, reading does not, and the disk is full.
+        val phone = signedInPhone()
+        val s = phone.start()
+        phone.readFailure = java.security.ProviderException("busy")
+        phone.file.failingCommits = 1
+        assertFalse(s.saveSession("https://b.example.com", "access-2", "refresh-2", 900, "user-2"))
+        phone.readFailure = null
+        assertSessionOne(s)
+        assertSessionOne(phone.start())
+    }
+
+    @Test
+    fun `rotated tokens that cannot be written are used and written later`() {
+        for (failure in keystoreFailures) {
+            val phone = signedInPhone()
+            val s = phone.start()
+            assertSessionOne(s)
+            phone.writeFailure = failure
+            assertTrue(s.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "user-1"))
+            assertEquals("access-2", s.getAccessToken())
+            assertEquals("refresh-2", s.getRefreshToken())
+            assertFalse(s.saveOwed())
+            assertEquals("refresh-1", phone.start().getRefreshToken())
+            phone.writeFailure = null
+            assertTrue(s.saveOwed())
+            assertEquals("refresh-2", phone.start().getRefreshToken())
+        }
+    }
+
+    // -- A sign-out that does not reach the disk ------------------------------------------------------
+
+    @Test
+    fun `a removal that fails is owed and carried out at the next start`() {
+        val phone = signedInPhone()
+        val s = phone.start()
+        val generation = s.getSessionGeneration()
+        phone.file.failingCommits = 1
+
+        assertFalse(s.clear())
+
+        // Over in this process, and known to be still on the disk.
+        assertNull(s.getAccessToken())
+        assertNotEquals(generation, s.getSessionGeneration())
+        assertTrue(s.removalOwed())
+
+        phone.file.restart()
+        assertTrue("access_token" in phone.file.all)
+        val next = phone.start()
+        assertNull(next.getAccessToken())
+        assertNull(next.getRefreshToken())
+        assertFalse(next.removalOwed())
+        assertEquals("https://a.example.com", next.getServerUrl())
+        // For its end at the server, once.
+        next.takeUnremoved()!!.let {
+            assertEquals("refresh-1", it.refreshToken)
+            assertEquals("https://a.example.com", it.serverUrl)
+            assertFalse(it.toString().contains("refresh-1"))
+        }
+        assertNull(next.takeUnremoved())
+        phone.file.restart()
+        assertFalse("access_token" in phone.file.all)
+    }
+
+    @Test
+    fun `an owed removal never meets a later session`() {
+        val phone = signedInPhone()
+        val s = phone.start()
+        assertSessionOne(s)
+        phone.file.failingCommits = 1
+        assertFalse(s.clear())
+        val note = phone.notes.all.toMap()
+        assertTrue(s.saveSession(null, "access-2", "refresh-2", 900, "user-1"))
+        assertFalse(s.removalOwed())
+        // Even if the note itself had stayed behind.
+        phone.notes.edit().apply { note.forEach { (k, v) -> putString(k, v as String) } }.commit()
+        phone.file.restart()
+        assertEquals("refresh-2", phone.start().getRefreshToken())
+    }
+
+    /** The first thing a new process does is a write: the note about the session still on the disk is honoured before it. */
+    @Test
+    fun `an owed removal is carried out before the first write`() {
+        val phone = signedInPhone()
+        phone.start().apply {
+            phone.file.failingCommits = 1
+            assertFalse(clear())
+        }
+        phone.file.restart()
+        assertTrue(phone.start().saveServerUrl("https://b.example.com"))
+        assertNull(phone.start().getRefreshToken())
+    }
+
+    // -- One state for every reader -------------------------------------------------------------------
+
+    @Test
+    fun `no reader sees the tokens of one session with the server or generation of another`() {
+        val s = TokenStorage(InMemorySharedPreferences())
+        val stop = java.util.concurrent.atomic.AtomicBoolean()
+        val wrong = java.util.concurrent.atomic.AtomicReference<String?>()
+        val generations = java.util.concurrent.ConcurrentHashMap<Long, String>()
+        val readers = List(3) {
+            kotlin.concurrent.thread {
+                while (!stop.get()) {
+                    val now = s.sessionNow()
+                    val name = now.accessToken?.removePrefix("access-") ?: "none"
+                    if (now.accessToken != null && now.serverUrl != "https://$name.example.com") wrong.set("${now.serverUrl} with $name")
+                    if (now.accessToken != null && now.refreshToken != "refresh-$name") wrong.set("mixed tokens")
+                    // One generation names one session (or none).
+                    val before = generations.putIfAbsent(now.generation, name)
+                    if (before != null && before != name) wrong.set("generation ${now.generation}: $before and $name")
+                }
+            }
+        }
+        repeat(3_000) { i ->
+            val name = if (i % 2 == 0) "a" else "b"
+            s.saveSession("https://$name.example.com", "access-$name", "refresh-$name", 900, "u")
+            if (i % 3 == 0) s.clear()
+        }
+        stop.set(true)
+        readers.forEach { it.join() }
+        assertNull(wrong.get())
+    }
+
+    /** Reading a store that fails never waits: the main thread reads here at every start. */
+    @Test
+    fun `a missing storage key deletes nothing, however often it is asked for`() {
+        val phone = signedInPhone()
+        val s = phone.start()
+        phone.keystoreFails(StorageKeyMissingException())
+        repeat(20) { assertNull(s.getAccessToken()) }
+        assertTrue(s.sessionUnreadable())
+        assertFalse(s.consumeStorageResetNotice())
+        phone.keystoreFails(null)
+        assertSessionOne(s)
     }
 }
