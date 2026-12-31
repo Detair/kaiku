@@ -62,7 +62,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: after signing in, Kaiku asks once for permission to show notifications.
 - Android: notifications arrive while the app is closed, using Google's push service on phones that have it.
 - Android: incoming DM calls show a notification on your phone, and calls you didn't answer show as missed. Answering still happens on the PC.
-- People signing in with a temporary password are asked to choose their own password first.
 - Admins can create accounts with a temporary password from the admin dashboard, so registration can stay closed.
 - Releases now include a signed Android app (`Kaiku-<version>.apk`) that updates in place over earlier installs.
 - Operators can restrict voice ICE candidates to chosen network interfaces and an IP family (`VOICE_ICE_INTERFACES`, `VOICE_ICE_IP_FAMILY`).
@@ -110,6 +109,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Server and channel settings: rename and delete a channel, rename or delete your server (owner), leave a server (everyone else). Each asks first and names what it removes.
 
 ### Changed
+- Desktop app: a server address without `https` is refused wherever it comes from (typed, remembered or set with `KAIKU_SERVER_URL`), except on this computer itself. **If your app was signed in to such an address, it asks you to sign in again with an `https` address.**
+- "Invite only" can no longer be chosen as the registration policy: it never let anybody register, not even with an invite. Servers that have it stored show and treat it as "Closed".
+- Removing your authenticator app no longer asks for a code; you confirm that it is you as for other sign-in settings. After setting one up, the app points you to the recovery codes in the security settings.
 - A linked sign-in provider now belongs to the provider's issuer address (or, for a provider with manual addresses, its authorization, token and user info addresses together), not only to its name. **If an admin changes one of these addresses, or deletes a provider and creates another one with the same name, the existing links no longer sign anyone in** until the address is changed back. Settings says which link is not valid at the moment; the people unlink it and link the provider again. Existing links keep working after the update, except those whose provider had already been deleted: they stay in the list and can only be unlinked.
 - Linking a sign-in provider is finished by the signed-in session that started it, not by whoever completes the provider's page. In the desktop app, **linking needs the update of the app** together with the server: an older app waits for an answer it does not know and reports a timeout. Signing in with a linked provider is unchanged.
 - Switching off **Local Authentication** in the admin settings now also closes signing in with a password and "Secure my account" with a password. Before, it only closed registration. Phones, passkeys and linked providers keep working, and so does a recovery that uses the password as its second factor.
@@ -211,6 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opening a file with the access token in the address (`/api/messages/attachments/{id}/download?token=…`) still works for one more release but is deprecated; apps should send the `Authorization` header (now accepted on this route) or use `/api/messages/attachments/{id}/url`. The server no longer writes such a token into its request logs or traces.
 
 ### Security
+- Desktop app: the app window never leaves Kaiku any more. Links to other sites open in your browser, however they are written, also in messages.
+- The bundled web setup tells browsers to use only `https` for your server (`Strict-Transport-Security`, one year, this host only).
+- Desktop app: signing in to another server or with another account now also ends the earlier sign-in that could not be restored, at its own server, and removes it from this computer.
 - After signing in with a passkey in the browser, the long-lived session key only ever goes into the protected cookie, whatever the request says about its client. Only the Android app, recognised by its signature, gets it in the answer.
 - Cancelling a set-up link now needs a full sign-in, like creating one.
 - The desktop app no longer writes the typed user name to its log, and neither exported traces nor the server's log down to the `debug` level contain the query part of request addresses any more. In the log's request span the field `uri` is now `path`.
@@ -342,6 +347,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Android: signing the phone in by scanning a QR code from the desktop without any confirmation. The phone's scanner now only reads Kaiku sign-in and setup codes of its own server.
 
 ### Fixed
+- Signing out in the browser while the server cannot be reached no longer looks finished: the page says that this device is still signed in there. Opening Kaiku again finishes the sign-out first, and nothing but a completed sign-in brings a session back.
+- The "session ended" notice in one browser tab no longer signs out the new sign-in of another tab.
+- Desktop app: closing the app between registering and choosing how to sign in no longer strands the new account. The sign-in page leads back to it within the 30 minutes.
+- Desktop app: when this computer's password store cannot keep a renewed sign-in or cannot be read, the app says so. Before, the next start could report that your key was used twice.
+- When the window of a sign-in provider closes before the sign-in is finished, the page offers another try instead of a reload that changed nothing.
+- The first-run setup no longer asks you to sign in again when it was open for a while, and explains why it refuses to open registration.
 - Confirming a recovery or "Secure my account" with a sign-in provider in the browser no longer fails when the provider's window closes a moment before the answer arrives.
 - Linking a sign-in provider in the browser no longer fails silently when its window closes a moment before the answer arrives, and a window closed early now says that linking was cancelled. In the desktop app, linking also finishes when the sign-in's short-lived token runs out while the browser is open.
 - Signing out on a computer at the very moment it confirms the set-up of a phone no longer makes one of the two fail with a server error.
