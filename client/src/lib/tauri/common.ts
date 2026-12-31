@@ -549,16 +549,20 @@ export function reportFullSessionRequired(): void {
   }
 }
 
+/** Window event (desktop): the renewed login could not be stored on this computer. */
+export const LOGIN_NOT_REMEMBERED_EVENT = "kaiku:login-not-remembered";
+
 /** `Display` of the Rust `SessionError::Expired`. */
 export const NATIVE_SESSION_EXPIRED = "Session expired";
 
-/** Set once both native auth listeners are registered. */
+/** Set once the native auth listeners are registered. */
 let nativeAuthEventsInitialized = false;
 let nativeAuthEventsInit: Promise<void> | null = null;
 
 /**
  * Follow the Rust refresh scheduler: new access tokens update the cache, an
- * ended session becomes `kaiku:session-expired`. Idempotent; concurrent
+ * ended session becomes `kaiku:session-expired`, a login that could not be
+ * stored `kaiku:login-not-remembered`. Idempotent; concurrent
  * callers share one setup, and a failed setup is retried by the next call
  * instead of leaving the events unwired.
  */
@@ -572,18 +576,25 @@ export function initNativeAuthEvents(): Promise<void> {
 
 async function registerNativeAuthEvents(): Promise<void> {
   const { listen } = await import("@tauri-apps/api/event");
-  const unlistenRefreshed = await listen<NativeAuthInfo>(
-    "auth:token_refreshed",
-    (event) => {
-      setNativeAuthInfo(event.payload);
-    },
-  );
+  const registered: (() => void)[] = [];
   try {
-    await listen<{ reason?: string } | null>("auth:session_expired", (event) => {
-      expireNativeSession(event.payload?.reason === "reused" ? "reused" : "expired");
-    });
+    registered.push(
+      await listen<NativeAuthInfo>("auth:token_refreshed", (event) => {
+        setNativeAuthInfo(event.payload);
+      }),
+    );
+    registered.push(
+      await listen<{ reason?: string } | null>("auth:session_expired", (event) => {
+        expireNativeSession(event.payload?.reason === "reused" ? "reused" : "expired");
+      }),
+    );
+    registered.push(
+      await listen("auth:not_remembered", () => {
+        window.dispatchEvent(new CustomEvent(LOGIN_NOT_REMEMBERED_EVENT));
+      }),
+    );
   } catch (err) {
-    unlistenRefreshed();
+    for (const unlisten of registered) unlisten();
     throw err;
   }
   nativeAuthEventsInitialized = true;

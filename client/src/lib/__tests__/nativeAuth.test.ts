@@ -222,13 +222,18 @@ describe("native auth", () => {
     try {
       await common.initNativeAuthEvents();
       await common.initNativeAuthEvents();
-      expect(listenMock).toHaveBeenCalledTimes(2);
+      expect(listenMock).toHaveBeenCalledTimes(3);
 
       handlers["auth:token_refreshed"]({ payload: info("tok3") });
       expect((await common.getAuthContext()).accessToken).toBe("tok3");
 
       handlers["auth:session_expired"]({ payload: null });
       expect(expired).toHaveBeenCalledTimes(1);
+
+      const notStored = vi.fn();
+      window.addEventListener("kaiku:login-not-remembered", notStored, { once: true });
+      handlers["auth:not_remembered"]({ payload: null });
+      expect(notStored).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener("kaiku:session-expired", expired);
     }
@@ -269,8 +274,9 @@ describe("native auth", () => {
 
   it("a failed listen does not leave native auth events unwired", async () => {
     const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+    const unlistenFirst = vi.fn();
     listenMock
-      .mockImplementationOnce(async () => () => {})
+      .mockImplementationOnce(async () => unlistenFirst)
       .mockRejectedValueOnce(new Error("ipc not ready"))
       .mockImplementation(async (name: string, cb: (e: { payload: unknown }) => void) => {
         handlers[name] = cb;
@@ -280,7 +286,8 @@ describe("native auth", () => {
     await expect(common.initNativeAuthEvents()).rejects.toThrow("ipc not ready");
     await common.initNativeAuthEvents();
 
-    expect(listenMock).toHaveBeenCalledTimes(4);
+    expect(listenMock).toHaveBeenCalledTimes(5);
+    expect(unlistenFirst).toHaveBeenCalledTimes(1);
     expect(handlers["auth:session_expired"]).toBeDefined();
     expect(handlers["auth:token_refreshed"]).toBeDefined();
   });

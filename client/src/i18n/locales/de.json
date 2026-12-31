@@ -407,6 +407,8 @@
   "auth.secure.notAccepted": "",
   "auth.secure.submit": "",
   "auth.secure.title": "",
+  "auth.session.keyringUnavailable": "",
+  "auth.session.keyringUnavailableTitle": "",
   "auth.session.notRemembered": "",
   "auth.session.notRememberedTitle": "",
   "auth.sessionExpired.title": "",

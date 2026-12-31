@@ -218,6 +218,8 @@ export const auth = {
   "auth.notFound.body": "The page you're looking for doesn't exist or has been moved.",
   "auth.sessionExpired.title": "Session Expired",
   "auth.sessionExpired.toast": "Please log in again.",
+  "auth.session.keyringUnavailableTitle": "Couldn't read your saved login",
+  "auth.session.keyringUnavailable": "Kaiku couldn't open this computer's password store. Unlock it and start Kaiku again, or sign in anew.",
   "auth.session.notRememberedTitle": "Login not saved",
   "auth.session.notRemembered": "Kaiku couldn't save your login on this computer, so you'll need to sign in again next time.",
   "auth.logout.failed": "Sign-out failed.",

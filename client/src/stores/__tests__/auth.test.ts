@@ -295,6 +295,31 @@ describe("auth store", () => {
       });
     });
 
+    it("says when the stored login could not be read, instead of passing it off as signed out", async () => {
+      vi.mocked(tauri.getCurrentUser).mockResolvedValue({ user: null, error_reason: "keyring_unavailable" });
+
+      await initAuth();
+
+      expect(authState.isInitialized).toBe(true);
+      expect(showToast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "warning", title: "Couldn't read your saved login" }),
+      );
+    });
+
+    it("says that a sign-out of an earlier visit is not finished", async () => {
+      vi.mocked(tauri.getCurrentUser).mockResolvedValue({ user: null, error_reason: "logout_pending" });
+
+      await initAuth();
+
+      expect(authState.user).toBeNull();
+      expect(authState.error).toContain("not fully signed out yet");
+    });
+
+    it("says when a renewed login could not be stored", () => {
+      window.dispatchEvent(new CustomEvent("kaiku:login-not-remembered"));
+      expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ title: "Login not saved" }));
+    });
+
     describe("server unreachable with a stored login (network_error)", () => {
       const offline = { user: null, error_reason: "network_error" } as const;
 

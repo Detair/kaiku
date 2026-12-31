@@ -35,7 +35,8 @@ pub trait TokenStore: Send + Sync {
     fn save(&self, s: &StoredSession) -> Result<(), StoreError>;
     /// Forget the refresh token for `server_url`.
     fn clear(&self, server_url: &str) -> Result<(), StoreError>;
-    /// A named pre-session secret (the account-request secret, C27).
+    /// A named pre-session secret (account-request secret, registration
+    /// ticket; C27).
     fn load_secret(&self, name: &str) -> Result<Option<String>, StoreError>;
     fn save_secret(&self, name: &str, value: &str) -> Result<(), StoreError>;
     fn clear_secret(&self, name: &str) -> Result<(), StoreError>;
@@ -136,6 +137,7 @@ pub struct MemoryTokenStore {
     session: std::sync::Mutex<Option<StoredSession>>,
     secrets: std::sync::Mutex<std::collections::HashMap<String, String>>,
     fail_save: std::sync::atomic::AtomicBool,
+    fail_load: std::sync::atomic::AtomicBool,
     fail_load_secret: std::sync::atomic::AtomicBool,
 }
 
@@ -159,6 +161,11 @@ impl MemoryTokenStore {
             .store(fail, std::sync::atomic::Ordering::SeqCst);
     }
 
+    pub fn set_fail_load(&self, fail: bool) {
+        self.fail_load
+            .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub fn set_fail_load_secret(&self, fail: bool) {
         self.fail_load_secret
             .store(fail, std::sync::atomic::Ordering::SeqCst);
@@ -172,6 +179,9 @@ impl MemoryTokenStore {
 #[cfg(test)]
 impl TokenStore for MemoryTokenStore {
     fn load(&self) -> Result<Option<StoredSession>, StoreError> {
+        if self.fail_load.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(StoreError::Backend("keyring locked".into()));
+        }
         Ok(self.get())
     }
 

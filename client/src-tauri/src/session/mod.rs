@@ -69,8 +69,6 @@ pub struct TokenResponse {
     pub expires_in: u64,
     #[serde(default)]
     pub setup_required: bool,
-    #[serde(default)]
-    pub password_change_required: bool,
     /// C27: the session's id, assurance and absolute cap (absent on older servers).
     #[serde(default)]
     pub session_id: Option<String>,
@@ -116,7 +114,6 @@ pub struct AuthResult {
     /// Raw `/auth/me` JSON, so the webview gets every field.
     pub user: Value,
     pub setup_required: bool,
-    pub password_change_required: bool,
     /// `false` when the OS keyring refused the refresh token: the user stays
     /// signed in for this run but has to sign in again after a restart.
     pub persisted: bool,
@@ -130,10 +127,10 @@ pub struct AuthResult {
 #[derive(Debug, Serialize)]
 pub struct SessionRestoreResult {
     pub user: Option<Value>,
-    /// `"session_expired"` or `"network_error"`; `None` on success or when
-    /// there was no stored session.
+    /// `"session_expired"`, `"network_error"` or `"keyring_unavailable"` (the
+    /// stored login could not be read); `None` on success or when there was
+    /// no stored session.
     pub error_reason: Option<String>,
-    pub password_change_required: bool,
 }
 
 impl SessionRestoreResult {
@@ -141,7 +138,6 @@ impl SessionRestoreResult {
         Self {
             user: None,
             error_reason: error_reason.map(str::to_string),
-            password_change_required: false,
         }
     }
 }
@@ -182,6 +178,9 @@ pub enum EndReason {
 pub enum SessionEvent {
     TokenRefreshed(AuthInfo),
     Expired(EndReason),
+    /// The renewed login could not be stored: it will not survive a restart.
+    /// Sent once until storing works again.
+    NotRemembered,
 }
 
 /// A refresh the server refused for good, or any other failure.
@@ -301,10 +300,6 @@ fn parse_user(value: &Value) -> Result<User, SessionError> {
         .map_err(|e| invalid_response(200, &e))
 }
 
-fn flag(value: &Value, key: &str) -> bool {
-    value.get(key).and_then(Value::as_bool).unwrap_or(false)
-}
-
 /// The only requests the webview may send with the refresh token attached
 /// (the server identifies the current session by it). Exact matches only.
 fn allowed_session_request(method: &str, path: &str) -> Option<reqwest::Method> {
@@ -332,7 +327,6 @@ struct Session {
     expires_at_ms: u64,
     /// Raw `/auth/me` JSON; `None` until the profile was fetched.
     user: Option<Value>,
-    password_change_required: bool,
 }
 
 impl Session {
@@ -343,7 +337,6 @@ impl Session {
             refresh_token: tokens.refresh_token.clone(),
             expires_at_ms: now_ms().saturating_add(tokens.expires_in.saturating_mul(1000)),
             user,
-            password_change_required: tokens.password_change_required,
         }
     }
 
@@ -356,7 +349,6 @@ impl Session {
             refresh_token: stored.refresh_token.clone(),
             expires_at_ms: 0,
             user: None,
-            password_change_required: false,
         }
     }
 
@@ -408,6 +400,9 @@ pub struct SessionInner {
     /// already, so the scheduler asks again at once instead of waiting for
     /// the access token to run out.
     refresh_owed: AtomicBool,
+    /// The webview knows that this session is not stored (the sign-in result
+    /// or [`SessionEvent::NotRemembered`] said so).
+    not_remembered: AtomicBool,
     /// Bumped whenever a different session starts or the session ends, so a
     /// slow operation can tell that the session it started with is gone.
     generation: watch::Sender<u64>,
@@ -434,8 +429,8 @@ enum Rotation {
     /// hears about it through `SessionEvent`s.
     Refresh,
     /// App start: the stored refresh token becomes the session (new identity,
-    /// legacy server URL set). No events: the restore result carries the
-    /// outcome, and a rejected token only clears the store.
+    /// legacy server URL set). No refresh events: the restore result carries
+    /// the outcome, and a rejected token only clears the store.
     Restore,
 }
 
@@ -467,13 +462,62 @@ impl SessionInner {
         self.changed.notify_one();
     }
 
-    /// Persist the refresh token; `false` if the keyring refused it.
+    /// Persist the refresh token; `false` if the keyring refused it. Then the
+    /// entry is removed (best effort): it holds a token the server has
+    /// replaced, and presenting that at the next start would look like a copy.
     fn persist(&self, session: &Session) -> bool {
         match self.store.save(&session.stored()) {
             Ok(()) => true,
             Err(e) => {
                 warn!(error = %e, "Could not save the login in the OS keyring; it will not survive a restart");
+                self.clear_stored(&session.server_url);
                 false
+            }
+        }
+    }
+
+    /// Remove the stored login for `server_url` (best effort).
+    fn clear_stored(&self, server_url: &str) {
+        if let Err(e) = self.store.clear(server_url) {
+            warn!(error = %e, "Could not remove the stored login from the OS keyring");
+        }
+    }
+
+    /// `POST /auth/logout` for one session (its own bearer and refresh
+    /// token). Failures are logged, never shown.
+    async fn end_on_server(&self, base: &str, access_token: &str, refresh_token: &str) {
+        let result = self
+            .http
+            .post(format!("{base}/auth/logout"))
+            .bearer_auth(access_token)
+            .json(&json!({ "refresh_token": refresh_token }))
+            .send()
+            .await;
+        match result {
+            Ok(r) if r.status().is_success() => info!("Ended the session on the server"),
+            Ok(r) => warn!(
+                status = r.status().as_u16(),
+                "Could not end the session on the server"
+            ),
+            Err(e) => warn!(error = %e, "Could not end the session on the server"),
+        }
+    }
+
+    /// End a stored login that was never restored, at its own server and
+    /// nowhere else (best effort). Signing out needs an access token, so the
+    /// refresh token is traded for one first.
+    async fn end_stored_on_server(&self, stored: &StoredSession) {
+        let Ok(base) = normalize_server_url(&stored.server_url) else {
+            return;
+        };
+        match self.call_refresh(&base, &stored.refresh_token).await {
+            Ok(tokens) => {
+                self.end_on_server(&base, &tokens.access_token, &tokens.refresh_token)
+                    .await;
+            }
+            Err(RefreshError::Rejected(_)) => {}
+            Err(RefreshError::Other(e)) => {
+                warn!(error = %e, "Could not end the replaced login on its server");
             }
         }
     }
@@ -482,9 +526,7 @@ impl SessionInner {
     /// `rotation`). `Some(reason)` = the server rejected it (the webview is
     /// told via `SessionEvent::Expired`); `None` = user sign-out.
     async fn clear_session(&self, server_url: &str, expired: Option<EndReason>) {
-        if let Err(e) = self.store.clear(server_url) {
-            warn!(error = %e, "Could not remove the stored login from the OS keyring");
-        }
+        self.clear_stored(server_url);
         self.set_session(None, true);
         if let Some(reason) = expired {
             self.publish(SessionEvent::Expired(reason));
@@ -546,9 +588,7 @@ impl SessionInner {
                     }
                     Rotation::Restore => {
                         info!("Stored login was rejected by the server");
-                        if let Err(e) = self.store.clear(&current.server_url) {
-                            warn!(error = %e, "Could not remove the stored login from the OS keyring");
-                        }
+                        self.clear_stored(&current.server_url);
                     }
                 }
                 return Err(SessionError::Expired);
@@ -563,8 +603,11 @@ impl SessionInner {
         };
 
         let session = Session::from_tokens(&current.server_url, &tokens, current.user);
-        self.persist(&session);
+        let persisted = self.persist(&session);
         self.set_session(Some(session.clone()), matches!(kind, Rotation::Restore));
+        if !self.not_remembered.swap(!persisted, Ordering::SeqCst) && !persisted {
+            self.publish(SessionEvent::NotRemembered);
+        }
         {
             let mut auth = self.legacy.write().await;
             auth.access_token = Some(tokens.access_token);
@@ -594,6 +637,7 @@ impl SessionManager {
                 refresh_lock: Mutex::new(()),
                 changed: Notify::new(),
                 refresh_owed: AtomicBool::new(false),
+                not_remembered: AtomicBool::new(false),
                 generation: watch::Sender::new(0),
                 events: broadcast::channel(16).0,
                 rotation: Arc::new(Mutex::new(())),
@@ -818,9 +862,6 @@ impl SessionManager {
                 return Err(e);
             }
         };
-        let password_change_required =
-            tokens.password_change_required || flag(&user, "password_change_required");
-
         let guard = self.lock().await;
         if !wanted() || self.generation() != generation {
             drop(guard);
@@ -830,9 +871,11 @@ impl SessionManager {
         let previous = self
             .snapshot()
             .filter(|old| old.refresh_token != tokens.refresh_token);
-        let mut session = Session::from_tokens(&base, &tokens, Some(user.clone()));
-        session.password_change_required = password_change_required;
+        let session = Session::from_tokens(&base, &tokens, Some(user.clone()));
+        let unrestored = self.take_unrestored(&tokens.refresh_token);
         let persisted = self.persist(&session);
+        // The sign-in result tells the webview.
+        self.not_remembered.store(!persisted, Ordering::SeqCst);
         self.set_session(Some(session), true);
         let session_generation = self.generation();
         {
@@ -846,13 +889,38 @@ impl SessionManager {
         if let Some(old) = previous {
             self.end_previous_session(&old, &base).await;
         }
+        if let Some(stored) = unrestored {
+            // On its own: its server may be the one that did not answer.
+            let inner = self.inner.clone();
+            tokio::spawn(async move { inner.end_stored_on_server(&stored).await });
+        }
         Ok(Some(AuthResult {
             user,
             setup_required: tokens.setup_required,
-            password_change_required,
             persisted,
             session_generation,
         }))
+    }
+
+    /// Take the stored login of another session out of the store: one that was
+    /// never restored (its server did not answer at the start, and the person
+    /// signed in elsewhere or with another account). `None` while a session is
+    /// live, whose entry is its own. Caller holds the token lock.
+    fn take_unrestored(&self, new_refresh_token: &str) -> Option<StoredSession> {
+        if self.snapshot().is_some() {
+            return None;
+        }
+        match self.store.load() {
+            Ok(stored) => {
+                let stored = stored.filter(|s| s.refresh_token != new_refresh_token)?;
+                self.clear_stored(&stored.server_url);
+                Some(stored)
+            }
+            Err(e) => {
+                warn!(error = %e, "Could not read the stored login from the OS keyring");
+                None
+            }
+        }
     }
 
     /// End a session nobody takes over (its sign-in was abandoned meanwhile).
@@ -862,35 +930,13 @@ impl SessionManager {
             .await;
     }
 
-    /// `POST /auth/logout` for one session (its own bearer and refresh
-    /// token). Failures are logged, never shown.
-    async fn end_on_server(&self, base: &str, access_token: &str, refresh_token: &str) {
-        let result = self
-            .http
-            .post(format!("{base}/auth/logout"))
-            .bearer_auth(access_token)
-            .json(&json!({ "refresh_token": refresh_token }))
-            .send()
-            .await;
-        match result {
-            Ok(r) if r.status().is_success() => info!("Ended the session on the server"),
-            Ok(r) => warn!(
-                status = r.status().as_u16(),
-                "Could not end the session on the server"
-            ),
-            Err(e) => warn!(error = %e, "Could not end the session on the server"),
-        }
-    }
-
     /// End a replaced session on its server (only that session: its own
     /// bearer and refresh token). Failures are logged, never shown.
     async fn end_previous_session(&self, old: &Session, new_base: &str) {
         self.end_on_server(&old.server_url, &old.access_token, &old.refresh_token)
             .await;
         if old.server_url != new_base {
-            if let Err(e) = self.store.clear(&old.server_url) {
-                warn!(error = %e, "Could not remove the previous login from the OS keyring");
-            }
+            self.clear_stored(&old.server_url);
         }
     }
 
@@ -979,14 +1025,21 @@ impl SessionManager {
             if let Some(existing) = self.snapshot() {
                 (existing, self.generation())
             } else {
+                self.drop_expired_ticket();
                 let stored = match self.store.load() {
                     Ok(Some(stored)) => stored,
                     Ok(None) => return SessionRestoreResult::empty(None),
                     Err(e) => {
+                        // Not "nobody is signed in": there may be a login.
                         warn!(error = %e, "Could not read the stored login from the OS keyring");
-                        return SessionRestoreResult::empty(None);
+                        return SessionRestoreResult::empty(Some("keyring_unavailable"));
                     }
                 };
+                if normalize_server_url(&stored.server_url).is_err() {
+                    warn!("The stored login names a server without https; sign in again");
+                    self.clear_stored(&stored.server_url);
+                    return SessionRestoreResult::empty(Some("session_expired"));
+                }
                 info!("Restoring session");
                 let rotated = tokio::time::timeout(
                     server_timeout,
@@ -1015,7 +1068,6 @@ impl SessionManager {
             return SessionRestoreResult {
                 user: Some(user),
                 error_reason: None,
-                password_change_required: session.password_change_required,
             };
         }
 
@@ -1037,9 +1089,6 @@ impl SessionManager {
                 return SessionRestoreResult::empty(Some("network_error"));
             }
         };
-        let password_change_required =
-            session.password_change_required || flag(&user, "password_change_required");
-
         // Sign-in or sign-out may have happened while the profile loaded:
         // only commit it to the session it was fetched for.
         let _guard = self.lock().await;
@@ -1049,7 +1098,6 @@ impl SessionManager {
                 Some(current) if current.user.is_some() => SessionRestoreResult {
                     user: current.user,
                     error_reason: None,
-                    password_change_required: current.password_change_required,
                 },
                 _ => SessionRestoreResult::empty(None),
             };
@@ -1058,7 +1106,6 @@ impl SessionManager {
             let mut guard = self.session.write().unwrap_or_else(PoisonError::into_inner);
             if let Some(current) = guard.as_mut() {
                 current.user = Some(user.clone());
-                current.password_change_required = password_change_required;
             }
         }
         self.legacy.write().await.user = Some(legacy_user);
@@ -1066,7 +1113,6 @@ impl SessionManager {
         SessionRestoreResult {
             user: Some(user),
             error_reason: None,
-            password_change_required,
         }
     }
 
@@ -1271,8 +1317,8 @@ pub async fn run_refresh_loop(mgr: Arc<SessionManager>, timing: SchedulerTiming)
 }
 
 /// Start the background refresh for the app and forward every session event
-/// to the webview: `auth:token_refreshed` (payload [`AuthInfo`]) and
-/// `auth:session_expired` (no payload).
+/// to the webview: `auth:token_refreshed` (payload [`AuthInfo`]),
+/// `auth:session_expired` (`{reason}`) and `auth:not_remembered` (no payload).
 pub fn spawn_refresh_scheduler(app: tauri::AppHandle, mgr: Arc<SessionManager>) {
     use tauri::Emitter;
     let mut events = mgr.subscribe();
@@ -1291,6 +1337,7 @@ pub fn spawn_refresh_scheduler(app: tauri::AppHandle, mgr: Arc<SessionManager>) 
                 SessionEvent::Expired(reason) => {
                     app.emit("auth:session_expired", json!({ "reason": reason }))
                 }
+                SessionEvent::NotRemembered => app.emit("auth:not_remembered", ()),
             };
             if let Err(e) = result {
                 warn!(error = %e, "Could not deliver session event to the webview");
@@ -1460,7 +1507,6 @@ mod tests {
         let server = MockServer::start().await;
         let mut body = tokens("at-1", "rt-1");
         body["setup_required"] = json!(true);
-        body["password_change_required"] = json!(true);
         let mut user = me();
         user["is_admin"] = json!(true);
         Mock::given(method("GET"))
@@ -1482,7 +1528,6 @@ mod tests {
 
         assert_eq!(result.user["is_admin"], json!(true));
         assert!(result.setup_required);
-        assert!(result.password_change_required);
         assert!(result.persisted);
         let stored = store.get().unwrap();
         assert_eq!(stored.refresh_token, "rt-1");
@@ -1665,11 +1710,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn restore_says_when_the_keyring_cannot_be_read() {
+        let store = Arc::new(MemoryTokenStore::with_session("https://a.example", "rt-a"));
+        store.set_fail_load(true);
+
+        let result = manager(&store).restore().await;
+
+        assert!(result.user.is_none());
+        assert_eq!(result.error_reason.as_deref(), Some("keyring_unavailable"));
+        assert!(store.get().is_some());
+    }
+
+    #[test]
+    fn a_server_needs_https_unless_it_is_this_computer() {
+        for ok in [
+            "https://chat.example",
+            "HTTPS://chat.example/kaiku/",
+            "http://localhost:8080",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080",
+        ] {
+            assert!(normalize_server_url(ok).is_ok(), "{ok}");
+        }
+        for refused in [
+            "http://chat.example",
+            "http://192.168.1.20:8080",
+            "http://localhost.example",
+            "http://localhost@chat.example",
+            "https://name:word@chat.example",
+            "ftp://chat.example",
+            "chat.example",
+            "",
+        ] {
+            assert!(normalize_server_url(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[tokio::test]
+    async fn restore_asks_for_a_new_sign_in_when_the_server_has_no_https() {
+        let store = Arc::new(MemoryTokenStore::with_session("http://192.0.2.1", "rt-a"));
+
+        let result = manager(&store).restore().await;
+
+        assert_eq!(result.error_reason.as_deref(), Some("session_expired"));
+        assert!(store.get().is_none());
+    }
+
+    /// A server with a stored login: its refresh token `rt-old` still works.
+    async fn mount_old_login(server: &MockServer) {
+        Mock::given(method("POST"))
+            .and(path("/auth/refresh"))
+            .and(body_json(json!({"refresh_token": "rt-old"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tokens("at-old", "rt-old-2")))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/logout"))
+            .and(header("authorization", "Bearer at-old"))
+            .and(body_json(json!({"refresh_token": "rt-old-2"})))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(server)
+            .await;
+    }
+
+    async fn wait_for_logout(server: &MockServer) {
+        for _ in 0..200 {
+            let requests = server.received_requests().await.unwrap();
+            if requests.iter().any(|r| r.url.path() == "/auth/logout") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the replaced login was not ended");
+    }
+
+    #[tokio::test]
+    async fn signing_in_elsewhere_ends_a_login_that_was_not_restored() {
+        let (old, new) = (MockServer::start().await, MockServer::start().await);
+        mount_old_login(&old).await;
+        mount_login(&new, "at-1", "rt-1").await;
+        let store = Arc::new(MemoryTokenStore::with_session(&old.uri(), "rt-old"));
+        let m = manager(&store);
+
+        sign_in(&m, &new, tokens("at-1", "rt-1")).await;
+        wait_for_logout(&old).await;
+
+        assert_eq!(store.get().unwrap().server_url, new.uri());
+        // Each token only ever went to its own server.
+        for r in new.received_requests().await.unwrap() {
+            assert!(!String::from_utf8_lossy(&r.body).contains("rt-old"));
+        }
+        for r in old.received_requests().await.unwrap() {
+            assert!(!String::from_utf8_lossy(&r.body).contains("rt-1"));
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_in_with_another_account_ends_the_stored_login() {
+        let server = MockServer::start().await;
+        mount_old_login(&server).await;
+        mount_login(&server, "at-1", "rt-1").await;
+        let store = Arc::new(MemoryTokenStore::with_session(&server.uri(), "rt-old"));
+        let m = manager(&store);
+
+        sign_in(&m, &server, tokens("at-1", "rt-1")).await;
+        wait_for_logout(&server).await;
+
+        assert_eq!(store.get().unwrap().refresh_token, "rt-1");
+        assert_eq!(m.auth_info().unwrap().access_token, "at-1");
+    }
+
+    #[tokio::test]
+    async fn a_renewed_login_that_cannot_be_stored_leaves_no_old_entry() {
+        let server = MockServer::start().await;
+        let store = Arc::new(MemoryTokenStore::new());
+        let m = logged_in(&server, &store).await;
+        Mock::given(method("POST"))
+            .and(path("/auth/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(tokens("at-2", "rt-2")))
+            .mount(&server)
+            .await;
+        let mut events = m.subscribe();
+        store.set_fail_save(true);
+
+        m.refresh().await.unwrap();
+        m.refresh().await.unwrap();
+
+        assert!(store.get().is_none());
+        assert!(m.auth_info().is_some());
+        let mut hints = 0;
+        while let Ok(event) = events.try_recv() {
+            hints += usize::from(matches!(event, SessionEvent::NotRemembered));
+        }
+        assert_eq!(hints, 1, "said once, not at every renewal");
+    }
+
+    #[tokio::test]
     async fn restore_uses_stored_token() {
         let server = MockServer::start().await;
         let store = Arc::new(MemoryTokenStore::with_session(&server.uri(), "rt-old"));
-        let mut body = tokens("at-2", "rt-2");
-        body["password_change_required"] = json!(true);
+        let body = tokens("at-2", "rt-2");
         Mock::given(method("POST"))
             .and(path("/auth/refresh"))
             .and(body_json(json!({"refresh_token": "rt-old"})))
@@ -1688,7 +1868,6 @@ mod tests {
 
         assert_eq!(result.user.unwrap()["username"], json!("alice"));
         assert!(result.error_reason.is_none());
-        assert!(result.password_change_required);
         assert_eq!(store.get().unwrap().refresh_token, "rt-2");
         assert_eq!(m.auth_info().unwrap().access_token, "at-2");
     }
@@ -2280,6 +2459,7 @@ mod tests {
         match event {
             SessionEvent::TokenRefreshed(info) => assert_eq!(info.access_token, "at-2"),
             SessionEvent::Expired(_) => panic!("a 503 must not end the session"),
+            SessionEvent::NotRemembered => panic!("the store works"),
         }
         assert_eq!(store.get().unwrap().refresh_token, "rt-2");
     }

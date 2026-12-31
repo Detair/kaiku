@@ -36,7 +36,7 @@ import { showToast } from "@/components/ui/Toast";
 import { t } from "@/i18n";
 import { errorText } from "@/i18n/errors";
 import { loginErrorText, REGISTER_ERRORS, REGISTER_STATUS_ERRORS } from "@/lib/authErrors";
-import { isTauri, SESSION_ENDED_EVENT } from "@/lib/tauri/common";
+import { isTauri, LOGIN_NOT_REMEMBERED_EVENT, SESSION_ENDED_EVENT } from "@/lib/tauri/common";
 
 // Auth state interface
 interface AuthState {
@@ -325,6 +325,9 @@ function registerSessionExpiredListener() {
     void endSession(reason ?? "expired");
   });
 
+  // Desktop: a renewed login could not be stored (said once per session).
+  window.addEventListener(LOGIN_NOT_REMEMBERED_EVENT, showNotRemembered);
+
   sessionExpiredListenerRegistered = true;
 }
 
@@ -341,15 +344,17 @@ async function initNativeSession(): Promise<void> {
   }
 }
 
+function showNotRemembered(): void {
+  showToast({
+    type: "warning",
+    title: t("auth.session.notRememberedTitle"),
+    message: t("auth.session.notRemembered"),
+  });
+}
+
 /** Tell the user when the OS keyring could not keep their login. */
 function warnIfNotRemembered(result: tauri.AuthResult): void {
-  if (result.persisted === false) {
-    showToast({
-      type: "warning",
-      title: t("auth.session.notRememberedTitle"),
-      message: t("auth.session.notRemembered"),
-    });
-  }
+  if (result.persisted === false) showNotRemembered();
 }
 
 /**
@@ -553,6 +558,16 @@ async function attemptRestore(): Promise<void> {
       // The sign-out of an earlier visit still waits for the server.
       error: result.error_reason === "logout_pending" ? t("auth.logout.pending") : null,
     });
+
+    // The password store may hold a login: don't pass that off as signed out.
+    if (result.error_reason === "keyring_unavailable") {
+      showToast({
+        type: "warning",
+        title: t("auth.session.keyringUnavailableTitle"),
+        message: t("auth.session.keyringUnavailable"),
+        duration: 0,
+      });
+    }
 
     // Show toast for failed restore (only when there WAS a stored session)
     if (result.error_reason === "session_expired") {
