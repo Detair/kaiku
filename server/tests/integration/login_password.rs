@@ -567,8 +567,34 @@ async fn local_accounts_off_close_the_password_sign_in(pool: PgPool) {
     let app = TestApp::with_pool(pool.clone()).await;
     let (user, name) = password_user(&pool, PASSWORD).await;
     let totp = enable_totp(&pool, &app.config, user, &name).await;
+    sqlx::query("UPDATE users SET bootstrap_open = true WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Someone who could cancel an account request.
+    super::account_requests::admin_with_device(&app).await;
     let unknown = format!("nobody_{}", &Uuid::new_v4().simple().to_string()[..8]);
     local_accounts(&pool, false).await;
+
+    // "Secure my account" with the right password and code.
+    let secure = |n: &str| {
+        let body = json!({
+            "username": n, "purpose": "bootstrap",
+            "first": {"type": "password", "password": PASSWORD},
+            "totp_code": totp.generate_current().to_string(),
+        });
+        let app = &app;
+        async move {
+            let req = peer_request(Method::POST, "/auth/account-requests")
+                .header("Content-Type", "application/json")
+                .header("X-Kaiku-Client", "android")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.oneshot(req).await;
+            (resp.status().as_u16(), body_to_json_lenient(resp).await)
+        }
+    };
 
     let mut answers = Vec::new();
     for (n, p) in [
@@ -580,20 +606,7 @@ async fn local_accounts_off_close_the_password_sign_in(pool: PgPool) {
         answers.push((s, body));
     }
     for n in [name.as_str(), unknown.as_str()] {
-        let req = peer_request(Method::POST, "/auth/account-requests")
-            .header("Content-Type", "application/json")
-            .header("X-Kaiku-Client", "android")
-            .body(Body::from(
-                json!({
-                    "username": n, "purpose": "bootstrap",
-                    "first": {"type": "password", "password": PASSWORD},
-                    "second": {"type": "totp", "code": totp.generate_current().to_string()},
-                })
-                .to_string(),
-            ))
-            .unwrap();
-        let resp = app.oneshot(req).await;
-        answers.push((resp.status().as_u16(), body_to_json_lenient(resp).await));
+        answers.push(secure(n).await);
     }
     for (s, body) in &answers {
         assert_eq!(*s, 403, "{body}");
@@ -609,4 +622,6 @@ async fn local_accounts_off_close_the_password_sign_in(pool: PgPool) {
     local_accounts(&pool, true).await;
     let (s, step, _) = login_native(&app, &name, PASSWORD).await;
     assert_eq!(s, 202, "{step}");
+    let (s, body) = secure(&name).await;
+    assert_eq!(s, 201, "{body}");
 }
