@@ -398,7 +398,9 @@ hash of a code.
   about the lock screen. On a signed-in key phone the text for a missing key offers **Set this phone
   up again**: after a dialog the app checks once more that the key is missing, sends the same
   `invalidated` report (it needs the key's session, no signature), and only when the server confirmed
-  it deletes the record, signs out and opens the scanner for setup codes. A signed-out phone has no
+  it deletes the record, signs out and opens the scanner for setup codes. If the phone cannot delete
+  the record then, it signs out all the same and says so on "Confirm it's you"; the same button then
+  only deletes the record, without asking the server. A signed-out phone has no
   session for the report, so it is removed on another device or by an admin.
 - **Attestation minimum** (`approvals/devices/attestation.rs`). The claim carries the attestation
   chain (leaf first, at most 8 certificates of at most 8 KiB each). The chain is stored
@@ -623,7 +625,8 @@ The one-time sign-in code lives 60 s, is single use and is useless without the v
 from a deep link. It looks at `kaiku://auth/callback` only while a sign-in it started waits.
 The callback carries no value of the flow, so the app cannot tell whose it is. Neither an `error=`
 nor a code the server refuses ends the wait; only a code the server takes for the verifier does, or
-10 minutes, another way of signing in, or leaving the sign-in screen. A known `error=` code shows its
+10 minutes, another way of signing in, or leaving the sign-in screen, which also stop a code that is
+just being redeemed. Codes are tried in the order they came, at most 8 wait. A known `error=` code shows its
 text, any other one a fixed sentence. A callback while nothing waits is dropped.
 
 ### 7.5 Passkey sign-in (F1) → full
@@ -850,10 +853,15 @@ a storage key that Android does not find included, nothing is deleted: the app s
 screen as for an unreadable key record and reads again by itself after 0.2 s, 0.5 s and 1.5 s. A new
 storage key is made only while nothing encrypted is stored. A write that fails leaves what was stored
 as it was. A new session counts as signed in only once it is stored; otherwise it is ended on the
-server. Tokens renewed by a refresh are used even if they could not be written yet, and are written
-before the next refresh check. A sign-out whose removal did not reach storage is over for the running
-app; the next start removes the tokens before anything reads them and ends the session on the server
-again.
+server. Tokens renewed by a refresh are used even if they could not be written yet. The write is tried
+again every 5 s (after 20 tries every 30 s), before every request and when the app goes to the
+background. A refresh goes to the server its token was read with, and nowhere if that session is
+signed out or no server is known. A sign-out whose removal did not reach storage is over for the running
+app. The removal is tried again at the same pace, any other write carries it out too, and a note lets
+the next start remove the tokens before anything reads them and end the session on the server again.
+While that start cannot read the store, it deletes nothing and hands out nothing, and looks again. If
+not even the note could be written and the app ends before a later try works, the next start finds
+the old tokens; the server has ended that session if the phone was online at the sign-out.
 
 **The WebSocket** follows no redirect. Only a close with 1008 after the `authenticate` frame counts as a
 refused session (after three in a row the app signs out the ordinary way); any HTTP answer to the
