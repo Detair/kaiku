@@ -9,6 +9,7 @@
 
 import { Component, For, Show } from "solid-js";
 import { renderEmbedRich, embedColorHex } from "@/lib/embedSanitize";
+import { externalAddress } from "@/lib/sanitizer";
 import type { MessageEmbed } from "@/lib/types";
 
 const renderRich = renderEmbedRich;
@@ -31,15 +32,17 @@ const MessageEmbeds: Component<{ embeds: MessageEmbed[] }> = (props) => {
             </Show>
             <Show when={e.title}>
               <div class="font-semibold text-text-primary">
-                <Show when={e.url} fallback={<span>{e.title}</span>}>
-                  <a
-                    href={e.url}
-                    target="_blank"
-                    rel="noopener noreferrer nofollow"
-                    class="text-accent-primary hover:underline"
-                  >
-                    {e.title}
-                  </a>
+                <Show when={externalAddress(e.url)} fallback={<span>{e.title}</span>}>
+                  {(address) => (
+                    <a
+                      href={address()}
+                      target="_blank"
+                      rel="noopener noreferrer nofollow"
+                      class="text-accent-primary hover:underline"
+                    >
+                      {e.title}
+                    </a>
+                  )}
                 </Show>
               </div>
             </Show>

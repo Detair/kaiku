@@ -2,26 +2,38 @@ import DOMPurify from "dompurify";
 
 /** Stands for the app's own address: what still names it is a link within the app. */
 const OWN_BASE = "https://own.invalid/";
+const OWN_ORIGIN = new URL(OWN_BASE).origin;
 const EXTERNAL_SCHEMES = ["http:", "https:", "mailto:"];
 
 /**
- * The full address of a link that leaves the app, `null` for one within it.
- * Parsed like the browser does, so neither the case of the scheme nor
- * whitespace or backslashes make a difference. Not resolved against
- * `window.location`: the desktop app's own scheme would hide `//host` links.
+ * DOMPurify's `ALLOWED_URI_REGEXP` for links that people wrote: `http`,
+ * `https`, `mailto` or no scheme at all. The link hook decides the rest.
  */
-function externalAddress(href: string): string | null {
-  let url: URL;
+export const LINK_URI_REGEXP = /^(?:(?:https?|mailto):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
+
+/** Parsed like the browser does; a link without a host is resolved to `OWN_BASE`. */
+function parseLink(href: string): URL | null {
   try {
-    url = new URL(href);
+    return new URL(href);
   } catch {
     try {
-      url = new URL(href, OWN_BASE);
+      return new URL(href, OWN_BASE);
     } catch {
       return null;
     }
-    if (url.origin === new URL(OWN_BASE).origin) return null;
   }
+}
+
+/**
+ * The one check for links that come from people or from the server: the full
+ * address of a web or mail link, `null` for everything else (a link within
+ * the app, another scheme). Neither the case of the scheme nor whitespace or
+ * backslashes make a difference. Not resolved against `window.location`: the
+ * desktop app's own scheme would hide `//host` links.
+ */
+export function externalAddress(href: string | null | undefined): string | null {
+  const url = href ? parseLink(href) : null;
+  if (!url || url.origin === OWN_ORIGIN) return null;
   return EXTERNAL_SCHEMES.includes(url.protocol) ? url.href : null;
 }
 
@@ -35,27 +47,35 @@ function externalAddress(href: string): string | null {
  * up depending on hooks another module happens to register. Giving every
  * consumer its own instance makes each sanitization self-contained.
  *
- * The shared external-link hook — `target="_blank"` +
- * `rel="noopener noreferrer"` on every web and mail link, so it opens outside
- * the app and the page it opens has no handle on this window — is
- * pre-registered here so every context gets it consistently.
+ * The shared link hook is pre-registered here so every context gets it
+ * consistently: a web or mail link gets `target="_blank"` and
+ * `rel="noopener noreferrer"`, so it opens outside the app and the page it
+ * opens has no handle on this window; `target` and `rel` of the input are
+ * never kept. A pure `#…` anchor stays. Any other link loses its address and
+ * is shown as text, unless the context asks for `appLinks` (wiki pages, whose
+ * authors link from one page to another).
  * Callers add any context-specific hooks (e.g. a class-value allowlist) to the
  * returned instance.
  */
-export function createIsolatedPurifier() {
+export function createIsolatedPurifier(options: { appLinks?: boolean } = {}) {
   const purifier = DOMPurify(window);
 
   purifier.addHook("afterSanitizeAttributes", (node) => {
     const el = node as Element;
-    if (el.tagName === "A") {
-      const address = externalAddress(el.getAttribute("href") || "");
-      if (address !== null) {
-        // The full address: `//host` means another scheme in the desktop app.
-        el.setAttribute("href", address);
-        el.setAttribute("target", "_blank");
-        el.setAttribute("rel", "noopener noreferrer");
-      }
+    if (el.tagName.toUpperCase() !== "A") return;
+    const href = el.getAttribute("href") ?? "";
+    el.removeAttribute("target");
+    el.removeAttribute("rel");
+    const address = externalAddress(href);
+    if (address !== null) {
+      // The full address: `//host` means another scheme in the desktop app.
+      el.setAttribute("href", address);
+      el.setAttribute("target", "_blank");
+      el.setAttribute("rel", "noopener noreferrer");
+      return;
     }
+    const withinApp = options.appLinks === true && parseLink(href)?.origin === OWN_ORIGIN;
+    if (!href.startsWith("#") && !withinApp) el.removeAttribute("href");
   });
 
   return purifier;

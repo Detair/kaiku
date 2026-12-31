@@ -15,7 +15,7 @@ import { marked } from "marked";
 // A security notice (C28) only in the Kaiku DM: its card and actions load then.
 const SecurityNoticeCard = lazy(() => import("@/components/security/SecurityNoticeCard"));
 import { LazyErrorBoundary } from "@/components/ui/LazyFallback";
-import { createIsolatedPurifier } from "@/lib/sanitizer";
+import { createIsolatedPurifier, LINK_URI_REGEXP } from "@/lib/sanitizer";
 import {
   File,
   Download,
@@ -127,6 +127,7 @@ const PURIFY_CONFIG = {
     "mark",
   ],
   ALLOWED_ATTR: ["href", "target", "rel", "class", "data-spoiler"],
+  ALLOWED_URI_REGEXP: LINK_URI_REGEXP,
   ALLOW_DATA_ATTR: false,
   RETURN_TRUSTED_TYPE: false as const,
 };

@@ -18,6 +18,14 @@ describe("renderEmbedRich", () => {
     expect(html.toLowerCase()).not.toContain("onerror");
   });
 
+  it("links lead only to web and mail addresses", () => {
+    const html = renderEmbedRich("[a](https://example.org) [b](/invite/abc) [c](tel:123) [d](mailto:a@example.org)");
+    const holder = document.createElement("div");
+    holder.innerHTML = html;
+    const hrefs = [...holder.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual(["https://example.org/", null, null, "mailto:a@example.org"]);
+  });
+
   it("drops disallowed tags like <iframe>", () => {
     const html = renderEmbedRich('<iframe src="https://evil"></iframe>');
     expect(html).not.toContain("<iframe");

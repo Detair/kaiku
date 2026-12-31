@@ -46,6 +46,7 @@ import {
   setObsTimeRange,
 } from "@/stores/admin";
 import type { ObsTimeRange } from "@/lib/types";
+import { externalAddress } from "@/lib/sanitizer";
 import { t } from "@/i18n";
 import TableRowSkeleton from "./TableRowSkeleton";
 import {
@@ -60,13 +61,7 @@ import {
 // ============================================================================
 
 function isSafeUrl(url: string | null | undefined): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
+  return externalAddress(url) !== null;
 }
 
 // ============================================================================
