@@ -892,6 +892,86 @@ class KaikuHttpClientTest {
     }
 
     @Test
+    fun `tokens that could not be written are written before the next request goes out`() = runTest {
+        val disk = InMemorySharedPreferences()
+        val storage = TokenStorage(disk).apply {
+            saveServerUrl("https://kaiku.example.com")
+            saveTokens("access-1", "refresh-1", 900, "user-123")
+        }
+        disk.failingCommits = 1
+        storage.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "user-123")
+        assertTrue(storage.isWriteOwed())
+        var storedAtRequest: String? = null
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine {
+            disk.restart()
+            storedAtRequest = TokenStorage(disk).getRefreshToken()
+            respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+
+        client.activeClient().get("/api/test")
+
+        assertEquals("refresh-2", storedAtRequest)
+    }
+
+    @Test
+    fun `a refresh sends nothing once the session it read is signed out and the server changed`() = runTest {
+        val storage = spyk(realStorage())
+        var changed = false
+        every { storage.getRefreshToken() } answers {
+            val token = callOriginal()
+            if (!changed) {
+                changed = true
+                storage.clear()
+                storage.saveServerUrl("https://other.example.com")
+            }
+            token
+        }
+        val hosts = mutableListOf<String>()
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { request ->
+            hosts += request.url.host
+            refreshOk()
+        })
+
+        client.forceRefresh()
+
+        assertTrue(changed)
+        assertEquals(emptyList<String>(), hosts)
+    }
+
+    @Test
+    fun `a refresh repeated after a lost answer stays on the server its token is for`() = runTest {
+        val storage = realStorage()
+        val hosts = mutableListOf<String>()
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine { request ->
+            hosts += request.url.host
+            storage.saveServerUrl("https://other.example.com")
+            throw IOException("connection reset")
+        })
+
+        client.forceRefresh()
+
+        assertEquals(listOf("kaiku.example.com"), hosts)
+    }
+
+    @Test
+    fun `without a known server neither a refresh nor a token goes out`() = runTest {
+        val storage = TokenStorage(InMemorySharedPreferences()).apply { saveTokens("access-1", "refresh-1", 0, "user-123") }
+        var sent = 0
+        val client = KaikuHttpClient.forTesting(storage, authState, MockEngine {
+            sent++
+            refreshOk()
+        })
+
+        assertEquals(RefreshResult.NETWORK_ERROR, client.forceRefresh())
+        val failure = runCatching { client.activeClient().get("https://kaiku.example.com/api/test") }.exceptionOrNull()
+
+        assertTrue("$failure", failure is SessionChangedException)
+        assertEquals(0, sent)
+        assertEquals("refresh-1", storage.getRefreshToken())
+        verify(exactly = 0) { authState.setLoggedOut() }
+    }
+
+    @Test
     fun `other 403 keeps the session`() = runTest {
         every { tokenStorage.getAccessToken() } returns "access-1"
         every { tokenStorage.getRefreshToken() } returns "refresh-1"

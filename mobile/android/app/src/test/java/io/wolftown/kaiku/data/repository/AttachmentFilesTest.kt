@@ -38,6 +38,7 @@ class AttachmentFilesTest {
         every { getAccessToken() } returns "secret-token"
         every { getRefreshToken() } returns null
         every { getSessionGeneration() } returns 1L
+        every { isWriteOwed() } returns false
     }
     private val seen = mutableListOf<Request>()
 

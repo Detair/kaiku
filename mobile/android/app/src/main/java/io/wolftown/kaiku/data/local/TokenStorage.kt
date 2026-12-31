@@ -5,6 +5,9 @@ import io.wolftown.kaiku.data.session.SessionEndHook
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.logging.Logger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 
 /**
@@ -25,10 +28,12 @@ import javax.inject.Inject
  * puts back what was stored (in its stored form, so also what cannot be read right now) and leaves
  * the state in memory alone, with two exceptions that memory has to be ahead of storage for:
  * - tokens the server has just rotated ([saveTokensIfRefreshTokenIs]): the old ones are spent, so
- *   the new ones are used and written again later ([saveOwed]);
+ *   the new ones are used at once and their write is owed;
  * - a sign-out ([clear]): the session is over for this process whatever the disk says. The removal
- *   is owed then: any later write carries it out, and so does the next start. The tokens that are
- *   still on the disk are not forgotten either ([takeUnremoved]).
+ *   is owed then: any later write carries it out, and so does the next start, by a note beside the
+ *   store. The tokens that are still on the disk are not forgotten either ([takeUnremoved]).
+ *
+ * What is owed ([owed]) is tried again by [writeOwed]; the app's `OwedWriter` calls it soon and often.
  *
  * A read that fails deletes nothing, except when the stored value itself is damaged
  * ([saysDataIsGone]), found so twice in a row: then the session is reset like at a logout
@@ -92,17 +97,19 @@ class TokenStorage internal constructor(
     @Volatile
     private var state = State(0L, emptyMap())
 
-    /** The tokens in memory are newer than the stored ones (a write after a refresh failed). Guarded by the monitor. */
-    private var savePending = false
+    private val _owed = MutableStateFlow(OwedWrite.NONE)
 
-    /** A signed-out session is still on the disk. Guarded by the monitor. */
-    private var removalPending = false
+    /** What memory is ahead of storage with. Changed with the monitor held. */
+    val owed: StateFlow<OwedWrite> = _owed.asStateFlow()
+
+    /** Whether [writeOwed] has something to do; reads nothing and never waits. */
+    fun isWriteOwed(): Boolean = _owed.value != OwedWrite.NONE
 
     /** The session whose removal failed, for whoever has to end it at the server. Guarded by the monitor. */
     private var unremoved: StoredSession? = null
 
-    /** The note of an earlier process was looked at. Guarded by the monitor. */
-    private var owedNoteRead = false
+    /** The note of an earlier process was judged ([settleNote]). Guarded by the monitor. */
+    private var noteSettled = false
 
     @Volatile
     private var storageResetNotice = false
@@ -145,28 +152,32 @@ class TokenStorage internal constructor(
     private fun readStored(key: String): Any? =
         if (key == KEY_EXPIRES_AT) prefs.getLong(key, 0L) else prefs.getString(key, null)
 
+    /** Reads [key]; a value that says it is damaged is looked at a second time, and that look counts. */
+    private fun look(key: String): Result<Any?> {
+        fun once(): Result<Any?> = try {
+            Result.success(readStored(key))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+        val first = once()
+        return if (first.exceptionOrNull()?.let(::saysDataIsGone) == true) once() else first
+    }
+
     /**
      * Reads what is not in memory yet; what cannot be read stays missing there. A value that says
-     * twice in a row that it is damaged resets the session. With the monitor held.
+     * twice in a row that it is damaged resets the session. Nothing is read while it is not known
+     * whether the stored session was signed out already. With the monitor held.
      */
     private fun load() {
-        removeOwed()
+        if (!settleNote()) return
         val read = HashMap(state.values)
         val damaged = mutableListOf<String>()
-        var other: Exception? = null
+        var other: Throwable? = null
         for (key in STORED_KEYS) {
             if (key in read) continue
-            var failed: Exception? = null
-            for (look in 1..2) {
-                failed = try {
-                    read[key] = readStored(key)
-                    null
-                } catch (e: Exception) {
-                    e
-                }
-                if (failed == null || !saysDataIsGone(failed)) break
-            }
-            if (failed != null) if (saysDataIsGone(failed)) damaged += key else other = failed
+            val found = look(key)
+            val failed = found.exceptionOrNull()
+            if (failed == null) read[key] = found.getOrNull() else if (saysDataIsGone(failed)) damaged += key else other = failed
         }
         if (damaged.isNotEmpty()) return reset(read, damaged)
         // Type only: the message could describe stored data.
@@ -183,7 +194,12 @@ class TokenStorage internal constructor(
         // The session is removed: what belongs to it ends first.
         SessionEndHook.beforeSessionEnds()
         val cleared = remove(NO_SESSION.keys + damaged)
-        if (!cleared) logger.warning("Failed to reset secure storage")
+        if (cleared) {
+            removalDone()
+        } else {
+            logger.warning("Failed to reset secure storage")
+            _owed.value = OwedWrite.REMOVAL
+        }
         setNoticePending(true)
     }
 
@@ -233,12 +249,20 @@ class TokenStorage internal constructor(
      * could not write, so what was stored before is put back then, in its stored form: that needs
      * no key and brings back also what cannot be read now. A write that fails before anything was
      * handed over (a value could not be encrypted) has changed nothing.
+     *
+     * While a removal is owed the session's keys go with the same write (before [change], which may
+     * store a new session), so nothing new is ever stored beside signed-out tokens; and nothing is
+     * written while it is not known whether the stored session was signed out.
      */
     private fun write(change: SharedPreferences.Editor.() -> Unit): Boolean {
-        removeOwed()
+        if (!settleNote()) return false
+        val removing = _owed.value == OwedWrite.REMOVAL
         val before = storedForm()
         val editor = try {
-            prefs.edit().apply(change)
+            prefs.edit().apply {
+                if (removing) NO_SESSION.keys.forEach { remove(it) }
+                change()
+            }
         } catch (e: Exception) {
             logger.warning("Nothing written to secure storage (${e.javaClass.simpleName})")
             return false
@@ -250,6 +274,7 @@ class TokenStorage internal constructor(
             false
         }
         if (!written && before != null) putBack(before)
+        if (written && removing) removalDone()
         return written
     }
 
@@ -314,9 +339,7 @@ class TokenStorage internal constructor(
             state.values + sessionValues(accessToken, refreshToken, expiresAt, userId) +
                 if (serverUrl != null) mapOf(KEY_SERVER_URL to serverUrl) else emptyMap(),
         )
-        savePending = false
-        unremoved = null
-        removalDone()
+        _owed.value = OwedWrite.NONE
         sessionChanged()
         return true
     }
@@ -327,8 +350,8 @@ class TokenStorage internal constructor(
      * replaced while the refresh was in flight. Keeps the session generation.
      *
      * The server has spent the old tokens by now. When the write fails, the new ones are used all
-     * the same, from memory, and are written by the next [saveOwed]; only an app that ends before
-     * that starts with the old ones again.
+     * the same, from memory, and are owed to storage; only an app that ends before [writeOwed]
+     * got them there starts with the old ones again.
      *
      * @return true if the tokens were taken, false if the session is not the expected one any more.
      */
@@ -342,21 +365,31 @@ class TokenStorage internal constructor(
     ): Boolean {
         if (getRefreshToken() != expectedRefreshToken) return false
         val expiresAt = System.currentTimeMillis() + expiresIn * 1000L
-        savePending = !write { putSession(accessToken, refreshToken, expiresAt, userId) }
+        val written = write { putSession(accessToken, refreshToken, expiresAt, userId) }
         state = State(state.generation, state.values + sessionValues(accessToken, refreshToken, expiresAt, userId))
-        if (savePending) logger.warning("Rotated tokens not persisted yet")
+        _owed.value = if (written) OwedWrite.NONE else OwedWrite.SAVE
+        if (!written) logger.warning("Rotated tokens not persisted yet")
         return true
     }
 
-    /** Writes rotated tokens that did not reach storage yet; nothing to do otherwise. False while they still do not. */
+    /**
+     * Tries again to write what is owed: rotated tokens, or the removal of a signed-out session.
+     * True when nothing is owed (any more). Goes to the disk: not on the main thread.
+     */
     @Synchronized
-    fun saveOwed(): Boolean {
-        if (!savePending) return true
-        val v = state.values
-        savePending = !write {
-            putSession(v[KEY_ACCESS_TOKEN] as String?, v[KEY_REFRESH_TOKEN] as String?, v[KEY_EXPIRES_AT] as Long, v[KEY_USER_ID] as String?)
+    fun writeOwed(): Boolean {
+        when (_owed.value) {
+            OwedWrite.NONE -> Unit
+            OwedWrite.SAVE -> {
+                val v = state.values
+                val written = write {
+                    putSession(v[KEY_ACCESS_TOKEN] as String?, v[KEY_REFRESH_TOKEN] as String?, v[KEY_EXPIRES_AT] as Long, v[KEY_USER_ID] as String?)
+                }
+                if (written) _owed.value = OwedWrite.NONE
+            }
+            OwedWrite.REMOVAL -> if (remove(NO_SESSION.keys)) removalDone()
         }
-        return !savePending
+        return !isWriteOwed()
     }
 
     /** Saves the server address. Starts a new session generation. False when it did not reach storage: nothing changed then. */
@@ -367,8 +400,6 @@ class TokenStorage internal constructor(
             return false
         }
         state = State(state.generation + 1, state.values + (KEY_SERVER_URL to url))
-        // The whole file was written, with what an earlier sign-out could not take out of it.
-        removalDone()
         return true
     }
 
@@ -380,14 +411,16 @@ class TokenStorage internal constructor(
             return false
         }
         state = State(state.generation + 1, state.values + (KEY_SERVER_URL to null))
-        removalDone()
         return true
     }
 
     /**
      * Removes the session tokens (logout). Starts a new session generation. False when the
      * removal did not reach storage: the session is over in this process, its tokens are still on
-     * the disk, and the removal is owed (see the class).
+     * the disk, and the removal is owed (see the class). When not even the note about that could be
+     * written, only this process knows: unless a later write gets through, the next start finds the
+     * session again. False also while the stored session cannot be judged at all ([settleNote]);
+     * no getter hands anything out then, and nothing is deleted.
      */
     @Synchronized
     fun clear(): Boolean = removeTokens()
@@ -423,6 +456,7 @@ class TokenStorage internal constructor(
     }
 
     private fun removeTokens(): Boolean {
+        if (!settleNote()) return false
         val before = storedForm()
         val stored = prefs.contains(KEY_ACCESS_TOKEN) || prefs.contains(KEY_REFRESH_TOKEN)
         if (stored) {
@@ -436,15 +470,15 @@ class TokenStorage internal constructor(
         val removed = remove(NO_SESSION.keys)
         // Values and generation together, after the removal: nobody sees the new generation with the old tokens.
         state = State(ending.generation + 1, ending.values + NO_SESSION)
-        savePending = false
         if (removed) {
             removalDone()
         } else {
             logger.warning("Failed to clear tokens from storage")
+            _owed.value = OwedWrite.REMOVAL
+            // Otherwise an earlier try has noted it already.
             if (stored) {
-                unremoved = sessionOf(ending)
-                removalPending = true
-                before?.let(::fingerprint)?.let { noticeStore?.edit()?.putString(KEY_REMOVAL_OWED, it)?.commit() }
+                unremoved = sessionOf(ending.generation, ending.values)
+                if (!noteRemoval(before)) logger.warning("Owed removal not noted; it is only known until the app ends")
             }
         }
         return removed
@@ -452,16 +486,12 @@ class TokenStorage internal constructor(
 
     // -- A removal that did not reach storage -------------------------------------------------------
 
-    private fun sessionOf(s: State): StoredSession? {
-        val access = s.values[KEY_ACCESS_TOKEN] as String?
-        val refresh = s.values[KEY_REFRESH_TOKEN] as String?
+    private fun sessionOf(generation: Long, values: Map<String, Any?>): StoredSession? {
+        val access = values[KEY_ACCESS_TOKEN] as String?
+        val refresh = values[KEY_REFRESH_TOKEN] as String?
         if (access == null && refresh == null) return null
-        return StoredSession(s.generation, s.values[KEY_SERVER_URL] as String?, access, refresh)
+        return StoredSession(generation, values[KEY_SERVER_URL] as String?, access, refresh)
     }
-
-    /** True while a signed-out session is still on the disk. */
-    @Synchronized
-    fun removalOwed(): Boolean = removalPending
 
     /**
      * The session that was ended here while its tokens could not be taken off the disk (now or at
@@ -470,8 +500,12 @@ class TokenStorage internal constructor(
     @Synchronized
     fun takeUnremoved(): StoredSession? = unremoved.also { unremoved = null }
 
+    /** Notes for the next start that the session stored as [stored] is signed out. False when that did not reach storage. */
+    private fun noteRemoval(stored: Map<String, Any?>?): Boolean =
+        stored != null && noticeStore?.edit()?.putString(KEY_REMOVAL_OWED, fingerprint(stored))?.commit() == true
+
     private fun removalDone() {
-        removalPending = false
+        _owed.value = OwedWrite.NONE
         if (noticeStore?.contains(KEY_REMOVAL_OWED) == true) noticeStore.edit().remove(KEY_REMOVAL_OWED).commit()
     }
 
@@ -481,25 +515,43 @@ class TokenStorage internal constructor(
         return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
     }
 
-    /** Once per process, before the first read or write: an earlier process signed out and could not remove the session. */
-    private fun removeOwed() {
-        if (owedNoteRead) return
-        owedNoteRead = true
-        val note = noticeStore?.getString(KEY_REMOVAL_OWED, null) ?: return
-        val stored = storedForm() ?: return
-        if (note != fingerprint(stored)) return removalDone()
-        val left = HashMap<String, Any?>()
-        for (key in STORED_KEYS) {
-            try {
-                left[key] = readStored(key)
-            } catch (_: Exception) {
-                // Only its end at the server needs it.
+    /**
+     * Before the first read or write of a process: carries out the removal an earlier process
+     * noted and could not make. False while that cannot be decided, because the stored session (in
+     * its stored form, or its values, which its end at the server needs) cannot be read right now:
+     * then nothing is deleted, nothing counts as done, and the next call looks again. With the
+     * monitor held.
+     */
+    private fun settleNote(): Boolean {
+        if (noteSettled) return true
+        val note = noticeStore?.getString(KEY_REMOVAL_OWED, null)
+        if (note != null) {
+            val stored = storedForm() ?: return false
+            if (note != fingerprint(stored)) {
+                removalDone()
+            } else {
+                val left = HashMap<String, Any?>()
+                for (key in listOf(KEY_ACCESS_TOKEN, KEY_REFRESH_TOKEN, KEY_SERVER_URL)) {
+                    // A damaged value stays so: there is nothing to wait for.
+                    left[key] = look(key).getOrElse { if (saysDataIsGone(it)) null else return false }
+                }
+                unremoved = sessionOf(state.generation, left)
+                state = State(state.generation, state.values + NO_SESSION)
+                if (remove(NO_SESSION.keys)) removalDone() else _owed.value = OwedWrite.REMOVAL
             }
         }
-        unremoved = sessionOf(State(state.generation, left))
-        state = State(state.generation, state.values + NO_SESSION)
-        if (remove(NO_SESSION.keys)) removalDone() else removalPending = true
+        noteSettled = true
+        return true
     }
+}
+
+/** What did not reach storage yet although it already counts in the running app. */
+enum class OwedWrite {
+    NONE,
+    /** Tokens the server has rotated. */
+    SAVE,
+    /** The removal of a signed-out session. */
+    REMOVAL,
 }
 
 /** The tokens of one session with the server they belong to, all of one [generation]. */

@@ -77,6 +77,10 @@ class KaikuApplication : Application(), SingletonImageLoader.Factory, Configurat
     @Inject
     lateinit var pushRegistrar: PushRegistrar
 
+    /** Writes tokens and sign-outs that did not reach storage at first. */
+    @Inject
+    lateinit var owedWriter: io.wolftown.kaiku.data.auth.OwedWriter
+
     @Inject
     lateinit var keyStorageGate: io.wolftown.kaiku.data.auth.KeyStorageGate
 
@@ -94,6 +98,7 @@ class KaikuApplication : Application(), SingletonImageLoader.Factory, Configurat
         // Before anything reads the stored session: a session an earlier version left behind from
         // a removal that stopped half way is taken out of storage.
         keyStorageGate.start()
+        owedWriter.start()
         NotificationChannels.ensureCreated(this)
         // First connect waits for AuthState.initialize() in MainActivity, which runs after the ProviderInstaller TLS step below.
         // Observe Ready before the first connect can produce one.

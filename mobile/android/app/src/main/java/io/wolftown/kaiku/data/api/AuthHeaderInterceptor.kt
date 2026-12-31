@@ -27,6 +27,8 @@ import okhttp3.Response
 class AuthHeaderInterceptor(private val tokenStorage: TokenStorage) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
+        // As before every request of the HTTP client; this runs on OkHttp's own thread.
+        if (tokenStorage.isWriteOwed()) tokenStorage.writeOwed()
         val request = chain.request()
         if (request.header(AUTHORIZATION) != null) return chain.proceed(request)
 

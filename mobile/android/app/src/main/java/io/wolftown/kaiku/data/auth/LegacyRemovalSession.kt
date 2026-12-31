@@ -64,7 +64,7 @@ class LegacyRemovalSession @Inject constructor(
         if (!mark) {
             // A sign-out of an earlier process that could not take its session off the disk: that
             // was done just now, before anything could restore it.
-            tokenStorage.takeUnremoved()?.let(::endAtServer)
+            endUnremoved()
             return LeftOver.SETTLED
         }
         // Unreadable now is not "nothing stored": it could not be ended at the server later.
@@ -83,6 +83,14 @@ class LegacyRemovalSession @Inject constructor(
         (leftOver ?: unremoved)?.let(::endAtServer)
         leftOver = null
         return LeftOver.SETTLED
+    }
+
+    /**
+     * Ends at the server the session of an earlier sign-out whose removal was carried out only now;
+     * also when that happened after [outcome] ran, once the store could be read.
+     */
+    internal fun endUnremoved() {
+        tokenStorage.takeUnremoved()?.let(::endAtServer)
     }
 
     private fun endAtServer(left: StoredSession) {
@@ -147,7 +155,12 @@ class KeyStorageGate @Inject constructor(
      * Reading the stored session settles one whose data is damaged (it is reset, and the person
      * signs in again); what is still unreadable after that is only out of reach now.
      */
-    override fun unreadable(): Boolean = keyDevices.unreadable() || !settled || tokenStorage.sessionUnreadable()
+    override fun unreadable(): Boolean {
+        if (keyDevices.unreadable() || !settled || tokenStorage.sessionUnreadable()) return true
+        // Read only now, the store may have been found to hold a session that was signed out earlier.
+        legacy.endUnremoved()
+        return false
+    }
 
     /** At the start of every process, before anything reads the stored session. True when readable. */
     @Synchronized

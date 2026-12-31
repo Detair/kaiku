@@ -102,6 +102,33 @@ class LegacyRemovalSessionTest {
         assertEquals("own-access", tokens.getAccessToken())
     }
 
+    /** The sign-out of an earlier process is carried out by whoever reads first once that works; its end at the server is not forgotten. */
+    @Test fun `a session signed out earlier ends at the server also when it is read late`() = runTest {
+        val disk = InMemorySharedPreferences()
+        val notes = InMemorySharedPreferences()
+        TokenStorage(disk, notes).apply {
+            saveSession("https://chat.example.com", "left-access", "left-refresh", 900, "u1")
+            disk.failingCommits = 1
+            assertFalse(clear())
+        }
+        disk.restart()
+        val prefs = io.wolftown.kaiku.testutil.ThrowingReadPreferences(disk)
+        val tokens = TokenStorage(prefs, notes)
+        val repo = KeyDeviceRepository(store, SoftwareApprovalKeyStore(), AuthState(backgroundScope), backgroundScope)
+        val gate = KeyStorageGate(repo, LegacyRemovalSession(store, tokens, authApi, backgroundScope), tokens) { "install-1" }
+        prefs.failure = java.security.ProviderException("busy")
+        assertFalse(gate.start())
+        testScheduler.runCurrent()
+        assertTrue(ended.isEmpty())
+
+        prefs.failure = null
+        assertFalse(gate.unreadable())
+        testScheduler.runCurrent()
+
+        assertEquals(listOf(Triple("https://chat.example.com", "left-access" as String?, "left-refresh" as String?)), ended)
+        assertNull(tokens.getAccessToken())
+    }
+
     @Test fun `the flag stays until the session is really out of storage`() = runTest {
         store.legacyMark = true
         val failing = FailingCommitPrefs()

@@ -51,6 +51,7 @@ import io.wolftown.kaiku.ui.auth.OidcHandler
 import io.wolftown.kaiku.ui.shared.KaikuTheme
 import io.wolftown.kaiku.ui.shared.LocalServerBaseUrl
 import io.wolftown.kaiku.data.auth.KeyStorageGate
+import io.wolftown.kaiku.data.auth.OwedWriter
 import io.wolftown.kaiku.ui.auth.KeyStorageUnreadable
 import io.wolftown.kaiku.ui.auth.setup.SetupOwner
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -88,6 +89,9 @@ class MainActivity : FragmentActivity() {
 
     @Inject
     lateinit var keyStorage: KeyStorageGate
+
+    @Inject
+    lateinit var owedWriter: OwedWriter
 
     @Inject
     lateinit var setupOwner: SetupOwner
@@ -205,6 +209,8 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         renewalGate.onStopped()
+        // In the background the app can end at any time.
+        owedWriter.now()
     }
 
     override fun onNewIntent(intent: Intent) {

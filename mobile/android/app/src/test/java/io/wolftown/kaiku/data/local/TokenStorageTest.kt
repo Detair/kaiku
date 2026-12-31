@@ -195,20 +195,20 @@ class TokenStorageTest {
 
     /**
      * Preferences whose next editors fail as scripted: [failures] holds, per editor opened from now
-     * on, what its first write throws (null: it works); [commitFails] makes those editors' commit
-     * report false instead.
+     * on, what its first change throws (null: it works), and [thrown] what really was thrown.
      */
-    private class ScriptedPreferences(private val backing: InMemorySharedPreferences = InMemorySharedPreferences()) :
+    private class ScriptedPreferences(val backing: InMemorySharedPreferences = InMemorySharedPreferences()) :
         android.content.SharedPreferences by backing {
         val failures = ArrayDeque<Throwable?>()
+        val thrown = mutableListOf<Throwable>()
         override fun edit(): android.content.SharedPreferences.Editor {
             val e = backing.edit()
             val fail = failures.removeFirstOrNull()
             return object : android.content.SharedPreferences.Editor by e {
-                private fun check() { fail?.let { throw it } }
+                private fun check() { fail?.let { thrown += it; throw it } }
                 override fun putString(key: String?, value: String?) = apply { check(); e.putString(key, value) }
                 override fun putLong(key: String?, value: Long) = apply { check(); e.putLong(key, value) }
-                override fun remove(key: String?) = apply { e.remove(key) }
+                override fun remove(key: String?) = apply { check(); e.remove(key) }
                 override fun commit(): Boolean = e.commit()
             }
         }
@@ -233,10 +233,13 @@ class TokenStorageTest {
             val prefs = ScriptedPreferences()
             val store = TokenStorage(prefs)
             store.saveTokens("access-1", "refresh-1", 900, "user-1")
-            prefs.failures += java.security.GeneralSecurityException("key store") // the write
+            prefs.failures += null // the write gets as far as its commit,
+            prefs.backing.failingCommits = 1 // which fails
             prefs.failures += backFailure // the write-back
 
             assertFalse(store.saveSession("https://chat.example.com", "access-2", "refresh-2", 900, "user-2"))
+            assertEquals(listOf(backFailure), prefs.thrown)
+            assertEquals("access-1", store.getAccessToken())
         }
     }
 
@@ -478,10 +481,15 @@ class TokenStorageTest {
         private val key = javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 }, "AES")
         var writeFailure: Exception? = null
         var readFailure: Exception? = null
+        /** The stored form cannot be listed. */
+        var formFailure: Exception? = null
+        private val listed = object : android.content.SharedPreferences by file {
+            override fun getAll(): MutableMap<String, *> = formFailure?.let { throw it } ?: file.all
+        }
         private val cipher = AesGcmValueCipher({ writeFailure?.let { throw it }; key }, decryptKey = { readFailure?.let { throw it }; key })
 
         /** A new process. */
-        fun start() = TokenStorage(KeystoreWrappedPreferences(file, cipher), notes)
+        fun start() = TokenStorage(KeystoreWrappedPreferences(listed, cipher), notes)
 
         fun keystoreFails(e: Exception?) {
             writeFailure = e
@@ -565,10 +573,10 @@ class TokenStorageTest {
             assertTrue(s.saveTokensIfRefreshTokenIs("refresh-1", "access-2", "refresh-2", 900, "user-1"))
             assertEquals("access-2", s.getAccessToken())
             assertEquals("refresh-2", s.getRefreshToken())
-            assertFalse(s.saveOwed())
+            assertFalse(s.writeOwed())
             assertEquals("refresh-1", phone.start().getRefreshToken())
             phone.writeFailure = null
-            assertTrue(s.saveOwed())
+            assertTrue(s.writeOwed())
             assertEquals("refresh-2", phone.start().getRefreshToken())
         }
     }
@@ -587,14 +595,14 @@ class TokenStorageTest {
         // Over in this process, and known to be still on the disk.
         assertNull(s.getAccessToken())
         assertNotEquals(generation, s.getSessionGeneration())
-        assertTrue(s.removalOwed())
+        assertEquals(OwedWrite.REMOVAL, s.owed.value)
 
         phone.file.restart()
         assertTrue("access_token" in phone.file.all)
         val next = phone.start()
         assertNull(next.getAccessToken())
         assertNull(next.getRefreshToken())
-        assertFalse(next.removalOwed())
+        assertFalse(next.isWriteOwed())
         assertEquals("https://a.example.com", next.getServerUrl())
         // For its end at the server, once.
         next.takeUnremoved()!!.let {
@@ -616,7 +624,7 @@ class TokenStorageTest {
         assertFalse(s.clear())
         val note = phone.notes.all.toMap()
         assertTrue(s.saveSession(null, "access-2", "refresh-2", 900, "user-1"))
-        assertFalse(s.removalOwed())
+        assertFalse(s.isWriteOwed())
         // Even if the note itself had stayed behind.
         phone.notes.edit().apply { note.forEach { (k, v) -> putString(k, v as String) } }.commit()
         phone.file.restart()
@@ -633,6 +641,78 @@ class TokenStorageTest {
         }
         phone.file.restart()
         assertTrue(phone.start().saveServerUrl("https://b.example.com"))
+        assertNull(phone.start().getRefreshToken())
+    }
+
+    /** Signed out by an earlier process that could not take the session off the disk. */
+    private fun signedOutOnFullDisk() = signedInPhone().apply {
+        val s = start()
+        assertSessionOne(s)
+        file.failingCommits = 1
+        assertFalse(s.clear())
+        file.restart()
+        assertTrue("access_token" in file.all)
+    }
+
+    @Test
+    fun `an owed removal waits while the stored session cannot be read`() {
+        for (broken in listOf<Phone.(Exception?) -> Unit>({ formFailure = it }, { readFailure = it })) {
+            val phone = signedOutOnFullDisk()
+            val s = phone.start()
+            phone.broken(java.security.ProviderException("busy"))
+
+            // Not handed out, not deleted, not done, and nothing is stored beside it.
+            assertNull(s.getRefreshToken())
+            assertTrue(s.sessionUnreadable())
+            assertFalse(s.clear())
+            assertFalse(s.saveServerUrl("https://b.example.com"))
+            assertNull(s.takeUnremoved())
+            assertTrue("access_token" in phone.file.all)
+
+            phone.broken(null)
+            assertNull(s.getRefreshToken())
+            assertFalse(s.sessionUnreadable())
+            assertEquals("refresh-1", s.takeUnremoved()!!.refreshToken)
+            phone.file.restart()
+            assertFalse("access_token" in phone.file.all)
+            assertEquals("https://a.example.com", phone.start().getServerUrl())
+        }
+    }
+
+    @Test
+    fun `a new address is never stored beside signed-out tokens`() {
+        val prefs = ScriptedPreferences()
+        val s = TokenStorage(prefs)
+        s.saveSession("https://a.example.com", "access-1", "refresh-1", 900, "user-1")
+        prefs.failures += java.io.IOException("key store")
+        assertFalse(s.clear())
+        assertTrue(prefs.contains("access_token"))
+
+        assertTrue(s.saveServerUrl("https://b.example.com"))
+
+        assertFalse(prefs.contains("access_token"))
+        assertFalse(prefs.contains("refresh_token"))
+        assertFalse(s.isWriteOwed())
+        assertEquals("https://b.example.com", TokenStorage(prefs).getServerUrl())
+    }
+
+    @Test
+    fun `a sign-out that cannot even be noted counts at once and is written later`() {
+        val phone = signedInPhone()
+        val s = phone.start()
+        assertSessionOne(s)
+        phone.file.failingCommits = 1
+        phone.notes.failingCommits = 1
+
+        assertFalse(s.clear())
+
+        assertNull(s.getAccessToken())
+        assertFalse(s.sessionUnreadable())
+        assertEquals(OwedWrite.REMOVAL, s.owed.value)
+        assertTrue(s.writeOwed())
+        phone.file.restart()
+        phone.notes.restart()
+        assertFalse("access_token" in phone.file.all)
         assertNull(phone.start().getRefreshToken())
     }
 

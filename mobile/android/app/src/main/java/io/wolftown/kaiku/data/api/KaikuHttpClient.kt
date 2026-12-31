@@ -17,6 +17,7 @@ import io.wolftown.kaiku.data.auth.SessionEndLog
 import io.wolftown.kaiku.data.auth.TokenRefresher
 import io.wolftown.kaiku.data.local.AuthSession
 import io.wolftown.kaiku.data.local.AuthState
+import io.wolftown.kaiku.data.local.StoredSession
 import io.wolftown.kaiku.data.local.TokenStorage
 import io.wolftown.kaiku.data.local.sessionNow
 import io.wolftown.kaiku.domain.model.AuthResponse
@@ -51,8 +52,8 @@ internal data class RefreshRequest(val refreshToken: String)
  * - [TokenRefresher] for proactive refreshes (shares the same mutex)
  *
  * The refresh request itself is issued through [activeClient] (with
- * [SkipAuthInterceptor] set), so it uses the configured server URL and JSON
- * content type from `defaultRequest`.
+ * [SkipAuthInterceptor] set), so it uses the JSON content type from
+ * `defaultRequest`, but goes to the address its token was read with.
  */
 class KaikuHttpClient @Inject constructor(
     private val tokenStorage: TokenStorage,
@@ -156,6 +157,8 @@ class KaikuHttpClient @Inject constructor(
         }
 
         client.plugin(HttpSend).intercept { request ->
+            writeOwed()
+
             // Skip auth logic for internal requests (e.g. token refresh)
             if (request.attributes.getOrNull(SkipAuthInterceptor) == true) {
                 return@intercept execute(request)
@@ -172,9 +175,9 @@ class KaikuHttpClient @Inject constructor(
 
             // Attach Bearer token if available
             stored.accessToken?.let { token ->
-                // The address was filled in a moment earlier. If the server changed since, the
-                // request is not sent: this token is not for that address.
-                if (serverUrlAtRequest != null && !request.goesTo(serverUrlAtRequest)) throw SessionChangedException()
+                // The address was filled in a moment earlier. If the server changed since, or is not
+                // known now, the request is not sent: this token is not for that address.
+                if (serverUrlAtRequest == null || !request.goesTo(serverUrlAtRequest)) throw SessionChangedException()
                 request.headers[HttpHeaders.Authorization] = "Bearer $token"
             }
             // Checked again after reading the token: it belongs to the bound session
@@ -235,11 +238,15 @@ class KaikuHttpClient @Inject constructor(
         return own.protocol == server.protocol && own.host.equals(server.host, ignoreCase = true) && own.port == server.port
     }
 
+    /** Tokens of an earlier refresh that could not be written then (see [io.wolftown.kaiku.data.auth.OwedWriter]). */
+    private suspend fun writeOwed() {
+        if (tokenStorage.isWriteOwed()) withContext(Dispatchers.IO) { tokenStorage.writeOwed() }
+    }
+
     private fun currentSessionId(): Long? = (authState.session.value as? AuthSession.LoggedIn)?.sessionId
 
     override suspend fun ensureFresh(minValidityMs: Long): RefreshResult {
-        // Tokens of an earlier refresh that could not be written then.
-        tokenStorage.saveOwed()
+        writeOwed()
         if (isValidFor(minValidityMs)) return RefreshResult.SUCCESS
         return refreshMutex.withLock {
             // Double-check: another caller may have refreshed while we waited
@@ -318,19 +325,23 @@ class KaikuHttpClient @Inject constructor(
      * refresh token is still the one the refresh started from.
      */
     private suspend fun refreshLocked(): Outcome {
-        val refreshToken = tokenStorage.getRefreshToken()
+        // The token and the server it is for, of one moment.
+        val session = tokenStorage.sessionNow()
+        val refreshToken = session.refreshToken
             // A session that is stored but cannot be read right now is not a missing one.
             ?: return if (tokenStorage.sessionUnreadable()) Outcome.NETWORK_ERROR else endSessionIfStill(null, Outcome.NO_SESSION)
+        // No server is known (now): there is nobody to ask, and the session is kept.
+        val url = (session.serverUrl ?: return Outcome.NETWORK_ERROR).trimEnd('/') + "/auth/refresh"
         // The server spends the refresh token as soon as it answers, so a
         // caller that goes away (screen left, worker stopped) must not lose
         // the new one: the refresh finishes and is stored regardless.
         return withContext(NonCancellable) {
-            var outcome = refreshInTime(refreshToken)
+            var outcome = refreshInTime(session, refreshToken, url)
             if (outcome == Outcome.NETWORK_ERROR && tokenStorage.getRefreshToken() == refreshToken) {
                 // The answer may have been lost on the way: the server repeats
                 // it for the same token for two minutes, so ask again at once.
                 delay(REFRESH_REPEAT_MS)
-                outcome = if (tokenStorage.getRefreshToken() == refreshToken) refreshInTime(refreshToken) else changedSession()
+                outcome = if (tokenStorage.getRefreshToken() == refreshToken) refreshInTime(session, refreshToken, url) else changedSession()
             }
             owedFor = refreshToken.takeIf { outcome == Outcome.NETWORK_ERROR }
             _refreshOwed.value = owedFor != null
@@ -339,13 +350,14 @@ class KaikuHttpClient @Inject constructor(
     }
 
     /** [performRefresh] with a limit in real time; the read timeout only bounds the gaps between bytes. */
-    private suspend fun refreshInTime(refreshToken: String): Outcome =
+    private suspend fun refreshInTime(session: StoredSession, refreshToken: String, url: String): Outcome =
         withContext(Dispatchers.IO) {
-            withTimeoutOrNull(REFRESH_TIMEOUT_MS) { performRefresh(refreshToken) } ?: Outcome.NETWORK_ERROR
+            withTimeoutOrNull(REFRESH_TIMEOUT_MS) { performRefresh(session, refreshToken, url) } ?: Outcome.NETWORK_ERROR
         }
 
     /**
-     * Performs the token refresh request through the configured client.
+     * Performs the token refresh request through the configured client: [refreshToken] of [session]
+     * goes to [url], the address of that session's own server.
      *
      * Status mapping: 2xx → tokens saved atomically if the stored refresh token
      * is still [refreshToken] ([Outcome.ROTATED]); 401/403 → session ended if
@@ -354,9 +366,12 @@ class KaikuHttpClient @Inject constructor(
      * token changed while the request was in flight (logout or new login), the
      * response is discarded and nothing is written or cleared.
      */
-    private suspend fun performRefresh(refreshToken: String): Outcome {
+    private suspend fun performRefresh(session: StoredSession, refreshToken: String, url: String): Outcome {
+        // Signed out, or another server set, since the token was read: it is not sent any more.
+        if (!isSameSession(session.generation, session.serverUrl)) return changedSession()
         return try {
-            val response = activeClient().post("/auth/refresh") {
+            // The whole address: the token goes to the server it was read with, whatever is set now.
+            val response = activeClient().post(url) {
                 // Skip the auth interceptor: no Bearer header, no 401 recursion
                 attributes.put(SkipAuthInterceptor, true)
                 contentType(ContentType.Application.Json)
