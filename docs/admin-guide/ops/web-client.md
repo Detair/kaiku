@@ -177,6 +177,8 @@ The only setting is read when the container starts:
     - WebSocket to the same host;
     - no frames, no plugins;
     - not embeddable (`frame-ancestors 'none'`).
+  - `Strict-Transport-Security: max-age=31536000` (this host only, no
+    subdomains, no preload list).
   - `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
     `Referrer-Policy: strict-origin-when-cross-origin`.
   - `Permissions-Policy`: microphone, camera and screen capture for this

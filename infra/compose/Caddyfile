@@ -10,6 +10,13 @@
 		protocols tls1.3
 	}
 
+	# Browsers that were here once use https from the start, for a year.
+	# Set after the proxied answer, so the web client's own one is replaced.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		defer
+	}
+
 	# API, auth, health, WebSocket — proxy to Rust backend
 	handle /api/* {
 		reverse_proxy server:8080
