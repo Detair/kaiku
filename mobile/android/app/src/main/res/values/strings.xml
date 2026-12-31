@@ -94,6 +94,8 @@
     <!-- QR sign-in -->
     <string name="qr_scanner_permission_required">Camera permission is required to scan QR codes</string>
     <string name="qr_scanner_grant_permission">Grant permission</string>
+    <string name="qr_scanner_permission_in_settings">If Android no longer asks, open the settings, choose Permissions and allow the camera, then come back.</string>
+    <string name="qr_scanner_open_settings">Open settings</string>
     <string name="qr_scanner_camera_failed">Couldn\'t start the camera.</string>
 
     <!-- Request errors -->
