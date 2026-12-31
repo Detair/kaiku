@@ -400,6 +400,22 @@ async fn any_admin_can_cancel_an_admin_enrolment(pool: PgPool) {
     // Another admin cancels it.
     let (b, _) = create_test_user(&pool).await;
     make_admin(&pool, b).await;
+    // Not from a chat-only session.
+    let (_, chat_only) =
+        super::helpers::create_probation_session_with_token(&pool, &app.config, b).await;
+    let (s, body) = call(
+        &app,
+        Method::DELETE,
+        &format!("/auth/enrollments/{id}"),
+        &chat_only,
+        json!({}),
+    )
+    .await;
+    assert_eq!(
+        (s, body["error"].as_str()),
+        (403, Some("FULL_SESSION_REQUIRED")),
+        "{body}"
+    );
     let (_, b_token) = create_session_with_token(&pool, &app.config, b).await;
     let (s, body) = call(
         &app,
